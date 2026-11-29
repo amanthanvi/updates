@@ -1644,7 +1644,7 @@ git_post_fail_fixtures="${tmp_dir}/repos-post-fail-fixtures"
 mkdir -p "$git_post_fail_dir" "$git_post_fail_fixtures"
 create_tracked_git_repo "${git_post_fail_dir}/aman-post-fail-setup" "$git_post_fail_fixtures" post-fail
 mkdir -p "${git_post_fail_dir}/aman-post-fail-setup/scripts"
-printf '#!/usr/bin/env bash\necho "checking setup"\necho "[FAIL] settings drifted" >&2\nprintf "\\n"\nexit 9\n' >"${git_post_fail_dir}/aman-post-fail-setup/scripts/update.sh"
+printf '#!/usr/bin/env bash\necho "checking setup"\nprintf "bin\\000ary\\n"\necho "[FAIL] settings drifted" >&2\nprintf "\\n"\nexit 9\n' >"${git_post_fail_dir}/aman-post-fail-setup/scripts/update.sh"
 chmod +x "${git_post_fail_dir}/aman-post-fail-setup/scripts/update.sh"
 git_test_commit "${git_post_fail_dir}/aman-post-fail-setup" "add failing post-pull"
 "$SYSTEM_GIT" -C "${git_post_fail_dir}/aman-post-fail-setup" push -q
@@ -1660,14 +1660,15 @@ if [ "$rc" -ne 1 ]; then
 	exit 1
 fi
 echo "$out" | grep -q '^==> repos END (FAIL)'
-grep -q 'post-pull action failed.*aman-post-fail-setup' "${tmp_dir}/repos-post-fail-stderr.log"
 # The recap names the exit status and the script's last output line, so the
-# cause survives after the live output has scrolled away.
+# cause survives after the live output has scrolled away. Earlier output with
+# a NUL byte must not stop that (BSD sed aborts on NUL).
 grep -q '^ERROR: repos: post-pull action failed: .*/update.sh exited 9: \[FAIL\] settings drifted$' "${tmp_dir}/repos-post-fail-stderr.log"
 echo "$out" | grep -q '^  FAIL repos .*post-pull action failed: ~/GitRepos/aman-post-fail-setup/scripts/update.sh exited 9: \[FAIL\] settings drifted$'
-# Terminal controls that are not color codes (ESC ( B, a hyperlink, a bell) must
+# Terminal controls that are not color codes (ESC ( B, a private-mode CSI, a
+# hyperlink, a bell) must
 # not reach the JSONL error event, which would make it invalid JSON.
-printf '#!/usr/bin/env bash\nprintf "\\033(B[FAIL] \\033]8;;https://example.test\\aset\\033]8;;\\033\\\\ reset\\a\\n"\nexit 3\n' >"${git_post_fail_dir}/aman-post-fail-setup/scripts/update.sh"
+printf '#!/usr/bin/env bash\nprintf "\\033(B[FAIL] \\033[?25l\\033]8;;https://example.test\\aset\\033]8;;\\033\\\\ reset\\a\\n"\nexit 3\n' >"${git_post_fail_dir}/aman-post-fail-setup/scripts/update.sh"
 git_test_commit "${git_post_fail_dir}/aman-post-fail-setup" "print terminal controls"
 "$SYSTEM_GIT" -C "${git_post_fail_dir}/aman-post-fail-setup" push -q
 set +e
@@ -1677,6 +1678,20 @@ set -e
 import json, sys
 rows = [json.loads(line) for line in open(sys.argv[1], encoding="utf-8")]
 assert any(row.get("message", "").endswith("update.sh exited 3: [FAIL] set reset") for row in rows), rows
+PY
+# A long multibyte last line is capped without splitting a UTF-8 character,
+# even when Bash counts bytes (LC_ALL=C).
+printf '#!/usr/bin/env bash\nfor i in $(seq 1 120); do printf "\\347\\225\\214"; done\necho\nexit 4\n' >"${git_post_fail_dir}/aman-post-fail-setup/scripts/update.sh"
+git_test_commit "${git_post_fail_dir}/aman-post-fail-setup" "print a long multibyte line"
+"$SYSTEM_GIT" -C "${git_post_fail_dir}/aman-post-fail-setup" push -q
+set +e
+LC_ALL=C PATH="$BASE_PATH" HOME="$git_post_fail_home" "$SCRIPT" --only repos --non-interactive --json >"${tmp_dir}/repos-post-fail-utf8.jsonl" 2>/dev/null
+set -e
+"$SYSTEM_PYTHON3" - "${tmp_dir}/repos-post-fail-utf8.jsonl" <<'PY'
+import json, sys
+rows = [json.loads(line) for line in open(sys.argv[1], encoding="utf-8", errors="strict")]
+detail = [row["message"].split("exited 4: ", 1)[1] for row in rows if "exited 4: " in row.get("message", "")]
+assert detail and set(detail[0]) == {"\u754c"} and len(detail[0].encode("utf-8")) <= 200, detail
 PY
 
 UPDATES_TEST_CASE

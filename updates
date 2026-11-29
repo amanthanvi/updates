@@ -3189,6 +3189,20 @@ run_git_pull() {
 	run git -C "$repo" pull --ff-only
 }
 
+# Print the first <max> bytes of <text>, dropping a UTF-8 character the cut
+# left incomplete. Call it in $(...): it switches to byte semantics.
+utf8_head_bytes() {
+	local max="$1" text="$2"
+	LC_ALL=C
+	text="${text:0:max}"
+	case "$text" in
+	*[$'\xc0'-$'\xff']) text="${text%?}" ;;
+	*[$'\xe0'-$'\xff'][$'\x80'-$'\xbf']) text="${text%??}" ;;
+	*[$'\xf0'-$'\xff'][$'\x80'-$'\xbf'][$'\x80'-$'\xbf']) text="${text%???}" ;;
+	esac
+	printf '%s' "$text"
+}
+
 # Run the repo's post-pull script with live output. On failure, set
 # GIT_POST_PULL_DETAIL to "exited N: <last output line>" for the recap.
 run_git_post_pull() {
@@ -3208,7 +3222,11 @@ run_git_post_pull() {
 	if [ "$status" -ne 0 ]; then
 		# Last non-blank line, without color codes or other terminal controls,
 		# which would also make the JSONL error event invalid.
-		last_line="$(sed -e $'s/\033\\[[0-9;]*[A-Za-z]//g' -e $'s/\033[()][0-9A-Za-z]//g' -e $'s/\033][^\a\033]*\a//g' -e $'s/\033][^\a\033]*\033\\\\//g' -e 's/[[:space:]]*$//' "$log_dir/output" | grep -v '^[[:space:]]*$' | tail -n 1 | tr -d '[:cntrl:]' | cut -c 1-200)"
+		# NUL goes first: BSD sed aborts on it.
+		last_line="$(tr -d '\000' <"$log_dir/output" | sed -e $'s/\033\\[[0-9;:?<=>!]*[ -/]*[@-~]//g' -e $'s/\033[()][0-9A-Za-z]//g' -e $'s/\033][^\a\033]*\a//g' -e $'s/\033][^\a\033]*\033\\\\//g' -e 's/[[:space:]]*$//' | grep -v '^[[:space:]]*$' | tail -n 1 | tr -d '[:cntrl:]')"
+		# Cap at 200 bytes in every locale, then drop a UTF-8 character the
+		# cap cut short, so the JSONL event stays valid UTF-8.
+		last_line="$(utf8_head_bytes 200 "$last_line")"
 		GIT_POST_PULL_DETAIL="exited ${status}${last_line:+: ${last_line#"${last_line%%[![:space:]]*}"}}"
 		MODULE_LAST_FAILED_COMMAND="./scripts/update.sh ${GIT_POST_PULL_DETAIL}"
 	fi
