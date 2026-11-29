@@ -1679,6 +1679,20 @@ import json, sys
 rows = [json.loads(line) for line in open(sys.argv[1], encoding="utf-8")]
 assert any(row.get("message", "").endswith("update.sh exited 3: [FAIL] set reset") for row in rows), rows
 PY
+# A long multibyte last line is capped without splitting a UTF-8 character,
+# even when Bash counts bytes (LC_ALL=C).
+printf '#!/usr/bin/env bash\nfor i in $(seq 1 120); do printf "\\347\\225\\214"; done\necho\nexit 4\n' >"${git_post_fail_dir}/aman-post-fail-setup/scripts/update.sh"
+git_test_commit "${git_post_fail_dir}/aman-post-fail-setup" "print a long multibyte line"
+"$SYSTEM_GIT" -C "${git_post_fail_dir}/aman-post-fail-setup" push -q
+set +e
+LC_ALL=C PATH="$BASE_PATH" HOME="$git_post_fail_home" "$SCRIPT" --only repos --non-interactive --json >"${tmp_dir}/repos-post-fail-utf8.jsonl" 2>/dev/null
+set -e
+"$SYSTEM_PYTHON3" - "${tmp_dir}/repos-post-fail-utf8.jsonl" <<'PY'
+import json, sys
+rows = [json.loads(line) for line in open(sys.argv[1], encoding="utf-8", errors="strict")]
+detail = [row["message"].split("exited 4: ", 1)[1] for row in rows if "exited 4: " in row.get("message", "")]
+assert detail and set(detail[0]) == {"\u754c"} and len(detail[0].encode("utf-8")) <= 200, detail
+PY
 
 UPDATES_TEST_CASE
 

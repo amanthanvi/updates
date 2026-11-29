@@ -4,7 +4,7 @@
 - [x] On failure, add `exited N: <last non-blank output line>` to the error, the closing recap, and the JSONL `error` event.
 - [x] Strip color, charset, and hyperlink escape sequences and any other control characters, so the JSONL event stays valid; cap the line at 200 characters.
 - [x] Tests: the recap and error line carry the exit status and last line; `--json` output stays parseable when the last line holds terminal controls.
-- [x] Follow-up review: drop NUL bytes before `sed` (BSD sed aborts on them), strip private-mode CSI sequences such as `ESC[?25l`, cap by character so UTF-8 is never split, and document that post-pull output streams to stderr.
+- [x] Follow-up review: drop NUL bytes before `sed` (BSD sed aborts on them), strip private-mode CSI sequences such as `ESC[?25l`, cap at 200 bytes in every locale without splitting a UTF-8 character, and document that post-pull output streams to stderr.
 
 ---
 
