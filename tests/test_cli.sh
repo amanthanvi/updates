@@ -1665,6 +1665,19 @@ grep -q 'post-pull action failed.*aman-post-fail-setup' "${tmp_dir}/repos-post-f
 # cause survives after the live output has scrolled away.
 grep -q '^ERROR: repos: post-pull action failed: .*/update.sh exited 9: \[FAIL\] settings drifted$' "${tmp_dir}/repos-post-fail-stderr.log"
 echo "$out" | grep -q '^  FAIL repos .*post-pull action failed: ~/GitRepos/aman-post-fail-setup/scripts/update.sh exited 9: \[FAIL\] settings drifted$'
+# Terminal controls that are not color codes (ESC ( B, a hyperlink, a bell) must
+# not reach the JSONL error event, which would make it invalid JSON.
+printf '#!/usr/bin/env bash\nprintf "\\033(B[FAIL] \\033]8;;https://example.test\\aset\\033]8;;\\033\\\\ reset\\a\\n"\nexit 3\n' >"${git_post_fail_dir}/aman-post-fail-setup/scripts/update.sh"
+git_test_commit "${git_post_fail_dir}/aman-post-fail-setup" "print terminal controls"
+"$SYSTEM_GIT" -C "${git_post_fail_dir}/aman-post-fail-setup" push -q
+set +e
+PATH="$BASE_PATH" HOME="$git_post_fail_home" "$SCRIPT" --only repos --non-interactive --json >"${tmp_dir}/repos-post-fail.jsonl" 2>/dev/null
+set -e
+"$SYSTEM_PYTHON3" - "${tmp_dir}/repos-post-fail.jsonl" <<'PY'
+import json, sys
+rows = [json.loads(line) for line in open(sys.argv[1], encoding="utf-8")]
+assert any(row.get("message", "").endswith("update.sh exited 3: [FAIL] set reset") for row in rows), rows
+PY
 
 UPDATES_TEST_CASE
 

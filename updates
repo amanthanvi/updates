@@ -3206,8 +3206,9 @@ run_git_post_pull() {
 	command_logged "$CURRENT_MODULE: ${command[*]}" "$log_dir/output" stdout "${command[@]}" || status=$?
 	cd "$previous" || status=1
 	if [ "$status" -ne 0 ]; then
-		# Last non-blank line, without terminal color codes.
-		last_line="$(sed -e $'s/\033\\[[0-9;]*[A-Za-z]//g' -e 's/[[:space:]]*$//' "$log_dir/output" | grep -v '^[[:space:]]*$' | tail -n 1 | cut -c 1-200)"
+		# Last non-blank line, without color codes or other terminal controls,
+		# which would also make the JSONL error event invalid.
+		last_line="$(sed -e $'s/\033\\[[0-9;]*[A-Za-z]//g' -e $'s/\033[()][0-9A-Za-z]//g' -e $'s/\033][^\a\033]*\a//g' -e $'s/\033][^\a\033]*\033\\\\//g' -e 's/[[:space:]]*$//' "$log_dir/output" | grep -v '^[[:space:]]*$' | tail -n 1 | tr -d '[:cntrl:]' | cut -c 1-200)"
 		GIT_POST_PULL_DETAIL="exited ${status}${last_line:+: ${last_line#"${last_line%%[![:space:]]*}"}}"
 		MODULE_LAST_FAILED_COMMAND="./scripts/update.sh ${GIT_POST_PULL_DETAIL}"
 	fi
