@@ -1,3 +1,12 @@
+# Fix: say why a repos post-pull script failed
+
+- [x] Run `./scripts/update.sh` through `command_logged`, so its output streams live and is also kept for the failure message.
+- [x] On failure, add `exited N: <last non-blank output line>` to the error, the closing recap, and the JSONL `error` event.
+- [x] Strip color, charset, and hyperlink escape sequences and any other control characters, so the JSONL event stays valid; cap the line at 200 characters.
+- [x] Tests: the recap and error line carry the exit status and last line; `--json` output stays parseable when the last line holds terminal controls.
+
+---
+
 # Fix: progress messages over terminal prompts
 
 - [x] Skip a Unix `still running` message while the terminal on stdin, or else the controlling terminal, has echo or line editing off (a command is reading keys, such as Homebrew's `[y/n]` confirmation or a password; sudo's own pseudo-terminal keeps it raw too).
