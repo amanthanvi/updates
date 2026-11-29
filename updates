@@ -62,6 +62,7 @@ run_warnings=()
 MODULE_SKIP_REASON=""
 MODULE_LAST_ERROR=""
 MODULE_LAST_FAILED_COMMAND=""
+GIT_POST_PULL_DETAIL=""
 MODULE_WARNING_COUNT=0
 MODULE_LAST_WARNING=""
 STRICT_STOPPED=0
@@ -3188,15 +3189,29 @@ run_git_pull() {
 	run git -C "$repo" pull --ff-only
 }
 
+# Run the repo's post-pull script with live output. On failure, set
+# GIT_POST_PULL_DETAIL to "exited N: <last output line>" for the recap.
 run_git_post_pull() {
-	local repo="$1" previous="$PWD" status=0
-	cd "$repo" || return 1
-	if [ "$NON_INTERACTIVE" -eq 1 ]; then
-		run env GIT_TERMINAL_PROMPT=0 ./scripts/update.sh || status=$?
-	else
-		run ./scripts/update.sh || status=$?
+	local repo="$1" previous="$PWD" status=0 log_dir="" last_line=""
+	local -a command=(./scripts/update.sh)
+	GIT_POST_PULL_DETAIL=""
+	[ "$NON_INTERACTIVE" -eq 0 ] || command=(env GIT_TERMINAL_PROMPT=0 ./scripts/update.sh)
+	debug "+ ${command[*]}"
+	command_temp_dir log_dir || return 1
+	cd "$repo" || {
+		command_remove_temp "$log_dir"
+		return 1
+	}
+	local COMMAND_PROGRESS_STYLE='command'
+	command_logged "$CURRENT_MODULE: ${command[*]}" "$log_dir/output" stdout "${command[@]}" || status=$?
+	cd "$previous" || status=1
+	if [ "$status" -ne 0 ]; then
+		# Last non-blank line, without terminal color codes.
+		last_line="$(sed -e $'s/\033\\[[0-9;]*[A-Za-z]//g' -e 's/[[:space:]]*$//' "$log_dir/output" | grep -v '^[[:space:]]*$' | tail -n 1 | cut -c 1-200)"
+		GIT_POST_PULL_DETAIL="exited ${status}${last_line:+: ${last_line#"${last_line%%[![:space:]]*}"}}"
+		MODULE_LAST_FAILED_COMMAND="./scripts/update.sh ${GIT_POST_PULL_DETAIL}"
 	fi
-	cd "$previous" || return 1
+	command_remove_temp "$log_dir"
 	return "$status"
 }
 
@@ -3241,7 +3256,7 @@ git_sync_repositories() {
 		if [ "$run_post_pull" -eq 1 ] && [ -x "${repo}/scripts/update.sh" ]; then
 			log "Running post-pull: ./scripts/update.sh"
 			if ! run_git_post_pull "$repo"; then
-				command_outcome_set fail post-pull-failed "repos: post-pull action failed: ${repo}/scripts/update.sh"
+				command_outcome_set fail post-pull-failed "repos: post-pull action failed: ${repo}/scripts/update.sh${GIT_POST_PULL_DETAIL:+ ${GIT_POST_PULL_DETAIL}}"
 				err "$COMMAND_OUTCOME_MESSAGE"
 				failed=1
 			fi

@@ -459,6 +459,7 @@ Purpose: update development git repos matching `aman-*-setup` under a base direc
 - Non-dry-run: `git -C <dir> pull --ff-only` for each detected repo.
   - If `./scripts/update.sh` exists and is executable in the repo, runs it after a successful pull.
   - Post-pull script failure is a hard repo failure, but remaining repos are still processed.
+  - The post-pull script's output streams live; on failure, the error and closing recap name its exit status and last non-blank output line (color codes stripped, at most 200 characters).
 - With `-n`: applies `GIT_TERMINAL_PROMPT=0` to pulls and post-pull actions without changing the caller's environment.
 - Side effects: updates repos in-place; may run post-pull scripts.
 
