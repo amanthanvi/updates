@@ -598,7 +598,7 @@ echo "$out" | grep -q '^brew'
 echo "$out" | grep -q '^shell'
 echo "$out" | grep -q '^linux'
 actual_modules="$(printf '%s\n' "$out" | awk '{print $1}' | paste -sd' ' -)"
-expected_modules='brew shell repos linux winget node bun python uv mas pipx rustup claude pi skills mise go macos'
+expected_modules='brew shell repos linux winget node bun python uv mas pipx rustup gh claude codex opencode cursor pi skills mise go macos'
 if [ "$actual_modules" != "$expected_modules" ]; then
 	echo "Expected module order: $expected_modules" >&2
 	echo "Actual module order:   $actual_modules" >&2
@@ -819,7 +819,7 @@ grep -q '^npm install -g -- npm@11.7.0$' "$CALL_LOG"
 UPDATES_TEST_CASE
 
 run_test "default macOS run is safe (no mas/macos; brew formula only)" <<'UPDATES_TEST_CASE'
-out="$("$SCRIPT" --dry-run --skip node,python,pipx,rustup,claude,pi,linux --no-emoji)"
+out="$("$SCRIPT" --dry-run --skip node,python,pipx,rustup,gh,claude,codex,opencode,cursor,pi,linux --no-emoji)"
 echo "$out" | grep -q '^==> brew START$'
 echo "$out" | grep -q '^==> shell START$'
 echo "$out" | grep -q '^==> shell END (SKIP)'
@@ -883,7 +883,7 @@ write_stub mas 'echo "mas $*" >>"$CALL_LOG"'
 : >"$CALL_LOG"
 full_stderr="${tmp_dir}/full-stderr.log"
 : >"$full_stderr"
-out="$("$SCRIPT" --full --skip node,python,pipx,rustup,claude,pi,linux --no-emoji 2>"$full_stderr")"
+out="$("$SCRIPT" --full --skip node,python,pipx,rustup,gh,claude,codex,opencode,cursor,pi,linux --no-emoji 2>"$full_stderr")"
 echo "$out" | grep -q '^==> brew START$'
 echo "$out" | grep -q '^==> shell START$'
 echo "$out" | grep -q '^==> mas START$'
@@ -1410,14 +1410,14 @@ grep -q 'bun END (FAIL)' "$bun_fail_out"
 UPDATES_TEST_CASE
 
 run_test "closing recap explains failures and skips and suggests a retry" <<'UPDATES_TEST_CASE'
-recap_skip=(--skip "brew,shell,repos,linux,winget,node,python,uv,mas,pipx,rustup,claude,pi,skills,mise,macos")
+recap_skip=(--skip "brew,shell,repos,linux,winget,node,python,uv,mas,pipx,rustup,gh,claude,codex,opencode,cursor,pi,skills,mise,macos")
 recap_out="${tmp_dir}/recap.log"
 rc=0
 BUN_STUB_UPDATE_ERROR="error: boom" "$SCRIPT" "${recap_skip[@]}" --no-color >"$recap_out" 2>&1 || rc=$?
 [ "$rc" -eq 1 ]
 grep -q '^Results$' "$recap_out"
 grep -Eq '^  ✗ bun +[0-9]+s  bun update -g exited 1$' "$recap_out"
-grep -Eq '^  – go +GO_BINARIES not configured$' "$recap_out"
+grep -Eq '^  – go +no binaries installed with go install found$' "$recap_out"
 # The stable summary stays after the recap, and the retry hint comes last.
 results_line="$(grep -n '^Results$' "$recap_out" | cut -d: -f1)"
 summary_line="$(grep -n '^==> SUMMARY ' "$recap_out" | cut -d: -f1)"
@@ -1428,7 +1428,7 @@ summary_line="$(grep -n '^==> SUMMARY ' "$recap_out" | cut -d: -f1)"
 "$SCRIPT" "${recap_skip[@]}" --no-color --no-emoji --dry-run >"$recap_out" 2>&1
 grep -q '^Results (dry run)$' "$recap_out"
 grep -Eq '^  ok   bun +[0-9]+s$' "$recap_out"
-grep -Eq '^  skip go +GO_BINARIES not configured$' "$recap_out"
+grep -Eq '^  skip go +no binaries installed with go install found$' "$recap_out"
 
 # --log-file accepts paths that start with "-" (dirname/mkdir/tee get "--").
 dash_log_dir="${tmp_dir}/dash-log-cwd"
@@ -1496,7 +1496,7 @@ grep -q '^ERROR: mise: self-update failed; still upgrading mise tools$' <<<"$out
 
 UPDATES_TEST_CASE
 
-run_test "go module requires GO_BINARIES in --only mode" <<'UPDATES_TEST_CASE'
+run_test "go module needs something to update in --only mode" <<'UPDATES_TEST_CASE'
 go_home_empty="${tmp_dir}/home-go-empty"
 mkdir -p "$go_home_empty"
 set +e
@@ -1504,10 +1504,10 @@ out="$(HOME="$go_home_empty" "$SCRIPT" --only go --no-emoji --no-color 2>&1)"
 rc=$?
 set -e
 if [ "$rc" -ne 1 ]; then
-	echo "Expected exit code 1 when --only go without GO_BINARIES configured" >&2
+	echo "Expected exit code 1 when --only go has nothing to update" >&2
 	exit 1
 fi
-echo "$out" | grep -q 'GO_BINARIES is not configured'
+grep -Fq 'go: no binaries installed with go install found (GO_BINARIES in ~/.updatesrc can list them)' <<<"$out"
 
 UPDATES_TEST_CASE
 
@@ -1521,6 +1521,140 @@ EOF
 HOME="$go_home" "$SCRIPT" --only go --no-emoji --no-color >/dev/null
 grep -q '^go install golang.org/x/tools/gopls@latest$' "$CALL_LOG"
 grep -q '^go install github.com/go-delve/delve/cmd/dlv@v1.2.3$' "$CALL_LOG"
+
+UPDATES_TEST_CASE
+
+run_test "go module detects and updates installed binaries" <<'UPDATES_TEST_CASE'
+go_detect_bin="${tmp_dir}/go-detect-bin"
+go_detect_path="${tmp_dir}/go-detect-path"
+mkdir -p "$go_detect_bin" "${go_detect_path}/bin"
+touch "${go_detect_path}/bin/one"
+# shellcheck disable=SC2016
+write_stub_to_dir "$go_detect_bin" go 'echo "go $*" >>"$CALL_LOG"
+case "$1 $2" in
+"env GOBIN") ;;
+"env GOPATH") echo "$GO_STUB_PATH:/second" ;;
+"version -m")
+	bin() { printf "%s: go1.25.7\n\tpath\t%s\n\tmod\t%s\t%s\t%s\n\tbuild\t-compiler=gc\n%b" "$@"; }
+	bin /b/old example.com/tools/old example.com/tools v1.9.0 h1:x= ""
+	bin /b/current example.com/current example.com/current v2.0.0 h1:x= ""
+	bin /b/tagged example.com/tagged example.com/tagged v0.1.0 h1:x= "\tbuild\t-tags=extended,fast\n"
+	bin /b/local example.com/local example.com/local v1.0.0 "" ""
+	bin /b/devel example.com/devel example.com/devel "(devel)" "" ""
+	bin /b/commit example.com/commit example.com/commit v1.0.1-0.20250101000000-abcdefabcdef h1:x= ""
+	bin /b/ahead example.com/ahead example.com/ahead v3.0.0 h1:x= ""
+	;;
+"list -m")
+	[ "$PWD" = / ] || exit 9
+	printf "example.com/tools v1.10.0\nexample.com/current v2.0.0\nexample.com/tagged v0.2.0\nexample.com/ahead v2.9.0\n"
+	;;
+esac'
+go_detect_home="${tmp_dir}/home-go-detect"
+mkdir -p "$go_detect_home"
+go_detect() { GO_STUB_PATH="$go_detect_path" HOME="$go_detect_home" PATH="${go_detect_bin}:${PATH}" "$SCRIPT" --only go --no-emoji --no-color "$@" 2>&1; }
+: >"$CALL_LOG"
+go_detect >/dev/null
+printf 'go install example.com/tools/old@latest\ngo install -tags=extended,fast example.com/tagged@latest\n' | diff - <(grep '^go install' "$CALL_LOG")
+: >"$CALL_LOG"
+out="$(go_detect --dry-run)"
+grep -q '^DRY RUN: go install example.com/tools/old@latest (if newer than v1.9.0)$' <<<"$out"
+if grep -Eq '^go (install|list)' "$CALL_LOG"; then
+	echo "Expected a dry run not to install or look up versions" >&2
+	exit 1
+fi
+# An unknown newest version is an error, not a silent skip.
+sed -i.bak 's/example.com\/ahead v2.9.0/example.com\/ahead /' "${go_detect_bin}/go"
+rc=0
+out="$(go_detect)" || rc=$?
+[ "$rc" -eq 1 ]
+grep -q '^ERROR: go: could not find the latest version of example.com/ahead$' <<<"$out"
+
+UPDATES_TEST_CASE
+
+run_test "repos module takes custom patterns and asks before running scripts" <<'UPDATES_TEST_CASE'
+write_git_ready_stub
+patterns_home="${tmp_dir}/home-patterns"
+for repo in dotfiles "work/my app" work/api aman-x-setup ignored; do
+	mkdir -p "${patterns_home}/GitRepos/${repo}/.git" "${patterns_home}/GitRepos/${repo}/scripts"
+	# shellcheck disable=SC2016
+	printf '#!/bin/sh\necho "script $PWD" >>"$CALL_LOG"\n' >"${patterns_home}/GitRepos/${repo}/scripts/update.sh"
+	chmod +x "${patterns_home}/GitRepos/${repo}/scripts/update.sh"
+done
+echo 'REPOS_PATTERNS=dotfiles, work/*, work/api' >"${patterns_home}/.updatesrc"
+: >"$CALL_LOG"
+HOME="$patterns_home" "$SCRIPT" --only repos --no-color >/dev/null 2>&1
+[ "$(grep -c ' pull --ff-only$' "$CALL_LOG")" -eq 3 ]
+grep -Fq "${patterns_home}/GitRepos/work/my app pull --ff-only" "$CALL_LOG"
+if grep -Eq '^script |ignored|aman-x' "$CALL_LOG"; then
+	echo "Expected only the matching repos and none of their scripts" >&2
+	exit 1
+fi
+echo 'REPOS_RUN_SCRIPTS=1' >>"${patterns_home}/.updatesrc"
+: >"$CALL_LOG"
+HOME="$patterns_home" "$SCRIPT" --only repos --no-color >/dev/null 2>&1
+[ "$(grep -c '^script ' "$CALL_LOG")" -eq 3 ]
+# Without patterns, the default repos still run their script unless turned off.
+for case in '|1' 'REPOS_RUN_SCRIPTS=0|0'; do
+	echo "${case%|*}" >"${patterns_home}/.updatesrc"
+	: >"$CALL_LOG"
+	HOME="$patterns_home" "$SCRIPT" --only repos --no-color >/dev/null 2>&1
+	[ "$(grep -c '^script .*/aman-x-setup$' "$CALL_LOG")" -eq "${case#*|}" ]
+	[ "$(grep -c ' pull --ff-only$' "$CALL_LOG")" -eq 1 ]
+done
+
+UPDATES_TEST_CASE
+
+run_test "gh module upgrades extensions" <<'UPDATES_TEST_CASE'
+gh_bin="${tmp_dir}/gh-bin"
+mkdir -p "$gh_bin"
+# shellcheck disable=SC2016
+write_stub_to_dir "$gh_bin" gh 'echo "gh $*" >>"$CALL_LOG"
+case "$*" in "extension list") printf "%s" "$GH_STUB_LIST"; exit "${GH_STUB_RC:-0}" ;; esac'
+run_gh() { env "$@" PATH="${gh_bin}:${PATH}" "$SCRIPT" --only gh --no-emoji --no-color 2>&1; }
+: >"$CALL_LOG"
+run_gh "GH_STUB_LIST=gh stack	github/gh-stack	v0.1.1" >/dev/null
+grep -q '^gh extension upgrade --all$' "$CALL_LOG"
+: >"$CALL_LOG"
+out="$(run_gh GH_STUB_LIST=)"
+grep -q '^Skipping gh: no gh extensions installed\.$' <<<"$out"
+if out="$(run_gh GH_STUB_LIST= GH_STUB_RC=4)"; then
+	echo "Expected --only gh to fail when gh cannot list extensions" >&2
+	exit 1
+fi
+if grep -q 'upgrade' "$CALL_LOG"; then
+	echo "Expected no upgrade without a list of extensions" >&2
+	exit 1
+fi
+
+UPDATES_TEST_CASE
+
+run_test "codex, opencode, and cursor update only standalone installs" <<'UPDATES_TEST_CASE'
+ai_dir="${tmp_dir}/ai-cli"
+mkdir -p "${ai_dir}/bin" "${ai_dir}/lib/node_modules/codex" "${ai_dir}/Cellar/opencode"
+# shellcheck disable=SC2016
+for tool in codex opencode cursor-agent; do
+	write_stub_to_dir "${ai_dir}/bin" "$tool" 'echo "$(basename "$0") $*" >>"$CALL_LOG"; [ -z "${AI_STUB_ERROR:-}" ] || { echo "$AI_STUB_ERROR" >&2; exit 1; }'
+done
+run_ai() { env "$@" PATH="${ai_dir}/bin:${PATH}" "$SCRIPT" --only codex,opencode,cursor --no-emoji --no-color 2>&1; }
+: >"$CALL_LOG"
+run_ai A=1 >/dev/null
+printf 'codex update\nopencode upgrade\ncursor-agent update\n' | diff - "$CALL_LOG"
+# Codex refuses when it cannot tell how it was installed; other failures count.
+rc=0
+out="$(run_ai 'AI_STUB_ERROR=Error: Could not detect the Codex installation method. Please update manually')" || rc=$?
+[ "$rc" -eq 1 ]
+grep -q '^==> codex END (SKIP)' <<<"$out"
+grep -q '^==> SUMMARY ok=0 skip=1 fail=2 .*failures=opencode,cursor$' <<<"$out"
+# A package manager's copy belongs to that manager.
+mv "${ai_dir}/bin/codex" "${ai_dir}/lib/node_modules/codex/codex"
+mv "${ai_dir}/bin/opencode" "${ai_dir}/Cellar/opencode/opencode"
+ln -s "${ai_dir}/lib/node_modules/codex/codex" "${ai_dir}/bin/codex"
+ln -s "${ai_dir}/Cellar/opencode/opencode" "${ai_dir}/bin/opencode"
+: >"$CALL_LOG"
+out="$(run_ai A=1)"
+grep -q '^Skipping codex: installed by npm, which updates it\.$' <<<"$out"
+grep -q '^Skipping opencode: installed by Homebrew, which updates it\.$' <<<"$out"
+[ "$(cat "$CALL_LOG")" = "cursor-agent update" ]
 
 UPDATES_TEST_CASE
 
@@ -2092,7 +2226,7 @@ saved_path="$PATH"
 export PATH="$skills_iso_bin"
 skip_stderr="${tmp_dir}/skills-skip-stderr.log"
 : >"$skip_stderr"
-all_but_skills=(--skip "brew,shell,repos,linux,winget,node,bun,python,uv,mas,pipx,rustup,claude,pi,mise,go,macos" --no-emoji --no-color)
+all_but_skills=(--skip "brew,shell,repos,linux,winget,node,bun,python,uv,mas,pipx,rustup,gh,claude,codex,opencode,cursor,pi,mise,go,macos" --no-emoji --no-color)
 out="$("$SYSTEM_BASH" "$SCRIPT" "${all_but_skills[@]}" 2>"$skip_stderr")"
 set +e
 out_only="$("$SYSTEM_BASH" "$SCRIPT" --only skills --no-emoji --no-color 2>"$skip_stderr")"
@@ -2265,7 +2399,7 @@ fi
 exit 1
 '
 rm -f "${stub_bin}/npx"
-node_skip_args=(--skip "brew,shell,repos,linux,winget,bun,python,uv,mas,pipx,rustup,claude,pi,skills,mise,go,macos" --no-emoji --no-color)
+node_skip_args=(--skip "brew,shell,repos,linux,winget,bun,python,uv,mas,pipx,rustup,gh,claude,codex,opencode,cursor,pi,skills,mise,go,macos" --no-emoji --no-color)
 node_capability_stderr="${tmp_dir}/node-capability-stderr.log"
 out="$("$SCRIPT" "${node_skip_args[@]}" 2>"$node_capability_stderr")"
 echo "$out" | grep -q '^==> node END (SKIP)'
@@ -2828,7 +2962,7 @@ MACOS_UPDATES=1
 EOF
 # shellcheck disable=SC2016
 write_stub mas 'echo "mas $*" >>"$CALL_LOG"'
-out="$(HOME="$config_home_bools" "$SCRIPT" --dry-run --skip node,python,pipx,rustup,claude,pi,linux --no-emoji --no-color)"
+out="$(HOME="$config_home_bools" "$SCRIPT" --dry-run --skip node,python,pipx,rustup,gh,claude,codex,opencode,cursor,pi,linux --no-emoji --no-color)"
 echo "$out" | grep -q '^==> mas START$'
 echo "$out" | grep -q '^==> macos START$'
 
@@ -3340,7 +3474,7 @@ done
 UPDATES_TEST_CASE
 
 run_test "a run where every module is skipped says so" <<'UPDATES_TEST_CASE'
-all_skipped_args=(--skip "brew,shell,repos,linux,winget,node,bun,python,uv,mas,pipx,rustup,claude,pi,skills,mise,macos" --no-emoji --no-color)
+all_skipped_args=(--skip "brew,shell,repos,linux,winget,node,bun,python,uv,mas,pipx,rustup,gh,claude,codex,opencode,cursor,pi,skills,mise,macos" --no-emoji --no-color)
 out="$("$SCRIPT" "${all_skipped_args[@]}" 2>&1)"
 grep -q '^WARN: no module ran: all 1 selected modules were skipped; if this is a scheduled run, check its PATH$' <<<"$out"
 out="$("$SCRIPT" --only brew --dry-run --no-color 2>&1)"
