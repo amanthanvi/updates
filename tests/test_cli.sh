@@ -1638,7 +1638,7 @@ done
 run_ai() { env "$@" PATH="${ai_dir}/bin:${PATH}" "$SCRIPT" --only codex,opencode,cursor --no-emoji --no-color 2>&1; }
 : >"$CALL_LOG"
 run_ai A=1 >/dev/null
-printf 'codex update\nopencode upgrade\ncursor-agent update\n' | diff - "$CALL_LOG"
+printf 'codex update\nopencode upgrade\ncursor-agent update\n' | diff - <(grep -v -- ' --version$' "$CALL_LOG")
 # Codex refuses when it cannot tell how it was installed; other failures count.
 rc=0
 out="$(run_ai 'AI_STUB_ERROR=Error: Could not detect the Codex installation method. Please update manually')" || rc=$?
@@ -1654,7 +1654,7 @@ ln -s "${ai_dir}/Cellar/opencode/opencode" "${ai_dir}/bin/opencode"
 out="$(run_ai A=1)"
 grep -q '^Skipping codex: installed by npm, which updates it\.$' <<<"$out"
 grep -q '^Skipping opencode: installed by Homebrew, which updates it\.$' <<<"$out"
-[ "$(cat "$CALL_LOG")" = "cursor-agent update" ]
+[ "$(grep -v -- ' --version$' "$CALL_LOG")" = "cursor-agent update" ]
 
 UPDATES_TEST_CASE
 
@@ -2532,7 +2532,7 @@ EOF
 write_stub npm '
 echo "npm $*" >>"$CALL_LOG"
 case " $* " in
-*" --dry-run "*) exit 0 ;;
+*" --dry-run "* | *" ls "*) exit 0 ;;
 esac
 count=0
 if [ -s "$NPM_RETRY_COUNT_FILE" ]; then
@@ -3470,6 +3470,168 @@ for ok in MAS_STUB_OUTDATED= SUDO_STUB_RC=0 MAS_STUB_VERSION=3.1.0; do
 	run_mas "$ok" >/dev/null
 	grep -q '^mas upgrade$' "$CALL_LOG"
 done
+
+UPDATES_TEST_CASE
+
+run_test "--check lists updates without running any updater" <<'UPDATES_TEST_CASE'
+check_bin="${tmp_dir}/check-bin"
+check_home="${tmp_dir}/home-check"
+mkdir -p "$check_bin" "$check_home"
+# Each stub prints what the real tool prints; anything but a query fails loudly.
+check_stub() {
+	# shellcheck disable=SC2016
+	write_stub_to_dir "$check_bin" "$1" 'echo "$(basename "$0") $*" >>"$CALL_LOG"
+case "$*" in
+'"$2"'
+*) echo "unexpected: $*" >&2; exit 64 ;;
+esac'
+}
+check_stub brew '"outdated --verbose --formula") printf "jq (1.7) < 1.8\npython@3.13 (3.13.1, 3.13.2) < 3.13.3\nheld (1.0) < 2.0 [pinned at 1.0]\n" ;;'
+check_stub ncu '"--help enginesNode") echo "--enginesNode" ;;
+"-g --enginesNode --jsonUpgraded") echo "{\"@scope/tool\":\"2.0.0\",\"plain\":\"1.1.0\"}" ;;'
+check_stub npm '"ls -g --depth=0 --parseable --long") printf "/lib:lib@\n/lib/node_modules/@scope/tool:@scope/tool@1.0.0\n/lib/node_modules/plain:plain@1.0.0\n" ;;'
+check_stub bun '"outdated -g") printf "bun outdated v1.4.5\n| Package | Current | Update | Latest |\n|---|---|---|---|\n│ @s/a (dev) │ 1.0.0 │ 1.1.0 │ 2.0.0 │\n| same | 1.0.0 | 1.0.0 | 2.0.0 |\n" ;;'
+check_stub uv '"tool list --outdated") printf "ruff v0.1.0 [latest: 0.2.0]\n- ruff\n" ;;
+"self update --dry-run") echo "Would update uv from v0.13.0 to v0.14.0" >&2 ;;'
+check_stub pipx '"list --outdated") echo "pycowsay: 0.0.0.1 -> 0.0.0.2" ;;'
+check_stub rustup '"check") printf "stable-x - Update available : 1.99.0 (aaa 2026-01-01) -> 1.100.1 (bbb 2026-02-02)\nnightly-x - Up to date : 1.102.0 (c)\nrustup - update available : 1.29.3 -> 1.29.4\n"; exit 100 ;;'
+check_stub mas '"outdated") printf " 497799835  Microsoft Outlook  (27.2     -> 27.3)\n" ;;'
+check_stub gh '"extension list") printf "gh stack\tgithub/gh-stack\tv0.1.1\n" ;;
+"extension upgrade --all --dry-run") echo "[stack]: would have upgraded from v0.1.1 to v0.3.0" ;;'
+check_stub mise '"outdated --no-header") printf "jq  1  1.7  1.8.2 ~/.config/mise/config.toml\nnew  1  [MISSING]  2 x\n" ;;'
+check_stub claude '"never") ;;'
+check_stub softwareupdate '"-l") printf "* Label: macOS 27.3.1-26C91\n\tTitle: macOS 27.3.1, Version: 27.3.1, Size: 6277347KiB, Recommended: YES,\n" ;;'
+write_stub_to_dir "$check_bin" uname 'echo Darwin'
+check_modules=brew,node,bun,uv,mas,pipx,rustup,gh,claude,mise,macos
+run_check_cli() { HOME="$check_home" PATH="${check_bin}:${BASE_PATH}" "$SCRIPT" --check --no-color "$@"; }
+rc=0
+: >"$CALL_LOG"
+out="$(run_check_cli --only "$check_modules" 2>&1)" || rc=$?
+[ "$rc" -eq 3 ]
+diff - <(grep -v '^Checking' <<<"$out") <<'EXPECTED'
+  brew      2 outdated
+              jq 1.7 -> 1.8
+              python@3.13 3.13.2 -> 3.13.3
+  node      2 outdated
+              @scope/tool 1.0.0 -> 2.0.0
+              plain 1.0.0 -> 1.1.0
+  bun       1 outdated
+              @s/a 1.0.0 -> 1.1.0
+  uv        2 outdated
+              ruff 0.1.0 -> 0.2.0
+              uv 0.13.0 -> 0.14.0
+  mas       1 outdated
+              Microsoft Outlook 27.2 -> 27.3
+  pipx      1 outdated
+              pycowsay 0.0.0.1 -> 0.0.0.2
+  rustup    2 outdated
+              stable-x 1.99.0 -> 1.100.1
+              rustup 1.29.3 -> 1.29.4
+  gh        1 outdated
+              stack v0.1.1 -> v0.3.0
+  claude    can't tell (claude has no command that only checks)
+  mise      1 outdated
+              jq 1.7 -> 1.8.2
+  macos     1 outdated
+              macOS 27.3.1 27.3.1
+==> CHECK packages=14 outdated=10 current=0 unknown=1 skip=0 fail=0
+EXPECTED
+
+# JSONL carries every package and one result per module.
+run_check_cli --json --only "$check_modules" 2>/dev/null >"${tmp_dir}/check.jsonl" || [ "$?" -eq 3 ]
+"$SYSTEM_PYTHON3" - "${tmp_dir}/check.jsonl" <<'PYTHON'
+import json, sys
+events = [json.loads(line) for line in open(sys.argv[1])]
+outdated = [e for e in events if e["event"] == "outdated"]
+assert len(outdated) == 14, outdated
+assert {k: outdated[1][k] for k in ("module", "package", "from", "to")} == {"module": "brew", "package": "python@3.13", "from": "3.13.2", "to": "3.13.3"}
+results = {e["module"]: (e["status"], e["count"]) for e in events if e["event"] == "check_result"}
+assert results["brew"] == ("outdated", 2) and results["claude"] == ("unknown", 0), results
+summary = events[-1]
+assert summary["event"] == "check_summary" and summary["packages"] == 14 and summary["unknown"] == 1, summary
+assert not any(e["event"].startswith("module_") for e in events)
+PYTHON
+
+# Exit 0 when current, 1 when a query fails, 2 for a contradiction.
+check_stub brew '"outdated --verbose --formula") ;;'
+out="$(run_check_cli --only brew 2>&1)"
+grep -q '^  brew      up to date$' <<<"$out"
+check_stub brew '"outdated --verbose --formula") echo "Error: no network" >&2; exit 1 ;;'
+rc=0
+out="$(run_check_cli --only brew,pipx 2>&1)" || rc=$?
+[ "$rc" -eq 1 ]
+grep -q '^  brew      failed (Error: no network)$' <<<"$out"
+grep -q '^  pipx      1 outdated$' <<<"$out"
+for other in --dry-run --doctor; do
+	rc=0
+	run_check_cli "$other" >/dev/null 2>&1 || rc=$?
+	[ "$rc" -eq 2 ]
+done
+
+UPDATES_TEST_CASE
+
+run_test "--check fetches repos and counts what a pull would bring" <<'UPDATES_TEST_CASE'
+check_repo_root="${tmp_dir}/check-repos"
+check_repo_home="${tmp_dir}/home-check-repos"
+mkdir -p "$check_repo_root" "${check_repo_home}/GitRepos"
+rm -f "${stub_bin}/git"
+create_tracked_git_repo "${check_repo_home}/GitRepos/aman-behind-setup" "$check_repo_root" behind
+create_tracked_git_repo "${check_repo_home}/GitRepos/aman-dirty-setup" "$check_repo_root" dirty
+printf 'local\n' >>"${check_repo_home}/GitRepos/aman-dirty-setup/tracked.txt"
+run_check_repos() { HOME="$check_repo_home" PATH="$(dirname "$SYSTEM_GIT"):${PATH}" "$SCRIPT" --only repos --no-color "$@" 2>&1; }
+out="$(run_check_repos --check)"
+grep -q '^  repos     up to date (1 of 2 repos cannot be pulled' <<<"$out"
+printf 'more\n' >>"${check_repo_root}/behind-seed/tracked.txt"
+git_test_commit "${check_repo_root}/behind-seed" "more"
+"$SYSTEM_GIT" -C "${check_repo_root}/behind-seed" push -q
+head_before="$("$SYSTEM_GIT" -C "${check_repo_home}/GitRepos/aman-behind-setup" rev-parse HEAD)"
+rc=0
+out="$(run_check_repos --check)" || rc=$?
+[ "$rc" -eq 3 ]
+grep -Eq '^              aman-behind-setup [0-9a-f]+ -> [0-9a-f]+$' <<<"$out"
+[ "$("$SYSTEM_GIT" -C "${check_repo_home}/GitRepos/aman-behind-setup" rev-parse HEAD)" = "$head_before" ]
+# A real run records the same change.
+out="$(run_check_repos)"
+grep -q '^Changed (1)$' <<<"$out"
+grep -Eq '^  repos: aman-behind-setup [0-9a-f]+ -> [0-9a-f]+$' <<<"$out"
+
+UPDATES_TEST_CASE
+
+run_test "a run lists the versions it changed" <<'UPDATES_TEST_CASE'
+changes_bin="${tmp_dir}/changes-bin"
+changes_state="${tmp_dir}/changes-state"
+mkdir -p "$changes_bin"
+write_stub_to_dir "$changes_bin" uname 'echo Darwin'
+# shellcheck disable=SC2016
+write_stub_to_dir "$changes_bin" brew 'case "$*" in
+"list --versions --formula") if [ -e "$CHANGES_STATE" ]; then printf "jq 1.8\nkept 1.0\nadded 0.1\n"; else printf "jq 1.7\nkept 1.0\nremoved 3\n"; fi ;;
+"upgrade --formula") touch "$CHANGES_STATE"; exit "${CHANGES_RC:-0}" ;;
+esac'
+run_changes() { rm -f "$changes_state"; env CHANGES_STATE="$changes_state" PATH="${changes_bin}:${BASE_PATH}" "$@"; }
+out="$(run_changes "$SCRIPT" --only brew --no-color 2>&1)"
+diff - <(sed -n '/^Changed/,/^$/p' <<<"$out") <<'EXPECTED'
+Changed (2)
+  brew: jq 1.7 -> 1.8
+  brew: added (new) -> 0.1
+
+EXPECTED
+# A module that fails partway still reports what it changed.
+out="$(run_changes CHANGES_RC=1 "$SCRIPT" --only brew --no-color 2>&1)" || :
+grep -q '^  brew: jq 1.7 -> 1.8$' <<<"$out"
+run_changes "$SCRIPT" --only brew --json --no-color 2>/dev/null >"${tmp_dir}/changes.jsonl"
+"$SYSTEM_PYTHON3" - "${tmp_dir}/changes.jsonl" <<'PYTHON'
+import json, sys
+events = [json.loads(line) for line in open(sys.argv[1])]
+upgrades = [(e["module"], e["package"], e["from"], e["to"]) for e in events if e["event"] == "upgrade"]
+assert upgrades == [("brew", "jq", "1.7", "1.8"), ("brew", "added", "", "0.1")], upgrades
+names = [e["event"] for e in events]
+assert names.index("upgrade") < names.index("module_end")
+PYTHON
+out="$(run_changes "$SCRIPT" --only brew --dry-run --no-color 2>&1)"
+if grep -q '^Changed' <<<"$out"; then
+	echo "Expected a dry run to change nothing" >&2
+	exit 1
+fi
 
 UPDATES_TEST_CASE
 
