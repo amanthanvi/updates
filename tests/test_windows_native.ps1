@@ -625,6 +625,7 @@ if (Should-RunTest 'updates.ps1 leaves nothing behind in a PowerShell session') 
             $stubDir = Join-Path $installRoot 'stubs'
             $null = New-Item -ItemType Directory -Path $stubDir -Force
             Write-CmdStub -Path (Join-Path $stubDir 'pipx.cmd') -Lines @('exit /b 0')
+            Write-CmdStub -Path (Join-Path $stubDir 'rustup.cmd') -Lines @('exit /b 0')
             $environment = @{ PATH = $stubDir; HOME = $installRoot; UPDATES_RUN_LOCK_PID = $null }
             $run = "-NoProfile -File '{0}' --no-self-update --only pipx --no-color --no-emoji" -f (Join-Path $installRoot 'updates.ps1')
             $payload = Join-Path $installRoot (Join-Path 'versions' (Join-Path $currentReleaseVersion 'updates-main.ps1'))
@@ -632,7 +633,7 @@ if (Should-RunTest 'updates.ps1 leaves nothing behind in a PowerShell session') 
             $script = @(
                 "& '$(Join-Path $installRoot 'updates.ps1')' --no-self-update --only pipx --no-color -- | Out-Null",
                 '"usage=$LASTEXITCODE"',
-                "& '$(Join-Path $installRoot 'updates.ps1')' --dry-run --only pipx,rustup --no-color | Select-String 'START'",
+                "& '$(Join-Path $installRoot 'updates.ps1')' --dry-run --only pipx,rustup --no-color | Select-String 'START' -NoEmphasis",
                 '"list=$LASTEXITCODE"',
                 "& '$payload' -CliArgs @('--no-self-update', '--only', 'pipx', '--no-color', '--no-emoji')",
                 '"first=$LASTEXITCODE lock=$env:UPDATES_RUN_LOCK_PID own=$env:UPDATES_OWN_PROCESS"',
