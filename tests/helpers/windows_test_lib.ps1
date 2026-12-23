@@ -906,6 +906,7 @@ function Invoke-WindowsSignalCase {
         [string]$SignalType,
         [Parameter(Mandatory = $true)]
         [string]$ReadyPath,
+        [string]$BootstrapArguments = '--no-emoji',
         [int]$TimeoutMs = 20000
     )
 
@@ -924,7 +925,8 @@ function Invoke-WindowsSignalCase {
             '-InstallRoot', $InstallRoot,
             '-SignalType', $SignalType,
             '-ReadyPath', $ReadyPath,
-            '-ResultPath', $resultPath
+            '-ResultPath', $resultPath,
+            '-BootstrapArguments', ('"{0}"' -f $BootstrapArguments)
         ) `
         -WorkingDirectory $InstallRoot `
         -WindowStyle Hidden `

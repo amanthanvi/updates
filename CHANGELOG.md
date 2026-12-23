@@ -32,6 +32,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ### Changed
 
+- Native Windows: `WARN:` and `ERROR:` lines go to stderr, as SPEC says and as on macOS and Linux. They used to go to stdout.
+- `node` skips with an explanation when Volta manages global npm packages, because npm-check-updates refuses to list them. It used to fail every run.
 - `upgrade` events are emitted after a module finishes and only for versions that really changed. Native Windows used to emit them before upgrading, whether or not the upgrade worked.
 - `claude` runs `claude update` instead of `claude install latest`, so it follows the release channel chosen in Claude Code and updates package-manager installs through their package manager. For the v2.2.1 behavior, set `CLAUDE_CHANNEL=latest`.
 - `skills` updates only global skills, and only through an installed `skills` command. It no longer edits the project in the current directory or downloads the CLI through `npx` unless you turn those on (see Added).
@@ -39,6 +41,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ### Fixed
 
+- Native Windows: Ctrl+C while a batch file such as `npm.cmd` runs no longer leaves a hidden "Terminate batch job (Y/N)?" question behind that took the next line typed in the terminal.
+- Native Windows: a damaged program on `PATH` no longer stops a run at a dialog until someone clicks it.
+- Native Windows: `updates` typed in PowerShell runs in its own process, so Ctrl+C ends the run instead of closing the session. Self-update does not replace `updates.ps1`, so existing installs get this by re-running `install-windows.ps1`.
 - `--log-file` no longer accepts an option as its path. `updates --log-file --dry-run` used to log to a file named `--dry-run` and run real updates; it is now a usage error (exit `2`). Use `./--name` for a file that really starts with `--`.
 - `uv` and `mise` no longer fail when a package manager installed the tool and it refuses to update itself, and any other self-update failure no longer stops the tools it manages from being upgraded.
 - `mas` under `--non-interactive` fails with an explanation instead of asking for a password when App Store updates are waiting.

@@ -3765,6 +3765,21 @@ module_winget() {
 	return 2
 }
 
+# Explain why npm-check-updates failed, given its output. It refuses to list
+# global packages when it finds Volta.
+node_ncu_failed() {
+	if [[ "$1" == *'cannot be used with Volta'* ]]; then
+		module_unavailable node "Volta manages global npm packages; update them with volta install"
+		return $?
+	fi
+	if [ "$CHECK" -eq 1 ]; then
+		check_failed
+	else
+		err "node: ncu failed"
+	fi
+	return 1
+}
+
 node_require_ncu() {
 	resolve_ncu_runner && return 0
 	local detail="npm-check-updates not available (need ncu or npx)"
@@ -3798,8 +3813,8 @@ module_node() {
 	local -a ncu_args=("$NCU_CMD")
 	if [ "$NCU_MODE" = npx ]; then ncu_args+=(--yes npm-check-updates); fi
 	if ! command_capture json "node: checking global package updates" "${ncu_args[@]}" -g --enginesNode --jsonUpgraded; then
-		err "node: ncu failed"
-		return 1
+		node_ncu_failed "$json"
+		return $?
 	fi
 
 	local pairs
@@ -4626,12 +4641,15 @@ query() {
 	command_capture "$query_result" "$CURRENT_MODULE: $*" "$@" </dev/null 2>"$query_dir/stderr" || query_status=$?
 	COMMAND_STDERR="$(cat "$query_dir/stderr")"
 	command_remove_temp "$query_dir"
+	# Some tools explain a failure on stdout.
+	[ "$query_status" -eq 0 ] || [ -n "$COMMAND_STDERR" ] || COMMAND_STDERR="${!query_result}"
 	return "$query_status"
 }
 
-# Explain a failed query with the last line it wrote to stderr.
+# Explain a failed query with one line of its error output, by default the last.
 check_failed() {
-	CHECK_NOTE="$(sed -e $'s/\033\\[[0-9;]*m//g' -e '/^[[:space:]]*$/d' <<<"$COMMAND_STDERR" | tail -n 1)"
+	# The last line usually says what went wrong; git ends with advice instead.
+	CHECK_NOTE="$(sed -e $'s/\033\\[[0-9;]*m//g' -e '/^[[:space:]]*$/d' <<<"$COMMAND_STDERR" | sed -n "${1:-\$}p")"
 	CHECK_NOTE="$(utf8_head_bytes 200 "$CHECK_NOTE")"
 	[ -n "$CHECK_NOTE" ] || CHECK_NOTE="the query failed without an error message"
 	return 1
@@ -4689,7 +4707,7 @@ check_git_repos() {
 		git_repo_preflight "$repo"
 		if [ "$COMMAND_OUTCOME_STATUS" = ok ]; then
 			if ! git_fetch_quietly "$repo"; then
-				check_failed || failed="${failed}${failed:+; }${repo##*/}: ${CHECK_NOTE}"
+				check_failed 1 || failed="${failed}${failed:+; }${repo##*/}: ${CHECK_NOTE}"
 				continue
 			fi
 			git_repo_preflight "$repo"
@@ -4785,7 +4803,10 @@ check_node() {
 	local raw="" pairs=""
 	local -a ncu=("$NCU_CMD")
 	[ "$NCU_MODE" != npx ] || ncu+=(--yes npm-check-updates)
-	query raw "${ncu[@]}" -g --enginesNode --jsonUpgraded || check_failed || return 1
+	if ! query raw "${ncu[@]}" -g --enginesNode --jsonUpgraded; then
+		node_ncu_failed "${raw}${COMMAND_STDERR}"
+		return $?
+	fi
 	if ! json_pairs pairs <<<"$raw"; then
 		CHECK_NOTE="could not parse the npm-check-updates output"
 		return 1

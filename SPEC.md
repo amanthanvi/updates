@@ -252,13 +252,14 @@ Control characters in strings are escaped, so every line is valid JSON. `timesta
 
 ### 3.9 --check
 
-Lists what a run with the same options would update. It installs nothing, never uses `sudo`, never asks a question, and never self-updates. It may refresh a tool's own index: `brew outdated` updates Homebrew's on Homebrew's schedule, and repos are fetched, not merged.
+Lists what a run with the same options would update. It installs nothing, never uses `sudo`, never asks a question, and never self-updates. It may refresh a tool's own index: `brew outdated` updates Homebrew's on Homebrew's schedule, and repos are fetched, not merged. Without a usable `ncu`, `node` runs npm-check-updates through `npx`, which downloads it to npm's cache, as a run does.
 
 - Each selected module ends in one state: outdated, up to date, can't tell, skipped, or failed. "Can't tell" means the tool has no read-only query; it is never reported as up to date.
 - A check that failed partway still lists what it found, and counts it in `packages`.
 - Exit code: `1` if any query failed, otherwise `3` if anything is outdated, otherwise `0`. "Can't tell" does not affect it.
 - Human output is one line per module, up to 20 packages each (all at `debug`), and a closing `==> CHECK packages=<N> outdated=<N> current=<N> unknown=<N> skip=<N> fail=<N>`. `--json` emits the `outdated`, `check_result`, and `check_summary` events instead of module events.
 - System package managers answer from their last index refresh, because refreshing needs root; the module's remark names the command that refreshes it.
+- A repo that a run would skip is not fetched, and one whose history has diverged is a failure, as in a run. Fetches use SSH in batch mode unless a custom SSH command is configured.
 - Candidates are what the tool reports. Guards that run at upgrade time, such as the npm engine check, can still skip one.
 
 ## 4) Configuration File (~/.updatesrc)
@@ -360,6 +361,8 @@ When `--json` is active, the log file receives the human-readable stderr output,
 - An inherited `CDPATH` is ignored.
 - Commands start with SIGINT at its default, so Ctrl+C in a terminal reaches a tool and its workers as it does without `updates`. Bash before 4.3 cannot do this for a background command, so on macOS `/bin/zsh` starts it. A run that was itself started with SIGINT ignored passes that on instead.
 - SIGINT/SIGTERM interrupt waits, stop owned children, their descendants (found by parent PID), and output helpers, clean temporary resources, and exit `130`/`143`, respectively. After Ctrl+C in a foreground terminal, a tool has up to 5 seconds to exit by itself. Then, or at once for any other signal, it gets SIGTERM, and SIGKILL 2 seconds later. A command running as another user, such as one started by `sudo`, cannot be signaled and is waited for. A worker that ignores Ctrl+C and whose parent tool has already exited has no parent PID to find it by, so it keeps running, as it would without `updates`. No later module runs after cancellation; cleanup never uses broad process-name kills.
+- On native Windows, Ctrl+C reaches a tool through the console and ends `updates` at once, with one exception. A batch file such as `npm.cmd` would leave its `cmd.exe` waiting at a hidden `Terminate batch job (Y/N)?` question, so it gets 2 seconds to exit and is then ended together with what it started.
+- `updates.ps1` started inside a PowerShell session runs in a process of its own, so Ctrl+C ends the run and not the session.
 - Long installations continue until completion or cancellation; no automatic installation timeout is added. Cancellation does not roll back changes already made by an underlying tool.
 
 ### 5.5 Color / emoji
@@ -447,14 +450,14 @@ User-visible:
 
 ### 7.5 Installed versions
 
-Before and after a module runs, `updates` lists its installed versions with local, read-only commands and records every package whose version differs, including after a partial failure. The lists are skipped for `--dry-run`, and when nobody would see the result (`--log-level` below `info` without `--json`). `skills`, `winget`, and `macos` have no inventory. A failed listing never affects the module's result.
+Before and after a module runs, `updates` lists its installed versions with local, read-only commands and records every package whose version differs, including after a partial failure. The lists are skipped for `--dry-run`, and when nobody would see the result (`--log-level` below `info` without `--json`). `skills`, `winget`, and `macos` have no inventory. When a package is installed in several versions, the change names the versions that appeared and those that went away. A failed listing never affects the module's result.
 
 ### 7.6 One run at a time
 
 A run that can change things holds a per-user lock from before self-update until it exits. A second run **MUST** print an error and exit `1` without running modules. `--check`, `--dry-run`, and `--doctor` neither take nor wait for the lock, and a script started by the run that holds it may run `updates`.
 
 - Unix: the file `run.lock` in the cache directory (§9), with the owner's PID and start time. A lock whose owner no longer runs is replaced; when several runs find one, only one of them replaces it.
-- Native Windows: the file `run.lock` in the cache directory, held open without sharing, which Windows releases when the process ends.
+- Native Windows: the file `run.lock` in the cache directory, held open without sharing. A run closes it at the end, and Windows does if the process is killed.
 - Without a usable cache directory, runs continue without a lock.
 
 ## 8) Module Specifications
@@ -531,6 +534,7 @@ Purpose: upgrade installed Windows packages and applications via Windows Package
 - Requires: `winget`
 - Non-dry-run: `winget upgrade --all --silent --accept-source-agreements --accept-package-agreements`
 - Exit codes `0x8A150014` and `0x8A15002B` (nothing to upgrade) succeed; `0x8A150109` and `0x8A15010B` (restart to finish) succeed with a warning; any other non-zero code fails and is shown in the error.
+- `--check` reads the table that `winget upgrade` prints and compares its rows with the count winget prints below it. If they differ, the module "can't tell". Packages that need explicit targeting are left out, because `--all` does not upgrade them.
 - `--dry-run`: prints the command that would run; no package-manager preview parsing is required.
 - Side effects: upgrades winget-managed packages/apps.
 
@@ -543,6 +547,7 @@ Purpose: upgrade global npm packages using `npm-check-updates`.
 - Adapter resolution order is `ncu`, `ncu.cmd`, then `npx npm-check-updates` on Bash and `ncu.cmd`, `ncu`, then `npx npm-check-updates` on native Windows.
   - Direct `ncu` adapters must advertise `--enginesNode`; incapable direct adapters are bypassed in favor of the next candidate.
   - If no engine-aware adapter is available, a default run warns and skips `node`; explicit `--only node` fails.
+  - The same applies when npm-check-updates refuses to run because Volta manages global packages.
 - Non-dry-run: the resolved updater command runs with `-g --enginesNode --jsonUpgraded` to plan candidate versions. Because npm-check-updates evaluates `--enginesNode` against package-file constraints rather than guaranteeing compatibility with the executing runtime, each returned `<name@version>` receives an authoritative `npm install -g [resolution flags...] --dry-run --ignore-scripts --engine-strict -- <name@version>` preflight before installation.
 - A preflight `EBADENGINE` warns and skips that candidate. Other preflight failures are inconclusive and preserve the existing real-install path and diagnostics.
 - Resolution-affecting `NODE_NPM_INSTALL_FLAGS` are retained for the preflight, while engine overrides such as `--force` are excluded. The real install still receives all configured flags unchanged.

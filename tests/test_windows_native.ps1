@@ -557,6 +557,68 @@ while (`$true) {
     }
 }
 
+if (Should-RunTest 'native payload ends a batch-file tool on Ctrl+C') {
+    Invoke-TestCase 'native payload ends a batch-file tool on Ctrl+C' {
+        Invoke-WithTempInstall {
+            param($installRoot)
+
+            Install-RepoWindowsRuntime -RepoRoot $repoRoot -InstallRoot $installRoot
+            $stubDir = Join-Path $installRoot 'stubs'
+            $null = New-Item -ItemType Directory -Path $stubDir -Force
+            $readyPath = Join-Path $installRoot 'batch-ready.txt'
+            Write-CmdStub -Path (Join-Path $stubDir 'pipx.cmd') -Lines @(
+                'if not "%~1"=="upgrade-all" exit /b 0',
+                ('echo x>"{0}"' -f $readyPath),
+                '%SystemRoot%\System32\ping.exe -n 60 127.0.0.1 >nul',
+                ('echo x>"{0}"' -f (Join-Path $installRoot 'continued.txt'))
+            )
+            # Only the stub may be found, and pwsh for the helper.
+            $oldPath = $env:PATH
+            try {
+                $env:PATH = $stubDir + ';' + (Split-Path -Parent (Get-PwshPath))
+                $result = Invoke-WindowsSignalCase -InstallRoot $installRoot -SignalType CtrlC -ReadyPath $readyPath -BootstrapArguments '--only pipx'
+            } finally {
+                $env:PATH = $oldPath
+            }
+            Assert-Equal -Expected 'ok' -Actual $result.status -Message ('Ctrl+C should end the run: {0}' -f $result.message)
+            Assert-Equal -Expected 130 -Actual $result.child_exit -Message 'the run should exit 130'
+            $left = @(Get-CimInstance -ClassName Win32_Process -Filter "Name = 'cmd.exe'" | Where-Object { $_.CommandLine -and $_.CommandLine.Contains($stubDir) })
+            Assert-Equal -Expected 0 -Actual $left.Count -Message 'no cmd.exe should wait at a hidden question'
+            Assert-True -Condition (-not (Test-Path -LiteralPath (Join-Path $installRoot 'continued.txt'))) -Message 'the batch file should not carry on'
+        }
+    }
+}
+
+if (Should-RunTest 'updates.ps1 leaves nothing behind in a PowerShell session') {
+    Invoke-TestCase 'updates.ps1 leaves nothing behind in a PowerShell session' {
+        Invoke-WithTempInstall {
+            param($installRoot)
+
+            Install-RepoWindowsRuntime -RepoRoot $repoRoot -InstallRoot $installRoot
+            $stubDir = Join-Path $installRoot 'stubs'
+            $null = New-Item -ItemType Directory -Path $stubDir -Force
+            Write-CmdStub -Path (Join-Path $stubDir 'pipx.cmd') -Lines @('exit /b 0')
+            $environment = @{ PATH = $stubDir; HOME = $installRoot; UPDATES_RUN_LOCK_PID = $null }
+            $run = "-NoProfile -File '{0}' --no-self-update --only pipx --no-color --no-emoji" -f (Join-Path $installRoot 'updates.ps1')
+            $payload = Join-Path $installRoot (Join-Path 'versions' (Join-Path $currentReleaseVersion 'updates-main.ps1'))
+            # The payload alone, because older bootstraps start it in the session.
+            $script = @(
+                "& '$(Join-Path $installRoot 'updates.ps1')' --no-self-update --only pipx --no-color -- | Out-Null",
+                '"usage=$LASTEXITCODE"',
+                "& '$payload' -CliArgs @('--no-self-update', '--only', 'pipx', '--no-color', '--no-emoji')",
+                '"first=$LASTEXITCODE lock=$env:UPDATES_RUN_LOCK_PID own=$env:UPDATES_OWN_PROCESS"',
+                '$env:UPDATES_RUN_LOCK_PID = $null',
+                "& '$(Get-PwshPath)' $run",
+                '"second=$LASTEXITCODE types=$(@(''UpdatesBootstrapConsoleSignals'' -as [type]).Where({ $_ }).Count)"'
+            ) -join '; '
+            $result = Invoke-ProcessCapture -FilePath (Get-PwshPath) -ArgumentList @('-NoLogo', '-NoProfile', '-Command', $script) -WorkingDirectory $installRoot -Environment $environment
+            Assert-Match -Text $result.Stdout -Pattern '(?m)^usage=0\r?$' -Message "a run from a session should work`n$($result.Output)"
+            Assert-Match -Text $result.Stdout -Pattern '(?m)^first=0 lock= own=\r?$' -Message "the session should not keep the lock`n$($result.Output)"
+            Assert-Match -Text $result.Stdout -Pattern '(?m)^second=0 types=0\r?$' -Message "another run should start, and no Ctrl+C handler should remain`n$($result.Output)"
+        }
+    }
+}
+
 if (Should-RunTest 'Install-RepoWindowsRuntime removes stale receipt when omitted') {
     Invoke-TestCase 'Install-RepoWindowsRuntime removes stale receipt when omitted' {
         Invoke-WithTempInstall {
@@ -2710,7 +2772,7 @@ if (Should-RunTest 'native go module detects and updates installed binaries') {
             . (Resolve-RepoWindowsPayloadSource -RepoRoot $repoRoot)
             $script:LogLevelNum = 0
             $script:Calls = New-Object System.Collections.Generic.List[string]
-            $script:Latest = "example.com/tools v1.10.0`r`nexample.com/current v2.0.0`r`nexample.com/tagged v0.2.0`r`nexample.com/ahead v2.9.0`r`n"
+            $script:Latest = "example.com/tools v1.10.0`r`nexample.com/current v2.0.0`r`nexample.com/tagged v0.2.0`r`nexample.com/ahead v2.9.0`r`nexample.com/major/v2 v2.0.0`r`n"
             function New-GoInfo {
                 param([string]$File, [string]$Package, [string]$Module, [string]$Version, [string]$Sum, [string]$Extra = '')
                 return ("{0}: go1.25.7`r`n`tpath`t{1}`r`n`tmod`t{2}`t{3}`t{4}`r`n`tbuild`t-compiler=gc`r`n{5}" -f $File, $Package, $Module, $Version, $Sum, $Extra)
@@ -2728,7 +2790,8 @@ if (Should-RunTest 'native go module detects and updates installed binaries') {
                         (New-GoInfo 'C:\go\bin\local.exe' 'example.com/local' 'example.com/local' 'v1.0.0' '') +
                         (New-GoInfo 'C:\go\bin\devel.exe' 'example.com/devel' 'example.com/devel' '(devel)' '') +
                         (New-GoInfo 'C:\go\bin\commit.exe' 'example.com/commit' 'example.com/commit' 'v1.0.1-0.20250101000000-abcdefabcdef' 'h1:x=') +
-                        (New-GoInfo 'C:\go\bin\ahead.exe' 'example.com/ahead' 'example.com/ahead' 'v3.0.0' 'h1:x=')
+                        (New-GoInfo 'C:\go\bin\ahead.exe' 'example.com/ahead' 'example.com/ahead' 'v3.0.0' 'h1:x=') +
+                        (New-GoInfo 'C:\go\bin\major.exe' 'example.com/major/v2' 'example.com/major/v2' 'v2.0.0' 'h1:x=')
                     }
                     'list' { $script:Latest }
                 }
@@ -2748,6 +2811,10 @@ if (Should-RunTest 'native go module detects and updates installed binaries') {
             Assert-Equal -Expected 0 -Actual (Invoke-ModuleGo) -Message 'a go dry run should succeed'
             Assert-Equal -Expected 0 -Actual $script:Calls.Count -Message 'a go dry run should install nothing'
             $script:DryRun = $false
+
+            $script:LogLevelNum = 2
+            Assert-Equal -Expected 'old current tagged ahead major' -Actual ((Get-ModuleInventory -ModuleName 'go').Keys -join ' ') -Message 'binaries are listed by file name'
+            $script:LogLevelNum = 0
 
             $script:Latest = $script:Latest.Replace('example.com/ahead v2.9.0', 'example.com/ahead ')
             Assert-Equal -Expected 1 -Actual (Invoke-ModuleGo) -Message 'an unknown newest version should be an error'
@@ -2863,6 +2930,49 @@ if (Should-RunTest 'native check reads what each tool prints') {
             $script:Replies['winget upgrade --accept-source-agreements'] = @(-1978335189, 'No applicable update found.', '')
             $script:CheckRows.Clear()
             Assert-Equal -Expected 0 -Actual (Invoke-ModuleCheck -ModuleName 'winget') -Message 'nothing to upgrade is not a failure'
+            # Names in Chinese or Japanese take two columns per character, and a
+            # table that cannot be read must not look like "up to date".
+            function Format-WingetTable {
+                param([object[]]$Rows, [string]$After = '', [string]$Before = '')
+                $lines = foreach ($cells in $Rows) {
+                    $line = ''
+                    for ($i = 0; $i -lt $cells.Count; $i++) {
+                        $width = $cells[$i].Length + [regex]::Matches($cells[$i], '[\u3041-\u9FFF]').Count
+                        $line += $cells[$i] + (' ' * ((@(16, 14, 12, 12, 8)[$i]) - $width))
+                    }
+                    $line.TrimEnd()
+                }
+                $table = @($lines[0], ('-' * 62)) + @($lines | Select-Object -Skip 1)
+                return ((@($Before | Where-Object { $_ }) + $table + @($After)) -join "`r`n") + "`r`n"
+            }
+            $header = @('Name', 'Id', 'Version', 'Available', 'Source')
+            $wechat = @("$([char]0x5FAE)$([char]0x4FE1)", 'Tencent.WeChat', '3.9', '4.0', 'winget')
+            $git = @('Git', 'Git.Git', '2.1', '2.2', 'winget')
+            $jq = @('jq', 'jqlang.jq', '1.7', '1.8', 'winget')
+            $japanese = @("$([char]0x540D)$([char]0x524D)", 'ID', "$([char]0x30D0)$([char]0x30FC)$([char]0x30B8)", "$([char]0x5229)$([char]0x7528)", "$([char]0x30BD)")
+            $explicit = 'The following packages have an upgrade available, but require explicit targeting for upgrade:'
+            foreach ($case in @(
+                    @{ Name = 'a wide name between others'; Text = (Format-WingetTable @($header, $git, $wechat, $jq) '3 upgrades available.'); Result = 0; Rows = 'Git.Git|Tencent.WeChat|jqlang.jq' },
+                    @{ Name = 'only a wide name'; Text = (Format-WingetTable @($header, $wechat) '1 upgrades available.'); Result = 0; Rows = 'Tencent.WeChat' },
+                    @{ Name = 'wide column names'; Text = (Format-WingetTable @($japanese, $wechat, $git) "2 $([char]0x5229)$([char]0x7528)"); Result = 0; Rows = 'Tencent.WeChat|Git.Git' },
+                    @{ Name = 'only packages that need explicit targeting'; Text = (Format-WingetTable @($header, $git) '' $explicit); Result = 0; Rows = '' },
+                    @{ Name = 'a row count that does not match'; Text = (Format-WingetTable @($header, $git) '2 upgrades available.'); Result = 3; Rows = '' }
+                )) {
+                $script:Replies['winget upgrade --accept-source-agreements'] = @(0, $case.Text, '')
+                $script:CheckRows.Clear()
+                Assert-Equal -Expected $case.Result -Actual (Invoke-ModuleCheck -ModuleName 'winget') -Message ('winget table with {0}' -f $case.Name)
+                Assert-Equal -Expected $case.Rows -Actual (@($script:CheckRows | ForEach-Object { $_.Package }) -join '|') -Message ('winget rows with {0}' -f $case.Name)
+            }
+
+            # npm lists every package before it exits 1 for a problem in one.
+            $script:Replies['npm ls -g --depth=0 --parseable --long'] = @(1, "C:\npm:`r`nC:\npm\node_modules\@scope\tool:@scope/tool@1.0.0:C:\src\tool`r`nC:\npm\node_modules\plain:plain@1.0.0:INVALID`r`n", "npm error code ELSPROBLEMS`n")
+            Assert-Equal -Expected '@scope/tool 1.0.0|plain 1.0.0' -Actual (@((Get-InventoryNode).GetEnumerator() | ForEach-Object { '{0} {1}' -f $_.Key, $_.Value }) -join '|') -Message 'linked and invalid npm packages are listed'
+            $script:OnlyModules.Clear()
+            $script:Replies['ncu -g --enginesNode --jsonUpgraded'] = @(1, "It appears you are using Volta. ``npm-check-updates --global`` cannot be used with Volta because Volta has its own system.`n", '')
+            Assert-Equal -Expected 2 -Actual (Invoke-ModuleCheck -ModuleName 'node') -Message 'packages that Volta manages are skipped'
+            $script:Replies['gh extension list'] = @(4, '', "To get started with GitHub CLI, please run:  gh auth login`n")
+            Assert-Equal -Expected 2 -Actual (Invoke-ModuleCheck -ModuleName 'gh') -Message 'gh without a login is skipped'
+
             $script:Replies['pipx list --outdated'] = @(2, '', "usage: pipx`npipx: error: unrecognized arguments: --outdated`n")
             Assert-Equal -Expected 3 -Actual (Invoke-ModuleCheck -ModuleName 'pipx') -Message 'an old pipx cannot tell'
             $script:Replies['rustup check'] = @(1, '', "error: no network`n")

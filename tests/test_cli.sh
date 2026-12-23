@@ -1533,7 +1533,7 @@ touch "${go_detect_path}/bin/one"
 write_stub_to_dir "$go_detect_bin" go 'echo "go $*" >>"$CALL_LOG"
 case "$1 $2" in
 "env GOBIN") ;;
-"env GOPATH") echo "$GO_STUB_PATH:/second" ;;
+"env GOPATH") echo "${GO_STUB_PATH:+$GO_STUB_PATH:/second}" ;;
 "version -m")
 	bin() { printf "%s: go1.25.7\n\tpath\t%s\n\tmod\t%s\t%s\t%s\n\tbuild\t-compiler=gc\n%b" "$@"; }
 	bin /b/old example.com/tools/old example.com/tools v1.9.0 h1:x= ""
@@ -1543,10 +1543,11 @@ case "$1 $2" in
 	bin /b/devel example.com/devel example.com/devel "(devel)" "" ""
 	bin /b/commit example.com/commit example.com/commit v1.0.1-0.20250101000000-abcdefabcdef h1:x= ""
 	bin /b/ahead example.com/ahead example.com/ahead v3.0.0 h1:x= ""
+	bin /b/major example.com/major/v2 example.com/major/v2 v2.0.0 h1:x= ""
 	;;
 "list -m")
 	[ "$PWD" = / ] || exit 9
-	printf "example.com/tools v1.10.0\nexample.com/current v2.0.0\nexample.com/tagged v0.2.0\nexample.com/ahead v2.9.0\n"
+	printf "example.com/tools v1.10.0\nexample.com/current v2.0.0\nexample.com/tagged v0.2.0\nexample.com/ahead v2.9.0\nexample.com/major/v2 v2.1.0\n"
 	;;
 esac'
 go_detect_home="${tmp_dir}/home-go-detect"
@@ -1554,7 +1555,7 @@ mkdir -p "$go_detect_home"
 go_detect() { GO_STUB_PATH="$go_detect_path" HOME="$go_detect_home" PATH="${go_detect_bin}:${PATH}" "$SCRIPT" --only go --no-emoji --no-color "$@" 2>&1; }
 : >"$CALL_LOG"
 go_detect >/dev/null
-printf 'go install example.com/tools/old@latest\ngo install -tags=extended,fast example.com/tagged@latest\n' | diff - <(grep '^go install' "$CALL_LOG")
+printf 'go install %s\n' example.com/tools/old@latest "-tags=extended,fast example.com/tagged@latest" example.com/major/v2@latest | diff - <(grep '^go install' "$CALL_LOG")
 : >"$CALL_LOG"
 out="$(go_detect --dry-run)"
 grep -q '^DRY RUN: go install example.com/tools/old@latest (if newer than v1.9.0)$' <<<"$out"
@@ -1562,6 +1563,26 @@ if grep -Eq '^go (install|list)' "$CALL_LOG"; then
 	echo "Expected a dry run not to install or look up versions" >&2
 	exit 1
 fi
+# --check names binaries by file, not by the last part of the package path.
+rc=0
+out="$(go_detect --check)" || rc=$?
+[ "$rc" -eq 3 ]
+[ "$(grep -c '^              ' <<<"$out")" -eq 3 ]
+grep -q '^              major v2.0.0 -> v2.1.0$' <<<"$out"
+# Without a GOPATH there is nothing to look at, least of all /bin.
+: >"$CALL_LOG"
+rc=0
+GO_STUB_PATH="" HOME="$go_detect_home" PATH="${go_detect_bin}:${PATH}" "$SCRIPT" --only go --check >/dev/null 2>&1 || rc=$?
+[ "$rc" -eq 1 ]
+if grep -q '^go version' "$CALL_LOG"; then
+	echo "Expected no search without a GOPATH" >&2
+	exit 1
+fi
+# A run would install these, which a check cannot foresee.
+echo 'GO_BINARIES=example.com/new,example.com/current@v1.0.0' >"${go_detect_home}/.updatesrc"
+out="$(go_detect --check)"
+grep -q "^  go        can't tell (what GO_BINARIES lists is pinned or not installed yet)$" <<<"$out"
+rm "${go_detect_home}/.updatesrc"
 # An unknown newest version is an error, not a silent skip.
 sed -i.bak 's/example.com\/ahead v2.9.0/example.com\/ahead /' "${go_detect_bin}/go"
 rc=0
@@ -1580,7 +1601,7 @@ for repo in dotfiles "work/my app" work/api aman-x-setup ignored; do
 	printf '#!/bin/sh\necho "script $PWD" >>"$CALL_LOG"\n' >"${patterns_home}/GitRepos/${repo}/scripts/update.sh"
 	chmod +x "${patterns_home}/GitRepos/${repo}/scripts/update.sh"
 done
-echo 'REPOS_PATTERNS=dotfiles, work/*, work/api' >"${patterns_home}/.updatesrc"
+echo 'REPOS_PATTERNS=dotfiles, work/*/, work/api' >"${patterns_home}/.updatesrc"
 : >"$CALL_LOG"
 HOME="$patterns_home" "$SCRIPT" --only repos --no-color >/dev/null 2>&1
 [ "$(grep -c ' pull --ff-only$' "$CALL_LOG")" -eq 3 ]
@@ -3491,7 +3512,8 @@ esac'
 check_stub brew '"outdated --verbose --formula") printf "jq (1.7) < 1.8\npython@3.13 (3.13.1, 3.13.2) < 3.13.3\nheld (1.0) < 2.0 [pinned at 1.0]\n" ;;'
 check_stub ncu '"--help enginesNode") echo "--enginesNode" ;;
 "-g --enginesNode --jsonUpgraded") echo "{\"@scope/tool\":\"2.0.0\",\"plain\":\"1.1.0\"}" ;;'
-check_stub npm '"ls -g --depth=0 --parseable --long") printf "/lib:lib@\n/lib/node_modules/@scope/tool:@scope/tool@1.0.0\n/lib/node_modules/plain:plain@1.0.0\n" ;;'
+# npm lists everything before it exits 1 for a problem, here in a linked package.
+check_stub npm '"ls -g --depth=0 --parseable --long") printf "/lib:lib@\n/lib/node_modules/@scope/tool:@scope/tool@1.0.0:/src/@scope/tool\n/lib/node_modules/plain:plain@1.0.0:INVALID\n"; echo "npm error code ELSPROBLEMS" >&2; exit 1 ;;'
 check_stub bun '"outdated -g") printf "bun outdated v1.4.5\n| Package | Current | Update | Latest |\n|---|---|---|---|\n│ @s/a (dev) │ 1.0.0 │ 1.1.0 │ 2.0.0 │\n| same | 1.0.0 | 1.0.0 | 2.0.0 |\n" ;;'
 check_stub uv '"tool list --outdated") printf "ruff v0.1.0 [latest: 0.2.0]\n- ruff\n" ;;
 "self update --dry-run") echo "Would update uv from v0.13.0 to v0.14.0" >&2 ;;'
@@ -3499,7 +3521,7 @@ check_stub pipx '"list --outdated") echo "pycowsay: 0.0.0.1 -> 0.0.0.2" ;;'
 check_stub rustup '"check") printf "stable-x - Update available : 1.99.0 (aaa 2026-01-01) -> 1.100.1 (bbb 2026-02-02)\nnightly-x - Up to date : 1.102.0 (c)\nrustup - update available : 1.29.3 -> 1.29.4\n"; exit 100 ;;'
 check_stub mas '"outdated") printf " 497799835  Microsoft Outlook  (27.2     -> 27.3)\n" ;;'
 check_stub gh '"extension list") printf "gh stack\tgithub/gh-stack\tv0.1.1\n" ;;
-"extension upgrade --all --dry-run") echo "[stack]: would have upgraded from v0.1.1 to v0.3.0" ;;'
+"extension upgrade --all --dry-run") echo "[     stack]: would have upgraded from v0.1.1 to v0.3.0" ;;'
 check_stub mise '"outdated --no-header") printf "jq  1  1.7  1.8.2 ~/.config/mise/config.toml\nnew  1  [MISSING]  2 x\n" ;;'
 check_stub claude '"never") ;;'
 check_stub softwareupdate '"-l") printf "* Label: macOS 27.3.1-26C91\n\tTitle: macOS 27.3.1, Version: 27.3.1, Size: 6277347KiB, Recommended: YES,\n" ;;'
@@ -3584,6 +3606,22 @@ grep -q '^  uv        failed (error: no network)$' <<<"$out"
 grep -q '^              ruff 0.1.0 -> 0.2.0$' <<<"$out"
 grep -q '^==> CHECK packages=1 outdated=0 current=0 unknown=0 skip=0 fail=1$' <<<"$out"
 
+# npm-check-updates explains on stdout that it does not work with Volta, and gh
+# needs a login. A run skips both, unless --only asks for them.
+check_stub ncu '"--help enginesNode") echo "--enginesNode" ;;
+"-g --enginesNode --jsonUpgraded") printf "It appears you are using Volta. It cannot be used with Volta because\nVolta has its own system.\n"; exit 1 ;;'
+check_stub gh '"extension list") echo "To get started with GitHub CLI, please run:  gh auth login" >&2; exit 4 ;;'
+rc=0
+out="$(run_check_cli --only node,gh 2>&1)" || rc=$?
+[ "$rc" -eq 1 ]
+grep -q '^  node      failed (Volta manages global npm packages; update them with volta install)$' <<<"$out"
+grep -q '^  gh        failed (could not list extensions (gh auth status may explain why))$' <<<"$out"
+out="$(run_check_cli --skip "shell,repos,brew,bun,python,uv,pipx,rustup,claude,codex,opencode,cursor,pi,skills,mise,go" 2>&1)"
+grep -q '^  node      skipped (Volta manages' <<<"$out"
+grep -q '^==> CHECK packages=0 outdated=0 current=0 unknown=0 skip=2 fail=0$' <<<"$out"
+out="$(HOME="$check_home" PATH="${check_bin}:${BASE_PATH}" "$SCRIPT" --only node --no-color 2>&1)" && exit 1
+grep -q '^ERROR: node: Volta manages global npm packages' <<<"$out"
+
 # What --only asked for and cannot be checked is a failure. A skills CLI that
 # would run through npx is present, but cannot tell.
 rm "${check_bin}/ncu"
@@ -3606,6 +3644,21 @@ done
 
 UPDATES_TEST_CASE
 
+run_test "--check reads system package managers in any language" <<'UPDATES_TEST_CASE'
+locale_bin="${tmp_dir}/locale-bin"
+mkdir -p "$locale_bin"
+write_stub_to_dir "$locale_bin" uname 'echo Linux'
+write_stub_to_dir "$locale_bin" apt-get 'exit 64'
+# shellcheck disable=SC2016
+write_stub_to_dir "$locale_bin" apt 'word="aktualisierbar von"; [ "${LC_ALL:-}" != C ] || word="upgradable from"
+echo "bash/stable 5.2.15-2+b13 arm64 [$word: 5.2.15-2+b2]"'
+rc=0
+out="$(LC_ALL=de_DE.UTF-8 PATH="${locale_bin}:${BASE_PATH}" "$SCRIPT" --only linux --check --no-color 2>/dev/null)" || rc=$?
+[ "$rc" -eq 3 ]
+grep -q '^              bash 5.2.15-2+b2 -> 5.2.15-2+b13$' <<<"$out"
+
+UPDATES_TEST_CASE
+
 run_test "--check fetches repos and counts what a pull would bring" <<'UPDATES_TEST_CASE'
 check_repo_root="${tmp_dir}/check-repos"
 check_repo_home="${tmp_dir}/home-check-repos"
@@ -3614,7 +3667,10 @@ rm -f "${stub_bin}/git"
 create_tracked_git_repo "${check_repo_home}/GitRepos/aman-behind-setup" "$check_repo_root" behind
 create_tracked_git_repo "${check_repo_home}/GitRepos/aman-dirty-setup" "$check_repo_root" dirty
 printf 'local\n' >>"${check_repo_home}/GitRepos/aman-dirty-setup/tracked.txt"
-run_check_repos() { HOME="$check_repo_home" PATH="$(dirname "$SYSTEM_GIT"):${PATH}" "$SCRIPT" --only repos --no-color "$@" 2>&1; }
+# A run skips a repo with local changes, so its broken remote does not matter.
+"$SYSTEM_GIT" -C "${check_repo_home}/GitRepos/aman-dirty-setup" remote set-url origin "${check_repo_root}/gone.git"
+mkdir -p "${check_repo_root}/bin"
+run_check_repos() { HOME="$check_repo_home" PATH="${check_repo_root}/bin:$(dirname "$SYSTEM_GIT"):${PATH}" "$SCRIPT" --only repos --no-color "$@" 2>&1; }
 out="$(run_check_repos --check)"
 grep -q '^  repos     up to date (1 of 2 repos cannot be pulled' <<<"$out"
 printf 'more\n' >>"${check_repo_root}/behind-seed/tracked.txt"
@@ -3630,6 +3686,32 @@ grep -Eq '^              aman-behind-setup [0-9a-f]+ -> [0-9a-f]+$' <<<"$out"
 out="$(run_check_repos)"
 grep -q '^Changed (1)$' <<<"$out"
 grep -Eq '^  repos: aman-behind-setup [0-9a-f]+ -> [0-9a-f]+$' <<<"$out"
+
+# Diverged history fails a run, so it fails a check. An SSH remote is asked
+# without a chance to prompt. Neither stops the other repos from being checked.
+create_tracked_git_repo "${check_repo_home}/GitRepos/aman-apart-setup" "$check_repo_root" apart
+printf 'local\n' >"${check_repo_home}/GitRepos/aman-apart-setup/local.txt"
+git_test_commit "${check_repo_home}/GitRepos/aman-apart-setup" "local"
+create_tracked_git_repo "${check_repo_home}/GitRepos/aman-key-setup" "$check_repo_root" key
+"$SYSTEM_GIT" -C "${check_repo_home}/GitRepos/aman-key-setup" remote set-url origin git@example.invalid:x.git
+# shellcheck disable=SC2016
+write_stub_to_dir "${check_repo_root}/bin" ssh 'echo "ssh $*" >>"$CALL_LOG"; echo "Permission denied (publickey)." >&2; exit 255'
+for seed in apart behind; do
+	printf 'again\n' >>"${check_repo_root}/${seed}-seed/tracked.txt"
+	git_test_commit "${check_repo_root}/${seed}-seed" "again"
+	"$SYSTEM_GIT" -C "${check_repo_root}/${seed}-seed" push -q
+done
+: >"$CALL_LOG"
+rc=0
+out="$(run_check_repos --check)" || rc=$?
+[ "$rc" -eq 1 ]
+grep -q '^  repos     failed (aman-apart-setup: local and upstream histories have diverged; reconcile manually; aman-key-setup: Permission denied (publickey).)$' <<<"$out"
+grep -Eq '^              aman-behind-setup [0-9a-f]+ -> [0-9a-f]+$' <<<"$out"
+grep -q '^ssh -o BatchMode=yes ' "$CALL_LOG"
+# When no repo can be pulled, a run skips the module, and so does a check.
+rm -rf "${check_repo_home}/GitRepos/"aman-{apart,key,behind}-setup
+out="$(run_check_repos --check)"
+grep -q '^  repos     skipped (Git repo not eligible)$' <<<"$out"
 
 UPDATES_TEST_CASE
 
@@ -3663,6 +3745,19 @@ assert upgrades == [("brew", "jq", "1.7", "1.8"), ("brew", "added", "", "0.1")],
 names = [e["event"] for e in events]
 assert names.index("upgrade") < names.index("module_end")
 PYTHON
+# One of several installed versions of a tool is replaced.
+# shellcheck disable=SC2016
+write_stub_to_dir "$changes_bin" mise 'case "$*" in
+--version) echo "2026.1.1 macos-arm64" ;;
+"ls --installed --no-header") if [ -e "$CHANGES_STATE" ]; then echo "node 20.18.1"; else echo "node 20.18.0"; fi; echo "node 22.11.0" ;;
+upgrade) touch "$CHANGES_STATE" ;;
+esac'
+out="$(run_changes "$SCRIPT" --only mise --no-color 2>&1)"
+diff - <(sed -n '/^Changed/,/^$/p' <<<"$out") <<'EXPECTED'
+Changed (1)
+  mise: node 20.18.0 -> 20.18.1
+
+EXPECTED
 out="$(run_changes "$SCRIPT" --only brew --dry-run --no-color 2>&1)"
 if grep -q '^Changed' <<<"$out"; then
 	echo "Expected a dry run to change nothing" >&2

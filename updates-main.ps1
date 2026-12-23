@@ -36,6 +36,7 @@ $script:ConfigSkipModules = New-Object System.Collections.Generic.List[string]
 $script:RequiredModules = New-Object System.Collections.Generic.List[string]
 $script:ConfigRequiredModules = New-Object System.Collections.Generic.List[string]
 $script:RunLock = $null
+$script:ConsoleGuarded = $false
 $script:Successes = New-Object System.Collections.Generic.List[string]
 $script:Skipped = New-Object System.Collections.Generic.List[string]
 $script:Failures = New-Object System.Collections.Generic.List[string]
@@ -116,9 +117,9 @@ function Get-Timestamp {
 }
 
 function Write-HumanLine {
-    param([string]$Message)
+    param([string]$Message, [switch]$Problem)
 
-    if ($script:JsonMode) {
+    if ($script:JsonMode -or $Problem) {
         [Console]::Error.WriteLine($Message)
     } else {
         [Console]::Out.WriteLine($Message)
@@ -192,7 +193,7 @@ function Write-WarnLine {
     $script:ModuleLastWarning = $Message
 
     if ($script:LogLevelNum -ge 1) {
-        Write-HumanLine ("WARN: {0}" -f $Message)
+        Write-HumanLine ("WARN: {0}" -f $Message) -Problem
     }
 }
 
@@ -206,7 +207,7 @@ function Write-ErrorLine {
     }
     $script:ModuleLastError = $Message
 
-    Write-HumanLine ("ERROR: {0}" -f $Message)
+    Write-HumanLine ("ERROR: {0}" -f $Message) -Problem
 }
 
 function Fail-Usage {
@@ -707,6 +708,98 @@ function Format-Command {
     }) -join ' ')
 }
 
+# Keep Windows from showing a dialog, which blocks until someone clicks it, for
+# a program it cannot run. On Ctrl+C, end a batch file such as npm.cmd: its
+# cmd.exe would stay behind at a hidden "Terminate batch job (Y/N)?" question
+# and take the next line typed in the terminal.
+function Enter-ConsoleGuard {
+    if (-not $IsWindows) { return }
+    try {
+        if (-not ('UpdatesConsoleGuard' -as [type])) {
+            Add-Type -TypeDefinition @'
+using System;
+using System.Diagnostics;
+using System.Runtime.InteropServices;
+using System.Threading;
+
+public static class UpdatesConsoleGuard
+{
+    private const uint SEM_FAILCRITICALERRORS = 1;
+    private delegate bool HandlerRoutine(int ctrlType);
+    private static readonly HandlerRoutine s_handler = HandleSignal;
+    private static uint s_errorMode;
+    private static volatile bool s_cancelled;
+    private static volatile Process s_batch;
+
+    [DllImport("kernel32")]
+    private static extern uint GetErrorMode();
+
+    [DllImport("kernel32")]
+    private static extern uint SetErrorMode(uint mode);
+
+    [DllImport("kernel32")]
+    private static extern bool SetConsoleCtrlHandler(HandlerRoutine handler, bool add);
+
+    public static void Enter()
+    {
+        s_errorMode = GetErrorMode();
+        SetErrorMode(s_errorMode | SEM_FAILCRITICALERRORS);
+        SetConsoleCtrlHandler(s_handler, true);
+    }
+
+    public static void Leave()
+    {
+        SetConsoleCtrlHandler(s_handler, false);
+        SetErrorMode(s_errorMode);
+    }
+
+    public static void BatchStarted(Process process)
+    {
+        s_batch = process;
+    }
+
+    public static void BatchFinished()
+    {
+        s_batch = null;
+        // The handler is about to end this process; start nothing more.
+        if (s_cancelled) Thread.Sleep(Timeout.Infinite);
+    }
+
+    private static bool HandleSignal(int ctrlType)
+    {
+        Process batch = s_batch;
+        if ((ctrlType == 0 || ctrlType == 1) && batch != null)
+        {
+            s_cancelled = true;
+            try
+            {
+                // The program in the batch file got Ctrl+C too. Let it clean up.
+                if (!batch.WaitForExit(2000)) batch.Kill(true);
+            }
+            catch
+            {
+            }
+        }
+
+        // Let the bootstrap's handler report the interruption and exit.
+        return false;
+    }
+}
+'@
+        }
+        [UpdatesConsoleGuard]::Enter()
+        $script:ConsoleGuarded = $true
+    } catch {
+        Write-DebugLine ('console guard: {0}' -f $_.Exception.GetBaseException().Message)
+    }
+}
+
+function Exit-ConsoleGuard {
+    if (-not $script:ConsoleGuarded) { return }
+    [UpdatesConsoleGuard]::Leave()
+    $script:ConsoleGuarded = $false
+}
+
 function Invoke-CapturedProcess {
     param(
         [Parameter(Mandatory = $true)]
@@ -727,10 +820,13 @@ function Invoke-CapturedProcess {
         $null = $psi.ArgumentList.Add([string]$arg)
     }
 
+    $isGuardedBatch = $script:ConsoleGuarded -and [System.IO.Path]::GetExtension($FilePath) -in @('.cmd', '.bat')
     $process = [System.Diagnostics.Process]::Start($psi)
+    if ($isGuardedBatch) { [UpdatesConsoleGuard]::BatchStarted($process) }
     $stdoutTask = $process.StandardOutput.ReadToEndAsync()
     $stderrTask = $process.StandardError.ReadToEndAsync()
     $process.WaitForExit()
+    if ($isGuardedBatch) { [UpdatesConsoleGuard]::BatchFinished() }
     [System.Threading.Tasks.Task]::WaitAll(@($stdoutTask, $stderrTask))
     $stdout = $stdoutTask.GetAwaiter().GetResult()
     $stderr = $stderrTask.GetAwaiter().GetResult()
@@ -1223,6 +1319,14 @@ function Invoke-ModuleWinget {
     return 1
 }
 
+# npm-check-updates refuses to list global packages when it finds Volta.
+$script:VoltaDetail = 'Volta manages global npm packages; update them with volta install.'
+
+function Test-VoltaRefusal {
+    param($Result)
+    return ($Result.ExitCode -ne 0 -and ($Result.Stdout + $Result.Stderr) -match 'cannot be used with Volta')
+}
+
 function Get-NcuMissingDetail {
     if ($script:NcuResolutionReason -eq 'incompatible') {
         return 'no npm-check-updates adapter supports --enginesNode; upgrade ncu or install npx.'
@@ -1255,6 +1359,9 @@ function Invoke-ModuleNode {
     }
 
     $result = Invoke-LoggedProcess -FilePath $runner.FilePath -ArgumentList $runner.Prefix -Capture
+    if (Test-VoltaRefusal -Result $result) {
+        return (Resolve-MissingDependency -ModuleName 'node' -Detail $script:VoltaDetail)
+    }
     if ($result.ExitCode -ne 0) {
         Write-ErrorLine 'node: npm-check-updates failed'
         return 1
@@ -1503,7 +1610,9 @@ function Get-GoInstalledBinaries {
         $module = $Matches[1]
         $version = $Matches[2]
         $tags = if ($block -match '(?m)^\tbuild\t-tags=(\S+)') { $Matches[1] } else { '' }
-        [pscustomobject]@{ Package = $package; Module = $module; Version = $version; Tags = $tags }
+        # "C:\Users\me\go\bin\tool.exe: go1.25.7"
+        $name = (($block -split "`r?`n")[0] -replace ': [^:]*$', '' -split '[\\/]')[-1] -replace '\.exe$', ''
+        [pscustomobject]@{ Name = $name; Package = $package; Module = $module; Version = $version; Tags = $tags }
     }
 }
 
@@ -1512,7 +1621,14 @@ function Get-GoLatestVersions {
     param([string]$Go, [string[]]$Modules)
 
     $queries = @($Modules | Select-Object -Unique | ForEach-Object { '{0}@latest' -f $_ })
-    $result = Invoke-CapturedProcess -FilePath $Go -ArgumentList (@('list', '-m', '-e', '-f', '{{.Path}} {{.Version}}') + $queries)
+    # A workspace the user works in must not affect the answer.
+    $workspace = $env:GOWORK
+    try {
+        $env:GOWORK = 'off'
+        $result = Invoke-CapturedProcess -FilePath $Go -ArgumentList (@('list', '-m', '-e', '-f', '{{.Path}} {{.Version}}') + $queries)
+    } finally {
+        $env:GOWORK = $workspace
+    }
     $latest = @{}
     foreach ($line in ($result.Stdout -split "`r?`n")) {
         $parts = $line.Split(' ')
@@ -1614,6 +1730,9 @@ function Get-CommandManager {
     }
     $folder = Split-Path -Parent $Path
     $names = $folder -split '[\\/]'
+    # Follow a link to the real file: winget and others link to what they install.
+    $target = try { (Get-Item -LiteralPath $Path -Force).ResolveLinkTarget($true) } catch { $null }
+    if ($target) { $names += (Split-Path -Parent $target.FullName) -split '[\\/]' }
     foreach ($name in $managers.Keys) {
         if ($names -contains $name) { return $managers[$name] }
     }
@@ -1733,11 +1852,12 @@ function Invoke-Query {
     }
 }
 
-# Explain a failed query with the last line it wrote to stderr.
+# Explain a failed query with the last line of its error output.
 function Set-CheckFailure {
     param($Result)
 
-    $line = @(($Result.Stderr -replace '\x1b\[[0-9;]*m', '') -split "`r?`n" | Where-Object { $_.Trim() }) | Select-Object -Last 1
+    $text = if ([string]::IsNullOrWhiteSpace($Result.Stderr)) { [string]$Result.Stdout } else { $Result.Stderr }
+    $line = @(($text -replace '\x1b\[[0-9;]*m', '') -split "`r?`n" | Where-Object { $_.Trim() }) | Select-Object -Last 1
     $script:CheckNote = if ($line) { $line.Trim() } else { 'the query failed without an error message' }
     return 1
 }
@@ -1765,27 +1885,43 @@ function Add-CheckRows {
 # failed, 2 to skip, or 3 when the tool cannot tell. CheckNote explains.
 
 # winget prints a table whose column names are translated, so read it by
-# position: Name, Id, Version, Available, Source.
+# position: Name, Id, Version, Available, Source. Return $false when it cannot
+# be read with certainty.
 function Read-WingetTable {
     param([string]$Text)
 
-    $lines = @($Text -split "`r?`n" | ForEach-Object { ($_ -split "`r")[-1] })
+    # Columns are padded by display width, where East Asian characters take two
+    # cells. A NUL after each makes a string index equal to a column.
+    $wide = '[\u1100-\u115F\u2E80-\u303E\u3041-\uA4CF\uA960-\uA97F\uAC00-\uD7A3\uF900-\uFAFF\uFE30-\uFE6F\uFF00-\uFF60\uFFE0-\uFFE6]'
+    $lines = @($Text -split "`r?`n" | ForEach-Object { ($_ -split "`r")[-1].TrimEnd() -replace $wide, "`$0`0" })
     for ($rule = 1; $rule -lt $lines.Count; $rule++) {
-        if ($lines[$rule] -notmatch '^-{10,}\s*$') { continue }
+        if ($lines[$rule] -notmatch '^-{10,}$') { continue }
         $starts = @([regex]::Matches($lines[$rule - 1], '\S+') | ForEach-Object { $_.Index })
         if ($starts.Count -lt 4) { return $false }
         $end = if ($starts.Count -gt 4) { $starts[4] } else { 0 }
+        $rows = @()
         for ($row = $rule + 1; $row -lt $lines.Count; $row++) {
             $line = $lines[$row]
-            # The row count ends the table. A second table lists packages that
-            # winget upgrade --all leaves alone.
             if ($line.Length -le $starts[3] -or $line[$starts[1] - 1] -ne ' ') { break }
             $to = if ($end -and $line.Length -gt $end) { $line.Substring($starts[3], $end - $starts[3]) } else { $line.Substring($starts[3]) }
-            Add-CheckRow -Package $line.Substring($starts[1], $starts[2] - $starts[1]).Trim() -From $line.Substring($starts[2], $starts[3] - $starts[2]).Trim() -To $to.Trim()
+            $rows += , @($line.Substring($starts[1], $starts[2] - $starts[1]), $line.Substring($starts[2], $starts[3] - $starts[2]), $to)
         }
-        return $true
+        $after = if ($row -lt $lines.Count) { $lines[$row] } else { '' }
+        # "3 upgrades available." follows the packages that winget upgrade --all
+        # updates. A different number means that a row was not understood.
+        if ($after -match '^\D*(\d{1,6})\D*$' -and [int]$Matches[1] -eq $rows.Count) {
+            foreach ($cells in $rows) {
+                $id, $from, $to = $cells | ForEach-Object { $_.Replace("`0", '').Trim() }
+                Add-CheckRow -Package $id -From $from -To $to
+            }
+            return $true
+        }
+        # A table of packages that need explicit targeting has a sentence before
+        # it and no number after it. winget upgrade --all leaves those alone.
+        if ($after -or $rule -lt 2 -or -not $lines[$rule - 2].Trim()) { return $false }
+        $rule = $row
     }
-    return $false
+    return $true
 }
 
 function Get-CheckWinget {
@@ -1797,7 +1933,7 @@ function Get-CheckWinget {
         $script:CheckNote = 'winget upgrade exited 0x{0:X8}' -f $result.ExitCode
         return 1
     }
-    if (-not (Read-WingetTable -Text $result.Stdout) -and $result.Stdout -match '(?m)^-{10,}') {
+    if (-not (Read-WingetTable -Text $result.Stdout)) {
         $script:CheckNote = 'could not read the table winget printed'
         return 3
     }
@@ -1810,6 +1946,9 @@ function Get-CheckNode {
     $npm = Resolve-ApplicationCommand @('npm.cmd', 'npm')
     if (-not $npm) { return (Resolve-MissingDependency -ModuleName 'node' -Detail 'npm not found.') }
     $result = Invoke-Query -FilePath $runner.FilePath -ArgumentList $runner.Prefix
+    if (Test-VoltaRefusal -Result $result) {
+        return (Resolve-MissingDependency -ModuleName 'node' -Detail $script:VoltaDetail)
+    }
     if ($result.ExitCode -ne 0) { return (Set-CheckFailure -Result $result) }
     try {
         $latest = $result.Stdout | ConvertFrom-Json -AsHashtable
@@ -1912,7 +2051,9 @@ function Get-CheckGh {
     $gh = Resolve-ApplicationCommand @('gh.exe', 'gh')
     if (-not $gh) { return (Resolve-MissingDependency -ModuleName 'gh' -Detail 'gh not found.') }
     $list = Invoke-Query -FilePath $gh -ArgumentList @('extension', 'list')
-    if ($list.ExitCode -ne 0) { return (Set-CheckFailure -Result $list) }
+    if ($list.ExitCode -ne 0) {
+        return (Resolve-MissingDependency -ModuleName 'gh' -Detail 'could not list extensions (gh auth status may explain why).')
+    }
     if ([string]::IsNullOrWhiteSpace($list.Stdout)) { return (Skip-Module -ModuleName 'gh' -Reason 'no gh extensions installed.') }
     $result = Invoke-Query -FilePath $gh -ArgumentList @('extension', 'upgrade', '--all', '--dry-run')
     if ($result.ExitCode -ne 0) { return (Set-CheckFailure -Result $result) }
@@ -1928,8 +2069,12 @@ function Get-CheckGo {
     if (-not [string]::IsNullOrWhiteSpace($script:GoBinaries)) {
         $listed = @(Split-ModuleList -Value $script:GoBinaries | ForEach-Object { $_ -replace '@latest$', '' })
         $binaries = @($binaries | Where-Object { $_.Package -cin $listed })
+        if ($binaries.Count -eq 0) {
+            $script:CheckNote = 'what GO_BINARIES lists is pinned or not installed yet'
+            return 3
+        }
     }
-    if ($binaries.Count -eq 0) { return (Skip-Module -ModuleName 'go' -Reason 'no binaries installed with go install found.') }
+    if ($binaries.Count -eq 0) { return (Resolve-MissingDependency -ModuleName 'go' -Detail 'no binaries installed with go install found.') }
     $latest = Get-GoLatestVersions -Go $go -Modules @($binaries | ForEach-Object { $_.Module })
     foreach ($binary in $binaries) {
         if (-not $latest.ContainsKey($binary.Module)) {
@@ -1937,7 +2082,7 @@ function Get-CheckGo {
             return 1
         }
         if (Test-GoVersionNewer -Installed $binary.Version -Latest $latest[$binary.Module]) {
-            Add-CheckRow -Package ($binary.Package -split '/')[-1] -From $binary.Version -To $latest[$binary.Module]
+            Add-CheckRow -Package $binary.Name -From $binary.Version -To $latest[$binary.Module]
         }
     }
     return 0
@@ -2065,9 +2210,12 @@ function Get-InventoryNode {
     $npm = Resolve-ApplicationCommand @('npm.cmd', 'npm')
     if (-not $npm) { return $null }
     $result = Invoke-Query -FilePath $npm -ArgumentList @('ls', '-g', '--depth=0', '--parseable', '--long')
-    if ($result.ExitCode -ne 0) { return $null }
-    # "C:\npm\node_modules\@scope\name:@scope/name@1.2.3"
-    return (ConvertTo-Inventory -Text $result.Stdout -Pattern ':(?<package>@?[^:@]+)@(?<version>[^:@]+)$')
+    # npm exits 1 after a complete list when a package has a problem, such as a
+    # missing peer dependency.
+    if ($result.ExitCode -ne 0 -and -not $result.Stdout) { return $null }
+    # "C:\npm\node_modules\@scope\name:@scope/name@1.2.3", and then perhaps
+    # ":C:\the\real\path" and ":INVALID" or similar.
+    return (ConvertTo-Inventory -Text $result.Stdout -Pattern ':(?<package>(?:@[^/\\:@]+/)?[^/\\:@]+)@(?<version>[^:\s]+)')
 }
 
 # The first word of a tool's version output that starts with a digit after an
@@ -2102,7 +2250,7 @@ function Get-ModuleInventory {
             $go = Resolve-ApplicationCommand @('go.exe', 'go')
             if (-not $go) { return $null }
             $inventory = [ordered]@{}
-            foreach ($binary in @(Get-GoInstalledBinaries -Go $go)) { $inventory[($binary.Package -split '/')[-1]] = $binary.Version }
+            foreach ($binary in @(Get-GoInstalledBinaries -Go $go)) { $inventory[$binary.Name] = $binary.Version }
             return $inventory
         }
         'rustup' {
@@ -2118,8 +2266,12 @@ function Get-ModuleInventory {
             }
             return $inventory
         }
-        { $_ -in @('claude', 'codex', 'opencode', 'pi') } { return [ordered]@{ $ModuleName = (Get-ToolVersion -Command $ModuleName) } }
-        'cursor' { return [ordered]@{ 'cursor-agent' = (Get-ToolVersion -Command 'cursor-agent') } }
+        { $_ -in @('claude', 'codex', 'opencode', 'cursor', 'pi') } {
+            $command = if ($ModuleName -eq 'cursor') { 'cursor-agent' } else { $ModuleName }
+            $version = Get-ToolVersion -Command $command
+            if (-not $version) { return $null }
+            return [ordered]@{ $command = $version }
+        }
     }
 
     # Modules that manage a list of packages and perhaps their own tool.
@@ -2136,7 +2288,11 @@ function Get-ModuleInventory {
     $result = Invoke-Query -FilePath $path -ArgumentList $list.Arguments
     if ($result.ExitCode -ne 0 -and -not $list.Self) { return $null }
     $inventory = ConvertTo-Inventory -Text $result.Stdout -Pattern $list.Pattern
-    if ($list.Self) { $inventory[$ModuleName] = Get-ToolVersion -Command $ModuleName }
+    if ($list.Self) {
+        $version = Get-ToolVersion -Command $ModuleName
+        if (-not $version) { return $null }
+        $inventory[$ModuleName] = $version
+    }
     return $inventory
 }
 
@@ -2653,7 +2809,6 @@ function Write-SelfUpdateCache {
 function Invoke-SelfUpdatedRelaunch {
     param([string[]]$OriginalArgs)
 
-    $env:UPDATES_SELF_UPDATED = '1'
     # Start the new bootstrap in pwsh directly, not through updates.cmd:
     # cmd.exe would reinterpret & ^ % and quotes in the arguments. ArgumentList
     # quotes each argument so it arrives unchanged, and the child writes to
@@ -2662,6 +2817,7 @@ function Invoke-SelfUpdatedRelaunch {
     $startInfo = [System.Diagnostics.ProcessStartInfo]::new()
     $startInfo.FileName = if ($pwsh) { $pwsh.Source } else { (Get-Process -Id $PID).Path }
     $startInfo.UseShellExecute = $false
+    $startInfo.Environment['UPDATES_SELF_UPDATED'] = '1'
     $startInfo.WorkingDirectory = (Get-Location -PSProvider FileSystem).ProviderPath
     foreach ($arg in @('-NoLogo', '-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', (Join-Path $script:InstallRoot 'updates.ps1'))) {
         $startInfo.ArgumentList.Add($arg)
@@ -2870,7 +3026,6 @@ function Invoke-WindowsSelfUpdate {
             $relaunchExitCode = Invoke-SelfUpdatedRelaunch -OriginalArgs $OriginalArgs
         } catch {
             # Nothing ran yet, so go back to the version that is still working.
-            Remove-Item Env:UPDATES_SELF_UPDATED -ErrorAction SilentlyContinue
             Write-VersionPointer -Name 'current.txt' -Value $script:UpdatesVersion
             Write-VersionPointer -Name 'previous.txt' -Value $oldPreviousVersion
             Write-WarnLine ('updates: could not start {0} ({1}); continuing with {2}' -f $latestVersion, $_.Exception.GetBaseException().Message, $script:UpdatesVersion)
@@ -3261,6 +3416,15 @@ function Enter-RunLock {
     return $true
 }
 
+# A run started inside an open PowerShell session ends without ending the
+# process, so release the lock instead of leaving that to Windows.
+function Exit-RunLock {
+    if ($null -eq $script:RunLock) { return }
+    $script:RunLock.Dispose()
+    $script:RunLock = $null
+    Remove-Item Env:UPDATES_RUN_LOCK_PID -ErrorAction SilentlyContinue
+}
+
 function Invoke-UpdatesMain {
     PreScan-NoConfig -CliInput $script:EffectiveCliArgs
     Read-Config
@@ -3276,20 +3440,26 @@ function Invoke-UpdatesMain {
     Ensure-LogFileReady
     Validate-OnlyModulesSupported
     Validate-RequiredModules
-    if ($script:CheckMode) {
-        return (Invoke-Check)
-    }
-    if (-not $script:DryRun -and -not (Enter-RunLock)) {
-        return 1
-    }
-    $selfUpdateResult = Invoke-WindowsSelfUpdate -OriginalArgs $script:EffectiveCliArgs
-    if ($selfUpdateResult -and $selfUpdateResult.Relaunched) {
-        return [int]$selfUpdateResult.ExitCode
-    }
+    Enter-ConsoleGuard
+    try {
+        if ($script:CheckMode) {
+            return (Invoke-Check)
+        }
+        if (-not $script:DryRun -and -not (Enter-RunLock)) {
+            return 1
+        }
+        $selfUpdateResult = Invoke-WindowsSelfUpdate -OriginalArgs $script:EffectiveCliArgs
+        if ($selfUpdateResult -and $selfUpdateResult.Relaunched) {
+            return [int]$selfUpdateResult.ExitCode
+        }
 
-    Write-DebugLine ("log-level: {0}" -f $script:LogLevel)
-    Write-LogLine 'Starting updates...'
-    return (Invoke-SelectedModules)
+        Write-DebugLine ("log-level: {0}" -f $script:LogLevel)
+        Write-LogLine 'Starting updates...'
+        return (Invoke-SelectedModules)
+    } finally {
+        Exit-RunLock
+        Exit-ConsoleGuard
+    }
 }
 
 if ($MyInvocation.InvocationName -eq '.') {
