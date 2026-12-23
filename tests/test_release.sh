@@ -109,7 +109,7 @@ make_release_repo() {
 repo="$TMP_ROOT/release-repo"
 make_release_repo "$repo"
 expect_success "release orchestration creates a tag" bash "$repo/scripts/release.sh" 9.8.7
-if git -C "$repo" cat-file -t v9.8.7 2>/dev/null | grep -qx tag; then
+if [ "$(git -C "$repo" cat-file -t v9.8.7 2>/dev/null)" = tag ]; then
 	pass "release tag is annotated"
 else
 	fail "release tag is annotated"

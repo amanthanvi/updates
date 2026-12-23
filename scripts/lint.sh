@@ -61,9 +61,10 @@ resolve_tool_cmd() {
 	return 1
 }
 
-bash -n updates
-bash -n scripts/*.sh
-bash -n tests/*.sh
+# bash -n reads only its first operand; the rest become that script's arguments.
+for script in updates scripts/*.sh tests/*.sh; do
+	bash -n "$script"
+done
 
 if command -v pwsh >/dev/null 2>&1; then
 	# shellcheck disable=SC2016

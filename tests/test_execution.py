@@ -353,6 +353,29 @@ class ExecutionTests(unittest.TestCase):
         # This independently started fixture process is intentionally not the
         # updater's direct child. tearDown terminates its recorded PID.
 
+    def test_log_file_does_not_wait_for_a_tools_background_process(self):
+        tool = self.bin / 'claude'
+        tool.write_text('#!/bin/sh\nsleep 20 </dev/null >/dev/null 2>&1 &\n'
+                        'echo $! >"$PROBE_DIR/descendant.pid"\n')
+        tool.chmod(0o755)
+        (self.bin / 'sleep').unlink()
+        for name, extra in (('plain', ()), ('json', ('--json',))):
+            with self.subTest(name):
+                process = subprocess.Popen(
+                    ['/bin/bash', str(self.script), '--no-config', '--no-self-update', '--only', 'claude',
+                     '--log-file', str(self.root / (name + '.log'))] + list(extra),
+                    env=dict(self.env, PROBE_MODE='log-file'), stdin=subprocess.DEVNULL,
+                    stdout=subprocess.PIPE, stderr=subprocess.STDOUT, start_new_session=True)
+                self.processes.append(process)
+                # Reads until every process holding the output pipe closes it.
+                process.communicate(timeout=10)
+                self.assertEqual(process.returncode, 0)
+                marker = self.root / 'descendant.pid'
+                descendant = int(marker.read_text())
+                self.assertTrue(self.alive(descendant), 'The background process ended too early')
+                os.kill(descendant, signal.SIGTERM)
+                marker.unlink()
+
     def test_parallel_pip_reuses_finished_worker_before_first_completes(self):
         process = self.start('pip-scheduler', 'python', ('--parallel', '2'))
         self.until(lambda: (self.root / 'ready').exists())

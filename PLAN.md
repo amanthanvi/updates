@@ -1,3 +1,23 @@
+# Release preparation: v2.3.1
+
+- [x] Include the `--log-file`, module, self-update, and native Windows fixes from #26 to #30.
+- [x] Align Unix/Windows versions, installer defaults, self-update test fixtures, README, SPEC, and the dated changelog for v2.3.1.
+- Release gates: `./scripts/release.sh 2.3.1`, green cross-platform CI, and the existing GitHub release workflow's artifact and attestation verification.
+
+---
+
+# Fix: v2.3.1 safety and module fixes
+
+- [x] `--log-file` refuses an option as its path on Bash and native Windows.
+- [x] Modules: `python` skips virtual environments; `uv`/`mise` tolerate package-managed installs; `claude` follows the user's channel; `skills` defaults to global scope without `npx`; `mas` never prompts under `-n`; `zypper` and `winget` exit codes.
+- [x] Unix self-update tests the staged copy before replacing a system-wide install, keeps a newer copy from another run, and cleans up its download on interrupt.
+- [x] JSONL control characters, inherited descriptors, `CDPATH`, `PARALLEL` range, and the empty `pip check` baseline.
+- [x] Native Windows: module names in any case, modules that cannot start, payload repair on reinstall, and rollback when the restart cannot start.
+- [x] ShellCheck 0.12 passes; `bash -n` checks every script; tests no longer hard-code release versions for Unix self-update.
+- [x] Remove two private maintenance notes from `docs/`.
+
+---
+
 # Fix: say why a repos post-pull script failed
 
 - [x] Run `./scripts/update.sh` through `command_logged`, so its output streams live and is also kept for the failure message.

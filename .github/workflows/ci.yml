@@ -59,7 +59,7 @@ jobs:
           if (-not (Get-Command bash -ErrorAction SilentlyContinue)) {
             throw 'bash is required for the Windows smoke job'
           }
-          bash -lc "set -euo pipefail; bash -n updates; bash -n scripts/*.sh; bash -n tests/*.sh"
+          bash -lc 'set -euo pipefail; for f in updates scripts/*.sh tests/*.sh; do bash -n $f; done'
           if ($LASTEXITCODE -ne 0) {
             exit $LASTEXITCODE
           }

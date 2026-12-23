@@ -18,11 +18,7 @@ Source-of-truth docs:
 ## Script conventions (`updates`)
 
 - Don’t print success messages for failed commands.
-- Add new functionality as a module function (`module_<name>()`) and register it in:
-  - `is_module_known()`
-  - `module_description()`
-  - `list_modules()`
-  - `run_selected_modules()`
+- Add new functionality as a module function (`module_<name>()`) and register it with one `MODULE_REGISTRY` line in `updates` and one `$script:ModuleRegistry` entry in `updates-main.ps1`.
 - Modules must be auto-detected (skip gracefully if the backing command is missing), unless `--only` is used (then missing deps are an error).
 - Keep output stable and easy to parse; prefer `--no-emoji` in tests.
 - Bash compatibility: assume macOS system Bash (3.2). Avoid Bash 4+ features.

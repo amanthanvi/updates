@@ -62,7 +62,7 @@ jobs:
 
       - name: Syntax check
         shell: bash
-        run: bash -n updates scripts/release*.sh
+        run: for f in updates scripts/release*.sh; do bash -n "$f"; done
 
       - name: Install ShellCheck
         run: sudo apt-get update && sudo apt-get install -y jq shellcheck

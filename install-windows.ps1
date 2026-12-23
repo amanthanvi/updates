@@ -1,7 +1,7 @@
 #requires -Version 7.0
 [CmdletBinding(PositionalBinding = $false)]
 param(
-    [string]$Version = '2.3.0',
+    [string]$Version = '2.3.1',
     [string]$InstallRoot,
     [string]$SourceZip,
     [string]$SourceZipSha256,
@@ -403,6 +403,38 @@ function Test-InstalledVersionRoot {
     }
 }
 
+# True when both folders hold the same payload, byte for byte.
+function Test-SamePayload {
+    param([string]$Left, [string]$Right)
+    try {
+        foreach ($name in @('manifest.json', 'updates-main.ps1')) {
+            $hashes = @($Left, $Right) | ForEach-Object { (Get-FileHash -LiteralPath (Join-Path $_ $name) -Algorithm SHA256).Hash }
+            if ($hashes[0] -ne $hashes[1]) { return $false }
+        }
+        return $true
+    } catch {
+        return $false
+    }
+}
+
+# Move the old folder aside first, so a failed swap can put it back.
+function Move-StagedPayload {
+    param([string]$StagingRoot, [string]$TargetRoot)
+    $aside = ''
+    if (Test-Path -LiteralPath $TargetRoot) {
+        $aside = '{0}.{1}.old.staging' -f $TargetRoot, [guid]::NewGuid().ToString('N')
+        Move-Item -LiteralPath $TargetRoot -Destination $aside
+    }
+    try {
+        Invoke-InstallCommitHook -Step 'payload-aside'
+        Move-Item -LiteralPath $StagingRoot -Destination $TargetRoot
+    } catch {
+        if ($aside) { Move-Item -LiteralPath $aside -Destination $TargetRoot }
+        throw
+    }
+    if ($aside) { Remove-Item -LiteralPath $aside -Recurse -Force -ErrorAction SilentlyContinue }
+}
+
 function Copy-LayoutToInstallRoot {
     param(
         [pscustomobject]$Layout,
@@ -434,13 +466,10 @@ function Copy-LayoutToInstallRoot {
             Fail-Install 'updates: staged payload failed validation.'
         }
         Invoke-InstallCommitHook -Step 'payload-validated'
-        if (-not (Test-Path -LiteralPath $targetVersionRoot)) {
-            Move-Item -LiteralPath $stagingRoot -Destination $targetVersionRoot
-        } elseif (Test-InstalledVersionRoot -VersionRoot $targetVersionRoot -ExpectedVersion $Layout.CurrentVersion) {
+        if ((Test-InstalledVersionRoot -VersionRoot $targetVersionRoot -ExpectedVersion $Layout.CurrentVersion) -and (Test-SamePayload -Left $stagingRoot -Right $targetVersionRoot)) {
             Remove-Item -LiteralPath $stagingRoot -Recurse -Force
         } else {
-            Remove-Item -LiteralPath $targetVersionRoot -Recurse -Force
-            Move-Item -LiteralPath $stagingRoot -Destination $targetVersionRoot
+            Move-StagedPayload -StagingRoot $stagingRoot -TargetRoot $targetVersionRoot
         }
 
         foreach ($fileName in @('updates.cmd', 'updates.ps1')) {
