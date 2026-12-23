@@ -6,6 +6,9 @@
 - [x] One run at a time, `--require` and `REQUIRE_MODULES`, and scheduling recipes in the README.
 - [x] Checked against real tools: `--check` on macOS, and check, upgrade, check again in Debian, Alpine, Fedora, and openSUSE containers (`--check` only on Arch).
 - [x] Checked against real tools: `--check` on macOS, and check, upgrade, check again in Debian, Alpine, and Fedora containers.
+
+---
+
 # Release preparation: v2.3.2
 
 - [x] Include the cancellation and pipeline fixes from #32.
