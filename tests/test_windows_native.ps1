@@ -2775,8 +2775,9 @@ if (Should-RunTest 'native payload updates gh extensions and standalone AI CLIs'
             $arguments = @('--no-self-update', '--only', 'gh,codex,opencode,cursor', '--no-color', '--no-emoji')
             $result = Invoke-Bootstrap -InstallRoot $installRoot -ArgumentList $arguments -Environment @{ PATH = $stubDir; HOME = $installRoot }
             Assert-Equal -Expected 0 -Actual $result.ExitCode -Message "the modules should succeed`n$($result.Output)"
-            $calls = @(Get-Content -LiteralPath $log | ForEach-Object { $_.Trim() })
-            Assert-Equal -Expected 'gh extension list|gh extension upgrade --all|codex update|opencode upgrade|cursor-agent update' -Actual ($calls -join '|') -Message 'each tool should run its own updater'
+            # Listing installed versions before and after is not what this checks.
+            $calls = @(Get-Content -LiteralPath $log | ForEach-Object { $_.Trim() } | Where-Object { $_ -notmatch ' (?:list|--version)$' })
+            Assert-Equal -Expected 'gh extension upgrade --all|codex update|opencode upgrade|cursor-agent update' -Actual ($calls -join '|') -Message 'each tool should run its own updater'
 
             Move-Item -LiteralPath (Join-Path $stubDir 'codex.cmd') -Destination (Join-Path $npmDir 'codex.cmd')
             Remove-Item -LiteralPath $log -Force
