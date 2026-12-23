@@ -32,7 +32,7 @@ v2.3 preserves the stable v2 contract. At `info`/`debug`, Bash and native Window
 ### 1.3 Success metrics
 
 - **Primary KPIs:**
-  - All 18 modules pass lint + stub/contract tests across macOS, Linux, and Windows.
+  - All 22 modules pass lint + stub/contract tests across macOS, Linux, and Windows.
   - JSONL output is parseable by `jq` for all event types.
   - Config file (`~/.updatesrc`) correctly sets defaults overridden by CLI flags across `HOME`/`USERPROFILE` layouts.
 - **Guardrails:**
