@@ -7,6 +7,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Fixed
+
+- On macOS and Linux, Ctrl+C now stops a tool's own worker processes, not just the tool. Bash starts background commands with Ctrl+C ignored, and everything they start inherits that, so work such as a Homebrew download could carry on after `updates` returned the prompt. A tool now gets up to five seconds to clean up instead of a tenth of a second. SIGTERM, for example from `timeout` or a scheduler, reaches those workers too.
+- On Linux, about 1 run in 25 kept a pipeline such as `updates | tee log` open for up to 30 seconds after finishing, because the timer behind the `still running` messages was left holding it.
+
 ## [2.3.1] - 2026-12-23
 
 ### Added
@@ -24,14 +29,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 ### Fixed
 
 - `--log-file` no longer accepts an option as its path. `updates --log-file --dry-run` used to log to a file named `--dry-run` and run real updates; it is now a usage error (exit `2`). Use `./--name` for a file that really starts with `--`.
-- On macOS and Linux, Ctrl+C now stops a tool's own worker processes, not just the tool. Bash starts background commands with Ctrl+C ignored, and everything they start inherits that, so work such as a Homebrew download could carry on after `updates` returned the prompt. A tool now gets up to five seconds to clean up instead of a tenth of a second. SIGTERM, for example from `timeout` or a scheduler, reaches those workers too.
 - `uv` and `mise` no longer fail when a package manager installed the tool and it refuses to update itself, and any other self-update failure no longer stops the tools it manages from being upgraded.
 - `mas` under `--non-interactive` fails with an explanation instead of asking for a password when App Store updates are waiting.
 - `zypper` works under `--non-interactive`: the option used to be placed where zypper rejects it, so every such run failed. Runs that finish but ask for a restart, or that skip a repository, now succeed with a warning.
 - Self-update of a system-wide install tests the new copy before it replaces the old one, and needs `sudo` only once. It also no longer replaces a newer version that another run installed in the meantime, works when started as `bash updates`, and stops the run and cleans up on Ctrl+C.
 - `--json` escapes every control character, so a color code in a message no longer makes the line invalid JSON.
 - A background process started by a tool no longer keeps a pipeline such as `updates | tee log` open after `updates` exits, or `updates` itself waiting when `--log-file` is used on macOS.
-- On Linux, about 1 run in 25 kept a pipeline such as `updates | tee log` open for up to 30 seconds after finishing, because the timer behind the `still running` messages was left holding it.
 - New `pip check` problems are no longer reported as pre-existing when the check before the upgrade failed without listing any.
 - `--parallel` and `PARALLEL` accept `1` to `999`. A number too large for the shell used to make the `python` module wait forever.
 - An exported `CDPATH` no longer sends a relative `REPOS_DIR` to another directory.
