@@ -1,7 +1,7 @@
 #requires -Version 7.0
 [CmdletBinding(PositionalBinding = $false)]
 param(
-    [string]$Version = '2.3.2',
+    [string]$Version = '2.4.0',
     [string]$InstallRoot,
     [string]$SourceZip,
     [string]$SourceZipSha256,

@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [2.4.0] - 2026-12-23
+
 ### Added
 
 - `--check` lists available updates without installing anything. It exits `0` when everything is current, `3` when there are updates, and `1` when a check failed, and says "can't tell" for tools that cannot check. With `--json` it emits `outdated`, `check_result`, and `check_summary` events.

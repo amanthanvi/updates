@@ -1,3 +1,11 @@
+# Release preparation: v2.4.0
+
+- [x] Include `--check`, the `Changed` list, the new modules, and the changes for scheduled runs from #31.
+- [x] Align Unix/Windows versions, installer defaults, self-update test fixtures, README, SPEC, and the dated changelog for v2.4.0.
+- Release gates: `./scripts/release.sh 2.4.0`, green cross-platform CI, and the existing GitHub release workflow's artifact and attestation verification.
+
+---
+
 # Feature: v2.4.0 check, changes, new modules, and scheduled runs
 
 - [x] `--check` on Bash and native Windows, with exit `3`, a "can't tell" state, and JSONL events.
