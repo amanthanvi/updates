@@ -2898,7 +2898,7 @@ if (Should-RunTest 'native check reads what each tool prints') {
             . (Resolve-RepoWindowsPayloadSource -RepoRoot $repoRoot)
             $script:LogLevelNum = 0
             $script:Replies = @{
-                'winget upgrade --accept-source-agreements' = @(0, "`r   - `r                     `rName           Id          Version   Available  Source`r`n-----------------------------------------------------`r`nFoo Bar        Foo.Bar     1.0       1.1        winget`r`nQuite Long N.. Long.Name   2.0-beta  2.0        winget`r`n2 upgrades available.`r`n`r`nThe following packages have an upgrade available, but require explicit targeting for upgrade:`r`nName   Id     Version Available Source`r`n--------------------------------------`r`nPinned Pin.Me 1.0     2.0       winget`r`n", '')
+                'winget upgrade --accept-source-agreements' = @(0, "`r   - `r                     `rName           Id          Version   Available  Source`r`n-----------------------------------------------------`r`nFoo Bar        Foo.Bar     1.0       1.1        winget`r`nQuite Long N.. Long.Name   2.0-beta  2.0        winget`r`n3 upgrades available.`r`n`r`nThe following packages have an upgrade available, but require explicit targeting for upgrade:`r`nName   Id     Version Available Source`r`n--------------------------------------`r`nPinned Pin.Me 1.0     2.0       winget`r`n", '')
                 'npm ls -g --depth=0 --parseable --long' = @(0, "C:\npm:`r`nC:\npm\node_modules\@scope\tool:@scope/tool@1.0.0`r`nC:\npm\node_modules\plain:plain@1.0.0`r`n", '')
                 'ncu -g --enginesNode --jsonUpgraded' = @(0, '{"@scope/tool":"2.0.0","plain":"1.1.0"}', '')
                 'bun outdated -g' = @(0, "bun outdated v1.4.5`n| Package | Current | Update | Latest |`n|---|---|---|---|`n$([char]0x2502) @s/a (dev) $([char]0x2502) 1.0.0 $([char]0x2502) 1.1.0 $([char]0x2502) 2.0.0 $([char]0x2502)`n| same | 1.0.0 | 1.0.0 | 2.0.0 |`n", '')
@@ -2910,7 +2910,13 @@ if (Should-RunTest 'native check reads what each tool prints') {
                 'gh extension upgrade --all --dry-run' = @(0, "[stack]: would have upgraded from v0.1.1 to v0.3.0`n", '')
                 'python -m pip --disable-pip-version-check list --outdated --format=json --no-input' = @(0, '[{"name":"idna","version":"3.1","latest_version":"3.2"}]', '')
             }
-            function Resolve-ApplicationCommand { param([string[]]$Candidates) return $Candidates[-1] }
+            # This machine's own Volta settings must not matter here.
+            $script:VoltaFound = $false
+            function Resolve-ApplicationCommand {
+                param([string[]]$Candidates)
+                if ($Candidates[-1] -eq 'volta' -and -not $script:VoltaFound) { return $null }
+                return $Candidates[-1]
+            }
             function Resolve-NcuRunner { return [pscustomobject]@{ FilePath = 'ncu'; Prefix = @('-g', '--enginesNode', '--jsonUpgraded') } }
             function Resolve-PythonTarget { $script:PythonTarget = [pscustomobject]@{ FilePath = 'python'; Prefix = @() }; $script:PythonUseUser = $false; return 0 }
             function Test-UvStandaloneInstall { return $true }
@@ -2951,7 +2957,11 @@ if (Should-RunTest 'native check reads what each tool prints') {
             Assert-Equal -Expected 2 -Actual (Invoke-ModuleCheck -ModuleName 'skills') -Message 'skills through npx needs SKILLS_NPX'
             $script:SkillsNpx = $true
             Assert-Equal -Expected 3 -Actual (Invoke-ModuleCheck -ModuleName 'skills') -Message 'skills through npx cannot tell'
-            function Resolve-ApplicationCommand { param([string[]]$Candidates) return $Candidates[-1] }
+            function Resolve-ApplicationCommand {
+                param([string[]]$Candidates)
+                if ($Candidates[-1] -eq 'volta' -and -not $script:VoltaFound) { return $null }
+                return $Candidates[-1]
+            }
 
             function Resolve-NcuRunner { return $null }
             Assert-Equal -Expected 2 -Actual (Invoke-ModuleCheck -ModuleName 'node') -Message 'a missing ncu skips node'
@@ -2990,6 +3000,8 @@ if (Should-RunTest 'native check reads what each tool prints') {
                     @{ Name = 'wide column names'; Text = (Format-WingetTable @($japanese, $wechat, $git) "2 $([char]0x5229)$([char]0x7528)"); Result = 0; Rows = 'Tencent.WeChat|Git.Git' },
                     @{ Name = 'only packages that need explicit targeting'; Text = (Format-WingetTable @($header, $git) '' $explicit); Result = 0; Rows = '' },
                     @{ Name = 'only explicit targeting and a note with the same number'; Text = (Format-WingetTable @($header, $git) '1 package(s) have version numbers that cannot be determined. Use --include-unknown to see all results.' $explicit); Result = 0; Rows = '' },
+                    @{ Name = 'some that need explicit targeting, which winget counts too'; Text = (Format-WingetTable @($header, $wechat, $jq) '3 upgrades available.') + (Format-WingetTable @($header, $git) '' $explicit); Result = 0; Rows = 'Tencent.WeChat|jqlang.jq' },
+                    @{ Name = 'two tables that do not add up'; Text = (Format-WingetTable @($header, $wechat, $jq) '4 upgrades available.') + (Format-WingetTable @($header, $git) '' $explicit); Result = 3; Rows = '' },
                     @{ Name = 'a row count that does not match'; Text = (Format-WingetTable @($header, $git) '2 upgrades available.'); Result = 3; Rows = '' }
                 )) {
                 $script:Replies['winget upgrade --accept-source-agreements'] = @(0, $case.Text, '')
@@ -3006,8 +3018,9 @@ if (Should-RunTest 'native check reads what each tool prints') {
             $savedVoltaHome = $env:VOLTA_HOME
             try {
                 $env:VOLTA_HOME = 'C:\volta'
+                $script:VoltaFound = $true
                 Assert-Equal -Expected 2 -Actual (Invoke-ModuleCheck -ModuleName 'node') -Message 'packages that Volta manages are skipped'
-                function Test-VoltaInUse { return $false }
+                $script:VoltaFound = $false
                 Assert-True -Condition (Invoke-WithoutVolta { -not $env:VOLTA_HOME }) -Message 'npm-check-updates should not see what an uninstalled Volta left'
                 Assert-Equal -Expected 'C:\volta' -Actual $env:VOLTA_HOME -Message 'the setting should come back'
             } finally {

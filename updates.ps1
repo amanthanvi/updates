@@ -3,7 +3,7 @@
 # arguments such as -o or -Verbose as its own; $args keeps every one verbatim.
 # In a session, "--only a,b" typed without quotes arrives as an array.
 $RemainingArgs = @(foreach ($argument in $args) {
-    if ($argument -is [array]) { $argument -join ',' } else { [string]$argument }
+    if ($argument -is [System.Collections.IList]) { $argument -join ',' } else { [string]$argument }
 })
 
 Set-StrictMode -Version Latest

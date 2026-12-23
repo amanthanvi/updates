@@ -1980,6 +1980,9 @@ function Read-WingetTable {
     # cells. A NUL after each makes a string index equal to a column.
     $wide = '[\u1100-\u115F\u2E80-\u303E\u3041-\uA4CF\uA960-\uA97F\uAC00-\uD7A3\uF900-\uFAFF\uFE30-\uFE6F\uFF00-\uFF60\uFFE0-\uFFE6]'
     $lines = @($Text -split "`r?`n" | ForEach-Object { ($_ -split "`r")[-1].TrimEnd() -replace $wide, "`$0`0" })
+    $main = $null
+    $expected = 0
+    $total = 0
     for ($rule = 1; $rule -lt $lines.Count; $rule++) {
         if ($lines[$rule] -notmatch '^-{10,}$') { continue }
         $starts = @([regex]::Matches($lines[$rule - 1], '\S+') | ForEach-Object { $_.Index })
@@ -1993,24 +1996,29 @@ function Read-WingetTable {
             $rows += , @($line.Substring($starts[1], $starts[2] - $starts[1]), $line.Substring($starts[2], $starts[3] - $starts[2]), $to)
         }
         $after = if ($row -lt $lines.Count) { $lines[$row] } else { '' }
-        # A blank line and a sentence precede the packages that need explicit
-        # targeting, which winget upgrade --all leaves alone. A note about
-        # unknown versions may follow, and names this option in any language.
-        $explicit = $rule -ge 3 -and $lines[$rule - 2] -and -not $lines[$rule - 3]
-        if ($explicit -and (-not $after -or $after.Contains('--include-unknown'))) {
-            $rule = $row
-            continue
+        # A blank line and a sentence precede the tables of packages that winget
+        # upgrade --all leaves alone, such as those that need explicit targeting.
+        $isOther = $rule -ge 3 -and $lines[$rule - 2] -and -not $lines[$rule - 3]
+        if (-not $isOther) {
+            # "3 upgrades available." follows the table of the others.
+            if ($null -ne $main -or $after -notmatch '^\D*(\d{1,6})\D*$') { return $false }
+            $main = $rows
+            $expected = [int]$Matches[1]
+        } elseif ($null -eq $main -and $after -and -not $after.Contains('--include-unknown')) {
+            # On its own, such a table ends with nothing or with a note about
+            # unknown versions, which names this option in any language.
+            return $false
         }
-        # "3 upgrades available." follows the packages that winget upgrade --all
-        # updates. A different number means that a row was not understood.
-        if (-not $explicit -and $after -match '^\D*(\d{1,6})\D*$' -and [int]$Matches[1] -eq $rows.Count) {
-            foreach ($cells in $rows) {
-                $id, $from, $to = $cells | ForEach-Object { $_.Replace("`0", '').Trim() }
-                Add-CheckRow -Package $id -From $from -To $to
-            }
-            return $true
-        }
-        return $false
+        $total += $rows.Count
+        $rule = $row
+    }
+    if ($null -eq $main) { return $true }
+    # winget counts all of its tables. A different number means that a row was
+    # not understood.
+    if ($expected -ne $total -and $expected -ne $main.Count) { return $false }
+    foreach ($cells in $main) {
+        $id, $from, $to = $cells | ForEach-Object { $_.Replace("`0", '').Trim() }
+        Add-CheckRow -Package $id -From $from -To $to
     }
     return $true
 }
