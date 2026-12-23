@@ -2,6 +2,9 @@
 
 set -o pipefail
 
+# An inherited CDPATH can send "cd <relative dir>" elsewhere and print the path.
+unset CDPATH
+
 ###############################################################################
 # SECTION: globals — version, state variables, module registry
 ###############################################################################
@@ -25,6 +28,9 @@ JSON=0
 DOCTOR=0
 GO_BINARIES=""
 REPOS_DIR=""
+CLAUDE_CHANNEL=""
+SKILLS_PROJECT=0
+SKILLS_NPX=0
 NODE_NPM_INSTALL_FLAGS=""
 
 LOG_LEVEL="info"
@@ -94,7 +100,7 @@ pipx|module_pipx|macos,linux|0|Upgrade pipx-managed apps via pipx
 rustup|module_rustup|macos,linux|0|Update Rust toolchains via rustup
 claude|module_claude|macos,linux|0|Update Claude Code CLI
 pi|module_pi|macos,linux|0|Update pi AI CLI and extensions via pi update --all
-skills|module_skills|macos,linux|0|Update agent skills in project + global scopes
+skills|module_skills|macos,linux|0|Update global agent skills via the skills CLI
 mise|module_mise|macos,linux|0|Update mise and upgrade installed tools
 go|module_go|macos,linux|0|Update Go binaries from GO_BINARIES config
 macos|module_macos|macos|1|List available macOS software updates (opt-in)'
@@ -220,6 +226,17 @@ json_escape() {
 	s="${s//$'\n'/\\n}"
 	s="${s//$'\r'/\\r}"
 	s="${s//$'\t'/\\t}"
+	# JSON allows no other raw control characters, such as the ESC in colors.
+	if [[ "$s" == *[[:cntrl:]]* ]]; then
+		local i char code
+		for ((i = 1; i < 32; i++)); do
+			printf -v code '\\%03o' "$i"
+			# shellcheck disable=SC2059 # the octal escape is the format
+			printf -v char "$code"
+			printf -v code '\\u%04x' "$i"
+			s="${s//$char/$code}"
+		done
+	fi
 	printf '%s' "$s"
 }
 
@@ -847,7 +864,9 @@ command_execute() {
 	command_progress "$label"
 	# Explicit stdin redirection prevents Bash from substituting /dev/null
 	# for an asynchronous command. Leave job control off to retain the TTY.
-	"$@" <&0 &
+	# Close our private descriptors: a tool's background process that kept
+	# them would hold a pipeline reading our output open after we exit.
+	"$@" <&0 3<&- 4>&- 5>&- 6>&- &
 	child=$!
 	COMMAND_PIDS+=("$child")
 	command_wait "$child" "$label"
@@ -1492,7 +1511,7 @@ self_update_json_extract_string() {
 	local optional="${3:-0}"
 	local value=""
 
-	if ! printf '%s\n' "$json" | grep -Eq "\"${key}\"[[:space:]]*:"; then
+	if ! grep -Eq "\"${key}\"[[:space:]]*:" <<<"$json"; then
 		if [ "$optional" -eq 1 ]; then
 			stdout_print ""
 			return 0
@@ -1500,13 +1519,13 @@ self_update_json_extract_string() {
 		return 1
 	fi
 
-	if printf '%s\n' "$json" | grep -Eq "\"${key}\"[[:space:]]*:[[:space:]]*null"; then
+	if grep -Eq "\"${key}\"[[:space:]]*:[[:space:]]*null" <<<"$json"; then
 		stdout_print ""
 		return 0
 	fi
 
 	value="$(printf '%s\n' "$json" | sed -n "s/.*\"${key}\"[[:space:]]*:[[:space:]]*\"\\([^\"]*\\)\".*/\\1/p" | head -n 1)"
-	if [ -n "$value" ] || printf '%s\n' "$json" | grep -Eq "\"${key}\"[[:space:]]*:[[:space:]]*\"\""; then
+	if [ -n "$value" ] || grep -Eq "\"${key}\"[[:space:]]*:[[:space:]]*\"\"" <<<"$json"; then
 		value="$(self_update_json_unescape "$value")"
 		stdout_print "$value"
 		return 0
@@ -1523,11 +1542,11 @@ self_update_json_extract_bool() {
 	local json="$1"
 	local key="$2"
 
-	if printf '%s\n' "$json" | grep -Eq "\"${key}\"[[:space:]]*:[[:space:]]*true"; then
+	if grep -Eq "\"${key}\"[[:space:]]*:[[:space:]]*true" <<<"$json"; then
 		stdout_print "1"
 		return 0
 	fi
-	if printf '%s\n' "$json" | grep -Eq "\"${key}\"[[:space:]]*:[[:space:]]*false"; then
+	if grep -Eq "\"${key}\"[[:space:]]*:[[:space:]]*false" <<<"$json"; then
 		stdout_print "0"
 		return 0
 	fi
@@ -1540,7 +1559,7 @@ self_update_json_extract_number() {
 	local optional="${3:-0}"
 	local value=""
 
-	if ! printf '%s\n' "$json" | grep -Eq "\"${key}\"[[:space:]]*:"; then
+	if ! grep -Eq "\"${key}\"[[:space:]]*:" <<<"$json"; then
 		if [ "$optional" -eq 1 ]; then
 			stdout_print ""
 			return 0
@@ -1584,10 +1603,10 @@ self_update_parse_release_metadata_sh() {
 	printf 'prerelease\t%s\n' "$prerelease"
 	printf 'immutable\t%s\n' "$immutable"
 
-	if ! printf '%s\n' "$json" | grep -Eq '"assets"[[:space:]]*:'; then
+	if ! grep -Eq '"assets"[[:space:]]*:' <<<"$json"; then
 		return 1
 	fi
-	if printf '%s\n' "$json" | grep -Eq '"assets"[[:space:]]*:[[:space:]]*\[[[:space:]]*\]'; then
+	if grep -Eq '"assets"[[:space:]]*:[[:space:]]*\[[[:space:]]*\]' <<<"$json"; then
 		return 0
 	fi
 
@@ -2083,7 +2102,7 @@ maybe_self_update() {
 	warn "updates: self-update available (${UPDATES_VERSION} -> ${latest})"
 
 	local tmp_dir=""
-	tmp_dir="$(mktemp -d 2>/dev/null || mktemp -d -t updates-self-update)" || {
+	command_temp_dir tmp_dir || {
 		debug "self-update: mktemp failed; skipping"
 		return 0
 	}
@@ -2092,32 +2111,32 @@ maybe_self_update() {
 	local tmp_manifest="${tmp_dir}/${SELF_UPDATE_RELEASE_MANIFEST_NAME}"
 	local tmp_sums="${tmp_dir}/SHA256SUMS"
 
-	if ! curl -fsSL --connect-timeout 2 --max-time 20 -o "$tmp_updates" "$updates_url" 2>/dev/null; then
+	if ! command_execute "updates: downloading ${latest} (script)" curl -fsSL --connect-timeout 2 --max-time 20 -o "$tmp_updates" "$updates_url" 2>/dev/null; then
 		warn "updates: self-update download failed; continuing"
-		rm -rf "$tmp_dir"
+		command_remove_temp "$tmp_dir"
 		return 0
 	fi
-	if ! curl -fsSL --connect-timeout 2 --max-time 20 -o "$tmp_manifest" "$manifest_url" 2>/dev/null; then
+	if ! command_execute "updates: downloading ${latest} (manifest)" curl -fsSL --connect-timeout 2 --max-time 20 -o "$tmp_manifest" "$manifest_url" 2>/dev/null; then
 		warn "updates: self-update manifest download failed; continuing"
-		rm -rf "$tmp_dir"
+		command_remove_temp "$tmp_dir"
 		return 0
 	fi
-	if ! curl -fsSL --connect-timeout 2 --max-time 20 -o "$tmp_sums" "$sums_url" 2>/dev/null; then
+	if ! command_execute "updates: downloading ${latest} (checksums)" curl -fsSL --connect-timeout 2 --max-time 20 -o "$tmp_sums" "$sums_url" 2>/dev/null; then
 		warn "updates: self-update checksum download failed; continuing"
-		rm -rf "$tmp_dir"
+		command_remove_temp "$tmp_dir"
 		return 0
 	fi
 
 	if ! self_update_verify_digest "script" "$updates_digest" "$tmp_updates"; then
-		rm -rf "$tmp_dir"
+		command_remove_temp "$tmp_dir"
 		return 0
 	fi
 	if ! self_update_verify_digest "manifest" "$manifest_digest" "$tmp_manifest"; then
-		rm -rf "$tmp_dir"
+		command_remove_temp "$tmp_dir"
 		return 0
 	fi
 	if ! self_update_verify_digest "checksum" "$sums_digest" "$tmp_sums"; then
-		rm -rf "$tmp_dir"
+		command_remove_temp "$tmp_dir"
 		return 0
 	fi
 
@@ -2125,25 +2144,25 @@ maybe_self_update() {
 	expected="$(self_update_expected_sum_for_asset "$tmp_sums" "$SELF_UPDATE_UNIX_ASSET_NAME")"
 	if [ -z "$expected" ]; then
 		warn "updates: self-update checksum missing; continuing"
-		rm -rf "$tmp_dir"
+		command_remove_temp "$tmp_dir"
 		return 0
 	fi
 
 	local actual=""
 	if ! actual="$(self_update_sha256_file "$tmp_updates")"; then
 		warn "updates: self-update sha256 tool missing; continuing"
-		rm -rf "$tmp_dir"
+		command_remove_temp "$tmp_dir"
 		return 0
 	fi
 	if [ "$actual" != "$expected" ]; then
 		warn "updates: self-update checksum mismatch; continuing"
-		rm -rf "$tmp_dir"
+		command_remove_temp "$tmp_dir"
 		return 0
 	fi
 
 	if ! self_update_release_manifest_valid "$tmp_manifest" "$latest"; then
 		warn "updates: self-update manifest is invalid; continuing"
-		rm -rf "$tmp_dir"
+		command_remove_temp "$tmp_dir"
 		return 0
 	fi
 
@@ -2151,66 +2170,57 @@ maybe_self_update() {
 	script_version="$(self_update_script_file_version "$tmp_updates")"
 	if [ "$script_version" != "$latest" ]; then
 		warn "updates: self-update downloaded script looks invalid; continuing"
-		rm -rf "$tmp_dir"
+		command_remove_temp "$tmp_dir"
 		return 0
 	fi
 
-	local self_dir=""
+	# Replacing the script needs write access to its directory, not to the file.
+	local self_dir="" staged_self="${self_path}.new.$$"
+	local -a elevate=()
 	self_dir="$(cd "$(dirname "$self_path")" && pwd)"
-	local staged_self="${self_path}.new.$$"
-	if [ -w "$self_dir" ]; then
-		if ! install -m 0755 "$tmp_updates" "$staged_self"; then
-			warn "updates: self-update install failed; continuing"
-			rm -rf "$tmp_dir"
-			return 0
-		fi
-		if ! self_update_verify_installed_copy "$staged_self" "$latest"; then
-			warn "updates: self-update staged copy failed verification; continuing"
-			rm -f "$staged_self"
-			rm -rf "$tmp_dir"
-			return 0
-		fi
-		if ! mv "$staged_self" "$self_path"; then
-			warn "updates: self-update install failed; continuing"
-			rm -f "$staged_self"
-			rm -rf "$tmp_dir"
-			return 0
-		fi
-	elif [ -w "$self_path" ]; then
-		if ! install -m 0755 "$tmp_updates" "$self_path"; then
-			warn "updates: self-update install failed; continuing"
-			rm -rf "$tmp_dir"
-			return 0
-		fi
-		if ! self_update_verify_installed_copy "$self_path" "$latest"; then
-			warn "updates: self-update installed copy failed verification; continuing"
-			rm -rf "$tmp_dir"
-			return 0
-		fi
-	else
+	if [ ! -w "$self_dir" ]; then
 		if ! cmd_exists sudo; then
-			warn "updates: self-update requires write access to $self_path (try installing to ~/.local/bin)"
-			rm -rf "$tmp_dir"
+			warn "updates: self-update requires write access to ${self_dir} (try installing to ~/.local/bin)"
+			command_remove_temp "$tmp_dir"
 			return 0
 		fi
-
-		local -a sudo_prefix=(sudo)
-		if [ "$NON_INTERACTIVE" -eq 1 ]; then
-			sudo_prefix=(sudo -n)
-		fi
-		if ! "${sudo_prefix[@]}" install -m 0755 "$tmp_updates" "$self_path"; then
-			warn "updates: self-update requires sudo or a user-writable install location (e.g. ~/.local/bin)"
-			rm -rf "$tmp_dir"
-			return 0
-		fi
-		if ! self_update_verify_installed_copy "$self_path" "$latest"; then
-			warn "updates: self-update installed copy failed verification; continuing"
-			rm -rf "$tmp_dir"
-			return 0
-		fi
+		elevate=(sudo)
+		[ "$NON_INTERACTIVE" -eq 0 ] || elevate=(sudo -n)
 	fi
 
-	rm -rf "$tmp_dir"
+	# Test the new copy next to the installed one, then swap it in with a
+	# rename, so a bad or interrupted copy never becomes the installed script.
+	if ! ${elevate[@]+"${elevate[@]}"} install -m 0755 "$tmp_updates" "$staged_self"; then
+		if [ "${#elevate[@]}" -gt 0 ]; then
+			warn "updates: self-update requires sudo or a user-writable install location (e.g. ~/.local/bin)"
+		else
+			warn "updates: self-update install failed; continuing"
+		fi
+		command_remove_temp "$tmp_dir"
+		return 0
+	fi
+	command_remove_temp "$tmp_dir"
+	if ! self_update_verify_installed_copy "$staged_self" "$latest"; then
+		warn "updates: self-update staged copy failed verification; continuing"
+		${elevate[@]+"${elevate[@]}"} rm -f "$staged_self"
+		return 0
+	fi
+
+	# Another run may have updated the script while this one was downloading.
+	local installed_version=""
+	installed_version="$(self_update_script_file_version "$self_path")"
+	if semver_is_valid "$installed_version" && ! semver_lt "$installed_version" "$latest"; then
+		${elevate[@]+"${elevate[@]}"} rm -f "$staged_self"
+		warn "updates: another run already updated to ${installed_version}; restarting"
+		export UPDATES_SELF_UPDATED=1
+		exec "$self_path" "${ORIGINAL_ARGS[@]}"
+	fi
+
+	if ! ${elevate[@]+"${elevate[@]}"} mv -f "$staged_self" "$self_path"; then
+		warn "updates: self-update install failed; continuing"
+		${elevate[@]+"${elevate[@]}"} rm -f "$staged_self"
+		return 0
+	fi
 
 	warn "updates: updated to ${latest}; restarting"
 	export UPDATES_SELF_UPDATED=1
@@ -2272,8 +2282,10 @@ run_doctor() {
 			doctor_record self_update_path warn "git checkout detected; self-update is intentionally disabled"
 		elif [ -L "$self_path" ]; then
 			doctor_record self_update_path warn "symlink install detected; update through its package manager"
-		elif [ -w "$self_path" ]; then
+		elif [ -w "$(dirname "$self_path")" ]; then
 			doctor_record self_update_path ok "installed copy is writable"
+		elif cmd_exists sudo; then
+			doctor_record self_update_path warn "installed copy is not writable; self-update will use sudo (reinstall to ~/.local/bin to avoid it)"
 		else
 			doctor_record self_update_path warn "installed copy is not writable; update through its package manager or reinstall to ~/.local/bin"
 		fi
@@ -2445,6 +2457,12 @@ config_parse_module_list() {
 	done
 }
 
+# Digits only. The length check comes first because Bash cannot compare numbers
+# beyond 64 bits, and the pip worker loop would then never start a worker.
+parallel_in_range() {
+	[ "${#1}" -le 3 ] && [ "$1" -ge 1 ]
+}
+
 config_set_bool() {
 	local config_key="$1" val="$2" varname="$3"
 	case "$val" in
@@ -2538,8 +2556,8 @@ read_config() {
 				warn "config: PARALLEL must be a positive integer (got: $val)"
 				;;
 			*)
-				if [ "$val" -lt 1 ]; then
-					warn "config: PARALLEL must be >= 1 (got: $val)"
+				if ! parallel_in_range "$val"; then
+					warn "config: PARALLEL must be >= 1 and <= 999 (got: $val)"
 				else
 					PARALLEL="$val"
 				fi
@@ -2566,6 +2584,18 @@ read_config() {
 			;;
 		NODE_NPM_INSTALL_FLAGS)
 			NODE_NPM_INSTALL_FLAGS="$val"
+			;;
+		CLAUDE_CHANNEL)
+			case "$val" in
+			latest | stable) CLAUDE_CHANNEL="$val" ;;
+			*) warn "config: CLAUDE_CHANNEL must be latest or stable (got: $val)" ;;
+			esac
+			;;
+		SKILLS_PROJECT)
+			config_set_bool SKILLS_PROJECT "$val" SKILLS_PROJECT
+			;;
+		SKILLS_NPX)
+			config_set_bool SKILLS_NPX "$val" SKILLS_NPX
 			;;
 		*)
 			# Unknown keys are ignored for forward compatibility.
@@ -2637,6 +2667,10 @@ parse_args() {
 		--log-file)
 			shift
 			[ $# -gt 0 ] && [ -n "$1" ] || die "--log-file requires a path"
+			# A forgotten path must not turn --dry-run into a file name.
+			case "$1" in
+			--* | -n | -h) die "--log-file requires a path (got the option $1; for a file with that name, use ./$1)" ;;
+			esac
 			LOG_FILE="$1"
 			;;
 		--parallel)
@@ -2648,9 +2682,7 @@ parse_args() {
 				die "--parallel must be a positive integer"
 				;;
 			esac
-			if [ "$PARALLEL" -lt 1 ]; then
-				die "--parallel must be >= 1"
-			fi
+			parallel_in_range "$PARALLEL" || die "--parallel must be >= 1 and <= 999"
 			;;
 		--only)
 			shift
@@ -2821,8 +2853,7 @@ python_pip_supports_guard_reports() {
 	if ! python_capture help "python: checking pip report support" -m pip install --help 2>/dev/null; then
 		return 1
 	fi
-	printf '%s\n' "$help" | grep -q -- '--dry-run' || return 1
-	printf '%s\n' "$help" | grep -q -- '--report'
+	[[ "$help" = *--dry-run* && "$help" = *--report* ]]
 }
 
 file_lines_subset_of() {
@@ -2830,7 +2861,8 @@ file_lines_subset_of() {
 	local superset_file="$2"
 
 	awk '
-		NR == FNR {
+		# Not NR == FNR: that also matches the second file when the first is empty.
+		FILENAME == ARGV[1] {
 			seen[$0]++
 			next
 		}
@@ -3374,6 +3406,20 @@ module_repos() {
 	git_sync_repositories 1 "${repos[@]}"
 }
 
+# zypper reports some successful runs with exit codes above 100.
+run_zypper() {
+	local status=0
+	run "$@" || status=$?
+	case "$status" in
+	0) return 0 ;;
+	102) warn "linux: zypper finished; restart the computer to use the updated packages" ;;
+	103) warn "linux: zypper updated itself; run updates again to install the rest" ;;
+	106) warn "linux: zypper finished, but skipped repositories it could not refresh" ;;
+	*) return "$status" ;;
+	esac
+	return 0
+}
+
 module_linux() {
 	if ! is_linux; then
 		return 2
@@ -3481,21 +3527,20 @@ module_linux() {
 		return 0
 		;;
 	zypper)
-		local -a refresh_cmd=("${sudo_prefix[@]}" zypper refresh)
-		local -a update_cmd=("${sudo_prefix[@]}" zypper update)
+		# --non-interactive is a global option: zypper rejects it after the command.
+		local -a zypper_cmd=("${sudo_prefix[@]}" zypper)
 		if [ "$NON_INTERACTIVE" -eq 1 ]; then
-			refresh_cmd+=(--non-interactive)
-			update_cmd+=(--non-interactive)
+			zypper_cmd+=(--non-interactive)
 		fi
 
 		if [ "$DRY_RUN" -eq 1 ]; then
-			log "DRY RUN: ${refresh_cmd[*]}"
-			log "DRY RUN: ${update_cmd[*]}"
+			log "DRY RUN: ${zypper_cmd[*]} refresh"
+			log "DRY RUN: ${zypper_cmd[*]} update"
 			return 0
 		fi
 
-		run "${refresh_cmd[@]}" || return 1
-		run "${update_cmd[@]}" || return 1
+		run_zypper "${zypper_cmd[@]}" refresh || return 1
+		run_zypper "${zypper_cmd[@]}" update || return 1
 		return 0
 		;;
 	apk)
@@ -3637,6 +3682,15 @@ module_python() {
 			return 1
 		fi
 		module_skip_note python "no supported Python launcher found"
+		return 2
+	fi
+
+	# A project's virtual environment is not a global install, and upgrading
+	# everything in it can break the project's pinned versions.
+	local venv_prefix=""
+	python_capture venv_prefix "python: checking for a virtual environment" -c 'import sys; print("" if sys.prefix == sys.base_prefix else "venv:" + sys.prefix)' 2>/dev/null || venv_prefix=""
+	if [[ "$venv_prefix" = venv:* ]]; then
+		module_skip_note python "a virtual environment is active (${venv_prefix#venv:}); deactivate it to upgrade global packages"
 		return 2
 	fi
 
@@ -3895,7 +3949,7 @@ module_python() {
 		while [ "$next" -lt "${#packages[@]}" ] && [ "${#pids[@]}" -lt "$PARALLEL" ]; do
 			pkg="${packages[$next]}"
 			COMMAND_PROGRESS_STYLE='command' command_progress "python: installing $pkg"
-			"${pip_install_args[@]}" "$pkg" </dev/null >"${pip_log_dir}/${pkg}.log" 2>&1 &
+			"${pip_install_args[@]}" "$pkg" </dev/null >"${pip_log_dir}/${pkg}.log" 2>&1 3<&- 4>&- 5>&- 6>&- &
 			child=$!
 			COMMAND_PIDS+=("$child")
 			pids+=("$child")
@@ -3946,6 +4000,29 @@ module_python() {
 	return 0
 }
 
+# A uv that came from a package manager refuses to update itself; that manager
+# updates it, so the refusal is not a failure.
+run_uv_self_update() {
+	local log_dir="" status=0 COMMAND_PROGRESS_STYLE='command'
+	debug "+ uv self update"
+	command_temp_dir log_dir || return 1
+	if [ "$JSON" -eq 1 ]; then
+		command_logged "uv: uv self update" "$log_dir/stderr" stderr uv self update 1>&2 || status=$?
+	else
+		command_logged "uv: uv self update" "$log_dir/stderr" stderr uv self update || status=$?
+	fi
+	if [ "$status" -ne 0 ] && grep -qE 'Self-update is only available for uv binaries installed via the standalone|installed through an external package manager' "$log_dir/stderr"; then
+		log "uv: installed by a package manager; skipping uv self update"
+		status=0
+	fi
+	command_remove_temp "$log_dir"
+	if [ "$status" -ne 0 ]; then
+		MODULE_LAST_FAILED_COMMAND="uv self update exited ${status}"
+		err "uv: self update failed; still upgrading uv tools"
+	fi
+	return "$status"
+}
+
 module_uv() {
 	log "uv $(emoji "⚡")"
 	ensure_cmd_or_skip uv uv || return $?
@@ -3956,9 +4033,26 @@ module_uv() {
 		return 0
 	fi
 
-	run uv self update || return 1
-	run uv tool upgrade --all || return 1
-	return 0
+	local failed=0
+	run_uv_self_update || failed=1
+	run uv tool upgrade --all || failed=1
+	return "$failed"
+}
+
+# mas 4 and later run sudo themselves when there is an update to install, and
+# that sudo asks for a password even under --non-interactive.
+mas_would_ask_password() {
+	[ "$NON_INTERACTIVE" -eq 1 ] && [ "$(id -u)" -ne 0 ] || return 1
+	local version="" outdated=""
+	command_capture version "mas: checking version" mas version 2>/dev/null || version=""
+	case "$version" in
+	[0-3].*) return 1 ;;
+	esac
+	if sudo -n true 2>/dev/null; then
+		return 1
+	fi
+	command_capture outdated "mas: checking for App Store updates" mas outdated || return 0
+	[ -n "$outdated" ]
 }
 
 module_mas() {
@@ -3968,6 +4062,11 @@ module_mas() {
 	if [ "$DRY_RUN" -eq 1 ]; then
 		log "DRY RUN: mas upgrade"
 		return 0
+	fi
+
+	if mas_would_ask_password; then
+		err "mas: installing App Store updates needs an administrator password; run updates --only mas without --non-interactive"
+		return 1
 	fi
 
 	run mas upgrade || return 1
@@ -4004,12 +4103,17 @@ module_claude() {
 	log "Claude Code $(emoji "🤖")"
 	ensure_cmd_or_skip claude claude || return $?
 
+	# claude update follows the release channel set in Claude Code and uses the
+	# package manager when one installed it.
+	local -a argv=(claude update)
+	[ -z "$CLAUDE_CHANNEL" ] || argv=(claude install "$CLAUDE_CHANNEL")
+
 	if [ "$DRY_RUN" -eq 1 ]; then
-		log "DRY RUN: claude install latest"
+		log "DRY RUN: ${argv[*]}"
 		return 0
 	fi
 
-	run claude install latest || return 1
+	run "${argv[@]}" || return 1
 	return 0
 }
 
@@ -4032,18 +4136,22 @@ module_skills() {
 	local -a argv=()
 	if cmd_exists skills; then
 		argv=(skills)
-	elif cmd_exists npx; then
+	elif [ "$SKILLS_NPX" -eq 1 ] && cmd_exists npx; then
 		argv=(npx --yes skills)
 	else
+		local detail="skills not found (set SKILLS_NPX=1 in ~/.updatesrc to run it through npx)"
+		[ "$SKILLS_NPX" -eq 0 ] || detail="neither skills nor npx found"
 		if missing_dependency_is_error; then
-			err "skills: required command not found: skills (or npx)"
+			err "skills: ${detail}"
 			return 1
 		fi
-		module_skip_note skills "neither skills nor npx found"
+		module_skip_note skills "$detail"
 		return 2
 	fi
 
-	argv+=(update --project --global)
+	argv+=(update)
+	[ "$SKILLS_PROJECT" -eq 0 ] || argv+=(--project)
+	argv+=(--global)
 	if [ "$NON_INTERACTIVE" -eq 1 ]; then
 		argv+=(--yes)
 	fi
@@ -4061,15 +4169,30 @@ module_mise() {
 	log "mise $(emoji "🧩")"
 	ensure_cmd_or_skip mise mise || return $?
 
+	local -a self_update=(mise self-update)
+	[ "$NON_INTERACTIVE" -eq 0 ] || self_update+=(--yes)
+
 	if [ "$DRY_RUN" -eq 1 ]; then
-		log "DRY RUN: mise self-update"
+		log "DRY RUN: ${self_update[*]}"
 		log "DRY RUN: mise upgrade"
 		return 0
 	fi
 
-	run mise self-update || return 1
-	run mise upgrade || return 1
-	return 0
+	local failed=0
+	if ! run "${self_update[@]}"; then
+		# Homebrew, apt and others turn self-update off in the mise they ship.
+		# mise doctor exits non-zero for unrelated findings, so ignore its status.
+		local doctor=""
+		command_capture doctor "mise: checking who manages mise" mise doctor 2>/dev/null || :
+		if [[ "$doctor" = *"self_update_available: no"* ]]; then
+			log "mise: installed by a package manager; skipping mise self-update"
+		else
+			err "mise: self-update failed; still upgrading mise tools"
+			failed=1
+		fi
+	fi
+	run mise upgrade || failed=1
+	return "$failed"
 }
 
 module_go() {
@@ -4399,6 +4522,14 @@ on_interrupt() {
 	exit "$code"
 }
 
+# A run whose tools are all missing succeeds, which hides a scheduled job with a
+# bare PATH. With --only, a missing tool is already an error.
+warn_if_nothing_ran() {
+	if [ "$only_modules_count" -eq 0 ] && [ "$successes_count" -eq 0 ] && [ "$skipped_count" -gt 0 ]; then
+		warn "no module ran: all ${skipped_count} selected modules were skipped; if this is a scheduled run, check its PATH"
+	fi
+}
+
 main() {
 	pre_scan_no_config "$@"
 	read_config
@@ -4449,6 +4580,7 @@ main() {
 	local rc=0
 	if run_selected_modules; then
 		local total="${SECONDS}"
+		warn_if_nothing_ran
 		print_run_recap
 		json_emit_summary "$successes_count" "$skipped_count" "$failures_count" "$total"
 		progress "$(format_summary "$successes_count" "$skipped_count" "$failures_count" "$total")"

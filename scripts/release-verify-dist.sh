@@ -28,7 +28,7 @@ EXPECTED_TOP_LEVEL="$(release_expected_assets)"
 ACTUAL_TOP_LEVEL="$(release_top_level_files "$DIST_DIR")"
 while IFS= read -r asset; do
 	[ -n "$asset" ] || continue
-	if ! printf '%s\n' "$ACTUAL_TOP_LEVEL" | grep -Fxq "$asset"; then
+	if ! grep -Fxq "$asset" <<<"$ACTUAL_TOP_LEVEL"; then
 		release_fail "Missing required dist asset: $asset"
 	fi
 done <<EOF
@@ -39,7 +39,7 @@ EXPECTED_SUM_LINES="$(release_expected_checksum_subjects)"
 ACTUAL_SUM_LINES="$(awk '{print $2}' "$DIST_DIR/$RELEASE_ASSET_SUMS" | sort)"
 while IFS= read -r asset; do
 	[ -n "$asset" ] || continue
-	if ! printf '%s\n' "$ACTUAL_SUM_LINES" | grep -Fxq "$asset"; then
+	if ! grep -Fxq "$asset" <<<"$ACTUAL_SUM_LINES"; then
 		release_fail "Missing required SHA256SUMS subject: $asset"
 	fi
 done <<EOF

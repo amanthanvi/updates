@@ -55,9 +55,9 @@ export SYSTEM_PYTHON3
 export UPDATES_SELF_UPDATE=0
 # Referenced by heredoc-backed test bodies evaluated through run_test.
 # shellcheck disable=SC2034
-SELF_UPDATE_CURRENT_TEST_VERSION="2.3.0"
+SELF_UPDATE_CURRENT_TEST_VERSION="$(sed -n 's/^UPDATES_VERSION="\(.*\)"$/\1/p' "$SCRIPT")"
 # shellcheck disable=SC2034
-SELF_UPDATE_NEXT_TEST_VERSION="2.3.1"
+SELF_UPDATE_NEXT_TEST_VERSION="${SELF_UPDATE_CURRENT_TEST_VERSION%.*}.$((${SELF_UPDATE_CURRENT_TEST_VERSION##*.} + 1))"
 
 write_stub_to_dir() {
 	local dir="$1"
@@ -126,6 +126,29 @@ case " $* " in
 *" status --porcelain=v2 --branch --untracked-files=no "*) printf "# branch.head main\n# branch.upstream origin/main\n# branch.ab +0 -0\n" ;;
 esac
 '
+}
+
+# Build a clean system PATH that excludes all Linux package managers so that
+# PM variant tests can control which manager is detected first.  This prevents
+# real system binaries (e.g. /usr/bin/apt-get on Ubuntu CI) from interfering.
+ensure_linux_pm_path() {
+	[ -z "${LINUX_PM_PATH:-}" ] || return 0
+	local linux_sys_bin dir f name
+	linux_sys_bin="${tmp_dir}/linux-sys-bin"
+	mkdir -p "$linux_sys_bin"
+	for dir in /usr/bin /bin /usr/sbin /sbin; do
+		[ -d "$dir" ] || continue
+		for f in "$dir"/*; do
+			[ -x "$f" ] || continue
+			name="$(basename "$f")"
+			case "$name" in
+			apt-get | dnf | yum | pacman | zypper | apk) continue ;;
+			esac
+			[ ! -e "${linux_sys_bin}/${name}" ] || continue
+			ln -s "$f" "${linux_sys_bin}/${name}" 2>/dev/null || true
+		done
+	done
+	LINUX_PM_PATH="${stub_bin}:${linux_sys_bin}"
 }
 
 sha256_file_test() {
@@ -234,6 +257,10 @@ create_self_update_fixture() {
 
 	mkdir -p "$dir"
 	sed "s/^UPDATES_VERSION=\"[^\"]*\"/UPDATES_VERSION=\"${version}\"/" "$SCRIPT" >"$updates_path"
+	if [ "$mode" = "broken-script" ]; then
+		printf 'exit 9\n' | cat - "$updates_path" >"${updates_path}.broken"
+		mv "${updates_path}.broken" "$updates_path"
+	fi
 	chmod +x "$updates_path"
 
 	if [ "$mode" = "invalid-manifest" ]; then
@@ -335,9 +362,9 @@ assert_self_update_override_rejected() {
 		echo "$out" >&2
 		exit 1
 	fi
-	echo "$out" | grep -q 'UPDATES_SELF_UPDATE_REPO'
-	echo "$out" | grep -Eq 'no longer supported|fixed to'
-	if echo "$out" | grep -q '^DRY RUN:'; then
+	grep -q 'UPDATES_SELF_UPDATE_REPO' <<<"$out"
+	grep -Eq 'no longer supported|fixed to' <<<"$out"
+	if grep -q '^DRY RUN:' <<<"$out"; then
 		echo "Expected UPDATES_SELF_UPDATE_REPO validation to stop before any dry-run action (${label})" >&2
 		echo "$out" >&2
 		exit 1
@@ -405,9 +432,9 @@ run_doctor_tests() {
 		out="$(HOME="$doctor_home" UPDATES_SELF_UPDATE=1 "$SCRIPT" --doctor --no-color --no-emoji)"
 		find "$doctor_home" -print | sort >"$doctor_after"
 		cmp "$doctor_before" "$doctor_after"
-		printf '%s\n' "$out" | grep -q '^OK    executable'
-		printf '%s\n' "$out" | grep -q '^OK    version'
-		printf '%s\n' "$out" | grep -q '^SUMMARY ok='
+		grep -q '^OK    executable' <<<"$out"
+		grep -q '^OK    version' <<<"$out"
+		grep -q '^SUMMARY ok=' <<<"$out"
 	fi
 
 	if test_selected "doctor ignores log-file without mutation"; then
@@ -1328,6 +1355,27 @@ run_test "uv module runs" <<'UPDATES_TEST_CASE'
 grep -q '^uv self update$' "$CALL_LOG"
 grep -q '^uv tool upgrade --all$' "$CALL_LOG"
 
+# A package manager's uv refuses to update itself; that is not a failure.
+uv_bin="${tmp_dir}/uv-refusal-bin"
+mkdir -p "$uv_bin"
+# shellcheck disable=SC2016
+write_stub_to_dir "$uv_bin" uv 'echo "uv $*" >>"$CALL_LOG"; if [ "$1" = self ]; then echo "$UV_STUB_ERROR" >&2; exit 2; fi'
+for refusal in 'error: Self-update is only available for uv binaries installed via the standalone installation scripts.' \
+	'error: uv was installed through an external package manager and cannot update itself.'; do
+	: >"$CALL_LOG"
+	out="$(UV_STUB_ERROR="$refusal" PATH="${uv_bin}:${PATH}" "$SCRIPT" --only uv --no-emoji --no-color 2>&1)"
+	grep -q '^uv: installed by a package manager; skipping uv self update$' <<<"$out"
+	grep -q '^==> uv END (OK)' <<<"$out"
+	grep -q '^uv tool upgrade --all$' "$CALL_LOG"
+done
+# Any other failure is reported, but the tools are still upgraded.
+: >"$CALL_LOG"
+rc=0
+out="$(UV_STUB_ERROR='error: network down' PATH="${uv_bin}:${PATH}" "$SCRIPT" --only uv --no-emoji --no-color 2>&1)" || rc=$?
+[ "$rc" -eq 1 ]
+grep -q '^ERROR: uv: self update failed; still upgrading uv tools$' <<<"$out"
+grep -q '^uv tool upgrade --all$' "$CALL_LOG"
+
 UPDATES_TEST_CASE
 
 run_test "bun module runs global upgrades" <<'UPDATES_TEST_CASE'
@@ -1425,6 +1473,26 @@ run_test "mise module runs" <<'UPDATES_TEST_CASE'
 "$SCRIPT" --only mise --no-emoji >/dev/null
 grep -q '^mise self-update$' "$CALL_LOG"
 grep -q '^mise upgrade$' "$CALL_LOG"
+: >"$CALL_LOG"
+"$SCRIPT" --only mise -n --no-emoji >/dev/null
+grep -q '^mise self-update --yes$' "$CALL_LOG"
+
+mise_bin="${tmp_dir}/mise-refusal-bin"
+mkdir -p "$mise_bin"
+# shellcheck disable=SC2016
+write_stub_to_dir "$mise_bin" mise 'echo "mise $*" >>"$CALL_LOG"
+case "$1" in
+self-update) exit 1 ;;
+doctor) echo "self_update_available: $MISE_STUB_AVAILABLE"; exit 1 ;;
+esac'
+for case in 'no|0' 'yes|1'; do
+	: >"$CALL_LOG"
+	rc=0
+	out="$(MISE_STUB_AVAILABLE="${case%|*}" PATH="${mise_bin}:${PATH}" "$SCRIPT" --only mise --no-emoji --no-color 2>&1)" || rc=$?
+	[ "$rc" -eq "${case#*|}" ]
+	grep -q '^mise upgrade$' "$CALL_LOG"
+done
+grep -q '^ERROR: mise: self-update failed; still upgrading mise tools$' <<<"$out"
 
 UPDATES_TEST_CASE
 
@@ -1909,9 +1977,20 @@ UPDATES_TEST_CASE
 run_test "claude module logs correct commands" <<'UPDATES_TEST_CASE'
 : >"$CALL_LOG"
 "$SCRIPT" --only claude --no-emoji >/dev/null
-grep -q '^claude install latest$' "$CALL_LOG"
+grep -q '^claude update$' "$CALL_LOG"
 out="$("$SCRIPT" --only claude --dry-run --no-emoji)"
-echo "$out" | grep -q '^DRY RUN: claude install latest$'
+grep -q '^DRY RUN: claude update$' <<<"$out"
+
+claude_home="${tmp_dir}/home-claude"
+mkdir -p "$claude_home"
+echo 'CLAUDE_CHANNEL=latest' >"${claude_home}/.updatesrc"
+: >"$CALL_LOG"
+HOME="$claude_home" "$SCRIPT" --only claude --no-emoji >/dev/null
+grep -q '^claude install latest$' "$CALL_LOG"
+echo 'CLAUDE_CHANNEL=nightly' >"${claude_home}/.updatesrc"
+out="$(HOME="$claude_home" "$SCRIPT" --only claude --dry-run --no-emoji 2>&1)"
+grep -q 'config: CLAUDE_CHANNEL must be latest or stable (got: nightly)' <<<"$out"
+grep -q '^DRY RUN: claude update$' <<<"$out"
 
 UPDATES_TEST_CASE
 
@@ -1922,19 +2001,26 @@ grep -q '^pi update --all$' "$CALL_LOG"
 
 UPDATES_TEST_CASE
 
-run_test "skills module updates project and global scopes" <<'UPDATES_TEST_CASE'
+run_test "skills module updates only global skills by default" <<'UPDATES_TEST_CASE'
 : >"$CALL_LOG"
 out="$("$SCRIPT" --only skills --no-emoji --no-color)"
 echo "$out" | grep -q '^==> skills START$'
 echo "$out" | grep -q '^==> skills END (OK)'
+grep -q '^skills update --global$' "$CALL_LOG"
+
+skills_home="${tmp_dir}/home-skills-project"
+mkdir -p "$skills_home"
+echo 'SKILLS_PROJECT=1' >"${skills_home}/.updatesrc"
+: >"$CALL_LOG"
+HOME="$skills_home" "$SCRIPT" --only skills --no-emoji >/dev/null
 grep -q '^skills update --project --global$' "$CALL_LOG"
 
 UPDATES_TEST_CASE
 
-run_test "skills module dry-run shows the both-scope command without executing it" <<'UPDATES_TEST_CASE'
+run_test "skills module dry-run shows the command without executing it" <<'UPDATES_TEST_CASE'
 : >"$CALL_LOG"
 out="$("$SCRIPT" --dry-run --only skills --no-emoji --no-color)"
-echo "$out" | grep -q '^DRY RUN: skills update --project --global$'
+echo "$out" | grep -q '^DRY RUN: skills update --global$'
 if [ -s "$CALL_LOG" ]; then
 	echo "Expected skills dry-run not to execute any command" >&2
 	exit 1
@@ -1945,30 +2031,39 @@ UPDATES_TEST_CASE
 run_test "skills module adds --yes in non-interactive mode" <<'UPDATES_TEST_CASE'
 : >"$CALL_LOG"
 "$SCRIPT" -n --only skills --no-emoji >/dev/null
-grep -q '^skills update --project --global --yes$' "$CALL_LOG"
+grep -q '^skills update --global --yes$' "$CALL_LOG"
 
 UPDATES_TEST_CASE
 
-run_test "skills module falls back to npx when the CLI is not installed" <<'UPDATES_TEST_CASE'
+run_test "skills module uses npx only with SKILLS_NPX=1" <<'UPDATES_TEST_CASE'
 rm -f "${stub_bin}/skills"
 # shellcheck disable=SC2016
 write_stub npx 'echo "npx $*" >>"$CALL_LOG"'
 : >"$CALL_LOG"
-out="$("$SCRIPT" --only skills --no-emoji --no-color)"
+if out="$("$SCRIPT" --only skills --no-emoji --no-color 2>&1)"; then
+	echo "Expected skills not to run through npx by default" >&2
+	exit 1
+fi
+grep -q 'skills not found (set SKILLS_NPX=1 in ~/.updatesrc to run it through npx)' <<<"$out"
+[ ! -s "$CALL_LOG" ]
+skills_npx_home="${tmp_dir}/home-skills-npx"
+mkdir -p "$skills_npx_home"
+echo 'SKILLS_NPX=1' >"${skills_npx_home}/.updatesrc"
+out="$(env HOME="$skills_npx_home" "$SCRIPT" --only skills --no-emoji --no-color)"
 echo "$out" | grep -q '^==> skills END (OK)'
-grep -q '^npx --yes skills update --project --global$' "$CALL_LOG"
+grep -q '^npx --yes skills update --global$' "$CALL_LOG"
 skills_project="${tmp_dir}/skills project"
 mkdir -p "$skills_project"
 # shellcheck disable=SC2016
 write_stub npx 'echo "npx $*" >>"$CALL_LOG"; pwd -P >>"$CALL_LOG"'
 : >"$CALL_LOG"
-out="$(cd "$skills_project" && "$SCRIPT" -n --only skills --no-emoji --no-color)"
+out="$(cd "$skills_project" && env HOME="$skills_npx_home" "$SCRIPT" -n --only skills --no-emoji --no-color)"
 echo "$out" | grep -q '^==> skills END (OK)'
-grep -q '^npx --yes skills update --project --global --yes$' "$CALL_LOG"
+grep -q '^npx --yes skills update --global --yes$' "$CALL_LOG"
 grep -Fxq "$(cd "$skills_project" && pwd -P)" "$CALL_LOG"
 : >"$CALL_LOG"
-out="$("$SCRIPT" --dry-run --only skills --no-emoji --no-color)"
-echo "$out" | grep -q '^DRY RUN: npx --yes skills update --project --global$'
+out="$(env HOME="$skills_npx_home" "$SCRIPT" --dry-run --only skills --no-emoji --no-color)"
+echo "$out" | grep -q '^DRY RUN: npx --yes skills update --global$'
 if grep -q '^npx ' "$CALL_LOG"; then
 	echo "Expected skills dry-run not to execute the npx fallback" >&2
 	exit 1
@@ -2005,13 +2100,13 @@ rc=$?
 set -e
 export PATH="$saved_path"
 echo "$out" | grep -q '^==> skills END (SKIP)'
-echo "$out" | grep -q '^Skipping skills: neither skills nor npx found\.$'
+grep -Fq 'Skipping skills: skills not found (set SKILLS_NPX=1 in ~/.updatesrc to run it through npx).' <<<"$out"
 if [ "$rc" -ne 1 ]; then
 	echo "Expected --only skills to fail without skills or npx (got $rc)" >&2
 	exit 1
 fi
 echo "$out_only" | grep -q '^==> skills END (FAIL)'
-grep -q 'skills: required command not found' "$skip_stderr"
+grep -q 'skills: skills not found' "$skip_stderr"
 # shellcheck disable=SC2016
 write_stub skills 'echo "skills $*" >>"$CALL_LOG"'
 
@@ -2177,7 +2272,7 @@ echo "$out" | grep -q '^==> node END (SKIP)'
 grep -q 'node: no npm-check-updates adapter supports --enginesNode' "$node_capability_stderr"
 # The recap's skip line carries the warning, so it is not listed again.
 echo "$out" | grep -Eq '^  skip node +no npm-check-updates adapter supports --enginesNode; upgrade ncu or install npx$'
-if echo "$out" | grep -q '^Warnings ('; then
+if grep -q '^  node: ' <<<"$out"; then
 	echo "Expected the skip warning to appear once in the recap" >&2
 	exit 1
 fi
@@ -2625,28 +2720,10 @@ grep -q '^npm install -g -- npm@11.8.0$' "$CALL_LOG"
 rm -f "${stub_bin}/npx"
 write_ncu_stub '{"npm":"11.7.0"}'
 
-# Build a clean system PATH that excludes all Linux package managers so that
-# PM variant tests can control which manager is detected first.  This prevents
-# real system binaries (e.g. /usr/bin/apt-get on Ubuntu CI) from interfering.
-linux_sys_bin="${tmp_dir}/linux-sys-bin"
-mkdir -p "$linux_sys_bin"
-for dir in /usr/bin /bin /usr/sbin /sbin; do
-	[ -d "$dir" ] || continue
-	for f in "$dir"/*; do
-		[ -x "$f" ] || continue
-		name="$(basename "$f")"
-		case "$name" in
-		apt-get | dnf | yum | pacman | zypper | apk) continue ;;
-		esac
-		[ ! -e "${linux_sys_bin}/${name}" ] || continue
-		ln -s "$f" "${linux_sys_bin}/${name}" 2>/dev/null || true
-	done
-done
-LINUX_PM_PATH="${stub_bin}:${linux_sys_bin}"
-
 UPDATES_TEST_CASE
 
 run_test "Linux dnf module (non-interactive dry-run)" <<'UPDATES_TEST_CASE'
+ensure_linux_pm_path
 write_stub uname 'echo Linux'
 # shellcheck disable=SC2016
 write_stub dnf 'echo "dnf $*" >>"$CALL_LOG"'
@@ -2660,6 +2737,7 @@ echo "$out" | grep -q 'DRY RUN:.*dnf upgrade'
 UPDATES_TEST_CASE
 
 run_test "Linux pacman module (non-interactive dry-run)" <<'UPDATES_TEST_CASE'
+ensure_linux_pm_path
 write_stub uname 'echo Linux'
 # shellcheck disable=SC2016
 write_stub pacman 'echo "pacman $*" >>"$CALL_LOG"'
@@ -2673,6 +2751,7 @@ echo "$out" | grep -q 'DRY RUN:.*pacman -Syu'
 UPDATES_TEST_CASE
 
 run_test "Linux zypper module (non-interactive dry-run)" <<'UPDATES_TEST_CASE'
+ensure_linux_pm_path
 write_stub uname 'echo Linux'
 # shellcheck disable=SC2016
 write_stub zypper 'echo "zypper $*" >>"$CALL_LOG"'
@@ -2681,12 +2760,27 @@ rm -f "${stub_bin}/apt-get" "${stub_bin}/dnf" "${stub_bin}/pacman"
 write_stub sudo 'echo "sudo $*" >>"$CALL_LOG"; if [ "${1:-}" = "-n" ]; then shift; fi; "$@"'
 : >"$CALL_LOG"
 out="$(PATH="$LINUX_PM_PATH" "$SCRIPT" --only linux --non-interactive --dry-run --no-emoji --no-color)"
-echo "$out" | grep -q 'DRY RUN:.*zypper refresh'
-echo "$out" | grep -q 'DRY RUN:.*zypper update'
+# zypper takes --non-interactive only before the command.
+grep -q 'DRY RUN: .*zypper --non-interactive refresh$' <<<"$out"
+grep -q 'DRY RUN: .*zypper --non-interactive update$' <<<"$out"
+
+# Codes 102, 103 and 106 report a finished run; anything else is a failure.
+# shellcheck disable=SC2016
+write_stub zypper 'echo "zypper $*" >>"$CALL_LOG"; case " $* " in *" update "*) exit "$ZYPPER_STUB_RC" ;; esac'
+for case in '102|restart the computer' '103|run updates again' '106|skipped repositories'; do
+	out="$(ZYPPER_STUB_RC="${case%%|*}" PATH="$LINUX_PM_PATH" "$SCRIPT" --only linux -n --no-emoji --no-color 2>&1)"
+	grep -q '^==> linux END (OK)' <<<"$out"
+	grep -q "^WARN: linux: .*${case#*|}" <<<"$out"
+done
+if ZYPPER_STUB_RC=4 PATH="$LINUX_PM_PATH" "$SCRIPT" --only linux -n --no-emoji --no-color >/dev/null 2>&1; then
+	echo "Expected zypper exit 4 to fail the module" >&2
+	exit 1
+fi
 
 UPDATES_TEST_CASE
 
 run_test "Linux apk module (non-interactive dry-run)" <<'UPDATES_TEST_CASE'
+ensure_linux_pm_path
 write_stub uname 'echo Linux'
 # shellcheck disable=SC2016
 write_stub apk 'echo "apk $*" >>"$CALL_LOG"'
@@ -3087,6 +3181,10 @@ if [ "$rc" -ne 0 ]; then
 	echo "Expected exit code 0 for --parallel 2 (got $rc)" >&2
 	exit 1
 fi
+rc=0
+out="$("$SCRIPT" --parallel 99999999999999999999 --dry-run --only brew --no-color 2>&1)" || rc=$?
+[ "$rc" -eq 2 ]
+grep -q -- '--parallel must be >= 1 and <= 999' <<<"$out"
 
 UPDATES_TEST_CASE
 
@@ -3101,6 +3199,210 @@ if [ "$rc" -ne 2 ]; then
 	exit 1
 fi
 echo "$linux_on_mac_out" | grep -q 'not supported'
+
+UPDATES_TEST_CASE
+
+run_test "--log-file refuses an option as its path" <<'UPDATES_TEST_CASE'
+log_option_dir="${tmp_dir}/log-option"
+mkdir -p "$log_option_dir"
+: >"$CALL_LOG"
+for option in --dry-run --doctor -n -h; do
+	rc=0
+	out="$(cd "$log_option_dir" && "$SCRIPT" --only brew --log-file "$option" --no-color 2>&1)" || rc=$?
+	[ "$rc" -eq 2 ]
+	grep -Fq -- "--log-file requires a path (got the option ${option}; for a file with that name, use ./${option})" <<<"$out"
+done
+if [ -s "$CALL_LOG" ] || [ -n "$(ls -A "$log_option_dir")" ]; then
+	echo "Expected a missing --log-file path to stop before running or writing anything" >&2
+	exit 1
+fi
+
+UPDATES_TEST_CASE
+
+run_test "JSONL escapes control characters" <<'UPDATES_TEST_CASE'
+control_home="${tmp_dir}/home-control"
+mkdir -p "$control_home"
+printf 'BREW_MODE=a\033[31mb\001c\\u0041\n' >"${control_home}/.updatesrc"
+HOME="$control_home" "$SCRIPT" --json --dry-run --only brew --no-color 2>/dev/null | "$SYSTEM_PYTHON3" -c '
+import json, sys
+events = [json.loads(line) for line in sys.stdin]
+assert any(e.get("message", "").endswith("(got: a\x1b[31mb\x01c\\u0041)") for e in events), events
+'
+
+UPDATES_TEST_CASE
+
+run_test "a tool's background process does not hold our output open" <<'UPDATES_TEST_CASE'
+daemon_bin="${tmp_dir}/daemon-bin"
+mkdir -p "$daemon_bin"
+write_stub_to_dir "$daemon_bin" brew 'sleep 6 </dev/null >/dev/null 2>&1 &'
+started="$SECONDS"
+PATH="${daemon_bin}:${PATH}" "$SCRIPT" --only brew --no-brew-cleanup --no-color 2>&1 | cat >/dev/null
+[ $((SECONDS - started)) -lt 5 ] || {
+	echo "Expected the pipeline to close when updates exits" >&2
+	exit 1
+}
+
+UPDATES_TEST_CASE
+
+run_test "an inherited CDPATH does not redirect post-pull scripts" <<'UPDATES_TEST_CASE'
+write_git_ready_stub
+cdpath_root="${tmp_dir}/cdpath"
+for base in here elsewhere; do
+	mkdir -p "${cdpath_root}/${base}/repos/aman-x-setup/.git" "${cdpath_root}/${base}/repos/aman-x-setup/scripts"
+	printf '#!/bin/sh\necho "ran %s" >>"$CALL_LOG"\n' "$base" >"${cdpath_root}/${base}/repos/aman-x-setup/scripts/update.sh"
+	chmod +x "${cdpath_root}/${base}/repos/aman-x-setup/scripts/update.sh"
+done
+cdpath_home="${tmp_dir}/home-cdpath"
+mkdir -p "$cdpath_home"
+echo 'REPOS_DIR=repos' >"${cdpath_home}/.updatesrc"
+: >"$CALL_LOG"
+(cd "${cdpath_root}/here" && CDPATH="${cdpath_root}/elsewhere" HOME="$cdpath_home" "$SCRIPT" --only repos --no-color >/dev/null 2>&1)
+grep -q '^ran here$' "$CALL_LOG"
+
+UPDATES_TEST_CASE
+
+run_test "python leaves an active virtual environment alone" <<'UPDATES_TEST_CASE'
+venv_bin="${tmp_dir}/venv-bin"
+mkdir -p "$venv_bin"
+# shellcheck disable=SC2016
+write_stub_to_dir "$venv_bin" python '
+echo "python $*" >>"$CALL_LOG"
+case "${2:-}" in
+*sys.base_prefix*) echo "venv:/work/project/.venv" ;;
+esac'
+for args in '' '--pip-force' '--dry-run'; do
+	: >"$CALL_LOG"
+	# shellcheck disable=SC2086
+	out="$(PATH="${venv_bin}:${PATH}" "$SCRIPT" --only python $args --no-emoji --no-color 2>&1)"
+	grep -Fq 'Skipping python: a virtual environment is active (/work/project/.venv); deactivate it to upgrade global packages.' <<<"$out"
+	if grep -q -- '-m pip' "$CALL_LOG"; then
+		echo "Expected pip not to run in a virtual environment" >&2
+		exit 1
+	fi
+done
+
+UPDATES_TEST_CASE
+
+run_test "pip check problems are new when the earlier check printed nothing" <<'UPDATES_TEST_CASE'
+printf 'a requires b\n' >"${tmp_dir}/pip-after"
+: >"${tmp_dir}/pip-before"
+sed '/^ORIGINAL_ARGS=(/,$d' "$SCRIPT" >"${tmp_dir}/updates-functions"
+subset() { "$SYSTEM_BASH" -c '. "$1"; file_lines_subset_of "$2" "$3"' _ "${tmp_dir}/updates-functions" "$1" "$2"; }
+if subset "${tmp_dir}/pip-after" "${tmp_dir}/pip-before"; then
+	echo "Expected a problem missing from an empty baseline to count as new" >&2
+	exit 1
+fi
+printf 'a requires b\nc requires d\n' >"${tmp_dir}/pip-before"
+subset "${tmp_dir}/pip-after" "${tmp_dir}/pip-before"
+subset /dev/null /dev/null
+
+UPDATES_TEST_CASE
+
+run_test "mas does not ask for a password under --non-interactive" <<'UPDATES_TEST_CASE'
+mas_bin="${tmp_dir}/mas-password-bin"
+mkdir -p "$mas_bin"
+# shellcheck disable=SC2016
+write_stub_to_dir "$mas_bin" sudo 'exit "${SUDO_STUB_RC:-1}"'
+# shellcheck disable=SC2016
+write_stub_to_dir "$mas_bin" mas 'echo "mas $*" >>"$CALL_LOG"
+case "$1" in
+version) echo "${MAS_STUB_VERSION:-7.0.0}" ;;
+outdated) printf "%s" "${MAS_STUB_OUTDATED-497799835 Xcode (1 -> 2)}" ;;
+esac'
+run_mas() { env "$@" PATH="${mas_bin}:${PATH}" "$SCRIPT" --only mas -n --no-emoji --no-color 2>&1; }
+: >"$CALL_LOG"
+if out="$(run_mas A=1)"; then
+	echo "Expected mas to fail when it would need a password" >&2
+	exit 1
+fi
+grep -q '^ERROR: mas: installing App Store updates needs an administrator password' <<<"$out"
+if grep -q '^mas upgrade$' "$CALL_LOG"; then
+	echo "Expected mas upgrade not to start" >&2
+	exit 1
+fi
+# Nothing to install, a cached sudo session, or an older mas needs no password.
+for ok in MAS_STUB_OUTDATED= SUDO_STUB_RC=0 MAS_STUB_VERSION=3.1.0; do
+	: >"$CALL_LOG"
+	run_mas "$ok" >/dev/null
+	grep -q '^mas upgrade$' "$CALL_LOG"
+done
+
+UPDATES_TEST_CASE
+
+run_test "a run where every module is skipped says so" <<'UPDATES_TEST_CASE'
+all_skipped_args=(--skip "brew,shell,repos,linux,winget,node,bun,python,uv,mas,pipx,rustup,claude,pi,skills,mise,macos" --no-emoji --no-color)
+out="$("$SCRIPT" "${all_skipped_args[@]}" 2>&1)"
+grep -q '^WARN: no module ran: all 1 selected modules were skipped; if this is a scheduled run, check its PATH$' <<<"$out"
+out="$("$SCRIPT" --only brew --dry-run --no-color 2>&1)"
+if grep -q 'no module ran' <<<"$out"; then
+	echo "Expected no warning when a module ran" >&2
+	exit 1
+fi
+
+UPDATES_TEST_CASE
+
+# Install the script and a stubbed next release; sets su_dir, su_script, su_env.
+# shellcheck disable=SC2034 # used by the test bodies run_test evaluates
+setup_self_update_case() {
+	su_dir="${tmp_dir}/self-update-$1"
+	su_script="$(make_installed_copy "${su_dir}/install")"
+	mkdir -p "${su_dir}/bin" "${su_dir}/xdg"
+	write_stub_to_dir "${su_dir}/bin" uname 'echo Darwin'
+	# shellcheck disable=SC2016
+	write_stub_to_dir "${su_dir}/bin" brew 'echo "brew $*" >>"$CALL_LOG"'
+	write_self_update_curl_stub "${su_dir}/bin"
+	create_self_update_fixture "${su_dir}/fixture" "$SELF_UPDATE_NEXT_TEST_VERSION"
+	su_env=(env CI= UPDATES_SELF_UPDATE=1 "XDG_CACHE_HOME=${su_dir}/xdg" "SELF_UPDATE_FIXTURE_DIR=${su_dir}/fixture" "PATH=${su_dir}/bin:${BASE_PATH}")
+}
+
+run_test "Unix self-update tests a system-wide copy before replacing it" <<'UPDATES_TEST_CASE'
+setup_self_update_case system-wide
+# This sudo can write to the locked directory; it logs what it was asked to do.
+# shellcheck disable=SC2016
+write_stub_to_dir "${su_dir}/bin" sudo '
+echo "sudo $*" >>"$CALL_LOG"
+[ "$1" != -n ] || shift
+chmod u+w "$SU_INSTALL_DIR"
+"$@" || rc=$?
+chmod u-w "$SU_INSTALL_DIR"
+exit "${rc:-0}"'
+chmod u-w "${su_dir}/install"
+: >"$CALL_LOG"
+SU_INSTALL_DIR="${su_dir}/install" "${su_env[@]}" "$su_script" --only brew -n --no-color >/dev/null 2>&1
+[ "$("$su_script" --version)" = "$SELF_UPDATE_NEXT_TEST_VERSION" ]
+grep -q '^sudo -n install -m 0755 ' "$CALL_LOG"
+grep -q '^sudo -n mv -f ' "$CALL_LOG"
+grep -q '^brew update$' "$CALL_LOG"
+
+# A copy that cannot run must never replace the installed one.
+chmod u+w "${su_dir}/install"
+cp "$SCRIPT" "$su_script"
+chmod u-w "${su_dir}/install"
+rm -rf "${su_dir}/xdg/updates"
+create_self_update_fixture "${su_dir}/fixture" "$SELF_UPDATE_NEXT_TEST_VERSION" broken-script
+out="$(SU_INSTALL_DIR="${su_dir}/install" "${su_env[@]}" "$su_script" --only brew --no-color 2>&1)"
+grep -q 'self-update staged copy failed verification' <<<"$out"
+[ "$("$su_script" --version)" = "$SELF_UPDATE_CURRENT_TEST_VERSION" ]
+[ "$(ls "${su_dir}/install")" = updates ]
+chmod u+w "${su_dir}/install"
+
+UPDATES_TEST_CASE
+
+run_test "Unix self-update does not downgrade a copy another run updated" <<'UPDATES_TEST_CASE'
+setup_self_update_case concurrent
+newer="${SELF_UPDATE_NEXT_TEST_VERSION%.*}.99"
+sed "s/^UPDATES_VERSION=.*/UPDATES_VERSION=\"${newer}\"/" "$SCRIPT" >"${su_dir}/newer"
+chmod +x "${su_dir}/newer"
+# Another run finishes its own update while this one is downloading.
+mv "${su_dir}/bin/curl" "${su_dir}/bin/curl-real"
+# shellcheck disable=SC2016
+write_stub_to_dir "${su_dir}/bin" curl 'curl-real "$@"; case "$*" in *SHA256SUMS) cp "$SU_NEWER" "$SU_SCRIPT.tmp"; mv "$SU_SCRIPT.tmp" "$SU_SCRIPT" ;; esac'
+: >"$CALL_LOG"
+out="$(SU_NEWER="${su_dir}/newer" SU_SCRIPT="$su_script" "${su_env[@]}" "$su_script" --only brew --no-color 2>&1)"
+[ "$("$su_script" --version)" = "$newer" ]
+grep -q "another run already updated to ${newer}; restarting" <<<"$out"
+[ "$(ls "${su_dir}/install")" = updates ]
+grep -q '^brew update$' "$CALL_LOG"
 
 UPDATES_TEST_CASE
 
