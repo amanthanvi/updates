@@ -75,6 +75,7 @@ STRICT_STOPPED=0
 # Everything we started, and the subset that is a tool rather than a helper.
 COMMAND_PIDS=()
 COMMAND_TOOL_PIDS=()
+SIGINT_IGNORED=0
 COMMAND_TEMPS=()
 
 COLOR_STDOUT=0
@@ -781,8 +782,15 @@ command_remove_temp() {
 # nothing when it has none.
 terminal_job() {
 	local groups="" tpgid="" pgid=""
-	groups="$(ps -o tpgid= -o pgid= -p "$$" 2>/dev/null)" || return 0
-	read -r tpgid pgid <<<"$groups" || true
+	if { read -r groups <"/proc/$$/stat"; } 2>/dev/null; then
+		# On Linux ps can be missing, or be a BusyBox that cannot tell. After
+		# the command name: state, parent, group, session, terminal, and the
+		# group in the terminal's foreground.
+		read -r _ _ pgid _ _ tpgid _ <<<"${groups##*) }" || true
+	else
+		groups="$(ps -o tpgid= -o pgid= -p "$$" 2>/dev/null)" || return 0
+		read -r tpgid pgid <<<"$groups" || true
+	fi
 	# Accept only two positive group IDs; no terminal shows as 0 or -1.
 	case "${tpgid}:${pgid}" in
 	[1-9]*:[1-9]*) ;;
@@ -880,7 +888,7 @@ exec_interruptible() {
 	# Bash before 4.3 (macOS has 3.2) cannot reset a signal it was started
 	# ignoring, but the zsh that macOS ships can. PATH is passed along because
 	# /etc/zshenv may change it.
-	if [ "$((BASH_VERSINFO[0] * 100 + BASH_VERSINFO[1]))" -lt 403 ] && [ -x /bin/zsh ]; then
+	if [ "$SIGINT_IGNORED" -eq 0 ] && [ "$((BASH_VERSINFO[0] * 100 + BASH_VERSINFO[1]))" -lt 403 ] && [ -x /bin/zsh ]; then
 		# shellcheck disable=SC2016 # zsh expands these
 		exec /bin/zsh -fc 'trap - INT; PATH="$1"; shift; exec "$@"' updates "$PATH" "$@"
 	fi
@@ -4528,66 +4536,89 @@ run_selected_modules() {
 	return 0
 }
 
-# Print these processes and everything they started, by parent PID.
+# Print "<pid> <parent pid>" for every process. A small Linux system may have
+# no ps, but it has /proc.
+process_parents() {
+	if [ -r /proc/self/stat ]; then
+		cat /proc/[0-9]*/stat 2>/dev/null | sed -nE 's/^([0-9]+) .*\) [A-Za-z] ([0-9]+) .*$/\1 \2/p'
+	else
+		ps -A -o pid= -o ppid= 2>/dev/null
+	fi
+}
+
+# Print those of the given tools that still run, and every process below them.
+# A tool is our own child; another process that got its PID later is not.
 process_tree() {
-	ps -A -o pid= -o ppid= 2>/dev/null | awk -v roots="$*" '
-		{ children[$2] = children[$2] " " $1 }
+	process_parents | awk -v self="$$" -v roots="$*" '
+		{ parent[$1] = $2; children[$2] = children[$2] " " $1 }
 		END {
-			count = split(roots, queue, " ")
-			for (i = 1; i <= count; i++) {
+			count = split(roots, root, " ")
+			for (i = 1; i <= count; i++) if (NR == 0 || parent[root[i]] == self) queue[++last] = root[i]
+			for (i = 1; i <= last; i++) {
 				print queue[i]
 				added = split(children[queue[i]], found, " ")
-				for (j = 1; j <= added; j++) queue[++count] = found[j]
+				for (j = 1; j <= added; j++) queue[++last] = found[j]
 			}
 		}
 	'
 }
 
-# Wait up to <tenths of a second> for processes to exit.
-processes_exited() {
-	local tenths="$1" pid alive
-	shift
+process_running() {
+	local stat=""
+	kill -0 "$1" 2>/dev/null || return 1
+	# In a container whose first process does not reap, an exited process stays
+	# in the list as a zombie.
+	{ read -r stat <"/proc/$1/stat"; } 2>/dev/null || return 0
+	case "${stat##*) }" in Z* | X*) return 1 ;; esac
+}
+
+# Wait up to <tenths of a second> for the processes in STOPPING to exit. Drop
+# each one that has, so that a later signal cannot reach a reused PID.
+wait_for_exit() {
+	local tenths="$1" pid
+	local -a running=()
 	while :; do
-		alive=0
-		for pid in "$@"; do
-			if kill -0 "$pid" 2>/dev/null; then
-				alive=1
-				break
-			fi
+		running=()
+		for pid in ${STOPPING[@]+"${STOPPING[@]}"}; do
+			! process_running "$pid" || running+=("$pid")
 		done
-		[ "$alive" -eq 1 ] || return 0
+		STOPPING=(${running[@]+"${running[@]}"})
+		[ "${#STOPPING[@]}" -gt 0 ] || return 0
 		[ "$tenths" -gt 0 ] || return 1
 		sleep 0.1
 		tenths=$((tenths - 1))
 	done
 }
 
+# command_cleanup [terminal]: "terminal" after a signal that Ctrl+C may have
+# sent to the tools as well.
 command_cleanup() {
-	local sig="${1:-}" pid path
-	local -a tree=() helpers=()
+	local source="${1:-}" pid path
+	local -a tree=() helpers=() STOPPING=()
 	if [ "${#COMMAND_TOOL_PIDS[@]}" -gt 0 ]; then
 		# Look now: once a parent exits, its children no longer point to it.
 		while IFS= read -r pid; do
 			tree+=("$pid")
 		done < <(process_tree "${COMMAND_TOOL_PIDS[@]}")
-		[ "${#tree[@]}" -gt 0 ] || tree=("${COMMAND_TOOL_PIDS[@]}")
 	fi
 	for pid in ${COMMAND_PIDS[@]+"${COMMAND_PIDS[@]}"}; do
 		contains_word "$pid" ${COMMAND_TOOL_PIDS[@]+"${COMMAND_TOOL_PIDS[@]}"} || helpers+=("$pid")
 	done
-	[ "${#helpers[@]}" -eq 0 ] || kill "${helpers[@]}" 2>/dev/null || true
-	if [ "${#tree[@]}" -gt 0 ]; then
+	if [ "${#helpers[@]}" -gt 0 ]; then
+		kill "${helpers[@]}" 2>/dev/null || true
+		STOPPING=("${helpers[@]}")
+		# A helper blocked on a full pipe cannot act on SIGTERM.
+		wait_for_exit 1 || kill -KILL "${STOPPING[@]}" 2>/dev/null || true
+	fi
+	STOPPING=(${tree[@]+"${tree[@]}"})
+	if ! wait_for_exit 0; then
 		# The terminal already sent Ctrl+C to the tool and its workers. Give
 		# them time to clean up, as they would have without updates.
-		if [ "$sig" != SIGINT ] || [ "$(terminal_job)" != foreground ] || ! processes_exited 50 "${tree[@]}"; then
-			kill "${tree[@]}" 2>/dev/null || true
+		if [ "$source" != terminal ] || [ "$(terminal_job)" != foreground ] || ! wait_for_exit 50; then
+			kill "${STOPPING[@]}" 2>/dev/null || true
 			# Cancellation must not wait forever for a tool ignoring SIGTERM.
-			processes_exited 20 "${tree[@]}" || kill -KILL "${tree[@]}" 2>/dev/null || true
+			wait_for_exit 20 || kill -KILL "${STOPPING[@]}" 2>/dev/null || true
 		fi
-	fi
-	# A helper blocked on a full pipe cannot act on SIGTERM.
-	if [ "${#helpers[@]}" -gt 0 ] && ! processes_exited 1 "${helpers[@]}"; then
-		kill -KILL "${helpers[@]}" 2>/dev/null || true
 	fi
 	for pid in ${COMMAND_PIDS[@]+"${COMMAND_PIDS[@]}"}; do
 		wait "$pid" 2>/dev/null || true
@@ -4601,7 +4632,7 @@ command_cleanup() {
 on_interrupt() {
 	local code="$1" sig="$2"
 	trap '' INT TERM
-	command_cleanup "$sig"
+	command_cleanup "${3:-}"
 	err "Interrupted ($sig)." 1>&5 2>&6
 	exit "$code"
 }
@@ -4655,7 +4686,10 @@ main() {
 	require_supported_platform
 	validate_only_modules_supported
 
-	trap 'on_interrupt 130 SIGINT' INT
+	trap 'on_interrupt 130 SIGINT terminal' INT
+	# Bash cannot trap a signal it was started ignoring, for example by a script
+	# that runs "updates &". Commands should then ignore it too.
+	[ -n "$(trap -p INT)" ] || SIGINT_IGNORED=1
 	trap 'on_interrupt 143 SIGTERM' TERM
 	trap command_cleanup EXIT
 

@@ -24,6 +24,16 @@ args = sys.argv[1:]
 with (root / 'calls').open('a') as stream:
     stream.write(json.dumps([name] + args) + '\n')
 mode = os.environ['PROBE_MODE']
+def start_worker(stubborn=False):
+    # A worker two levels down, like the ones Homebrew starts.
+    ignore = 'signal.signal(signal.SIGTERM, signal.SIG_IGN); ' if stubborn else ''
+    code = ('import os, pathlib, signal, sys, time; ' + ignore + 'r = pathlib.Path(sys.argv[1]); '
+            '(r / "child.pid").write_text(str(os.getpid())); (r / "worker.ready").touch(); '
+            'time.sleep(15); (r / "worker.finished").touch()')
+    subprocess.Popen(['/bin/sh', '-c', '"$0" -c "$1" "$2"; exit', sys.executable, code, str(root)])
+    while not (root / 'worker.ready').exists():
+        time.sleep(.02)
+    (root / 'ready').touch()
 def pause():
     (root / 'child.pid').write_text(str(os.getpid()))
     print('stub diagnostic before completion', file=sys.stderr, flush=True)
@@ -33,7 +43,12 @@ def pause():
 if name == 'sleep':
     with (root / 'timer.pids').open('a') as stream:
         stream.write(str(os.getpid()) + '\n')
-    if float(args[0]) >= 1 and not os.path.samestat(os.fstat(1), os.stat(os.devnull)):
+    def holds_output(fd):
+        try:
+            return not os.path.samestat(os.fstat(fd), os.stat(os.devnull))
+        except OSError:
+            return False
+    if float(args[0]) >= 1 and any(holds_output(fd) for fd in range(1, 7)):
         (root / 'timer.holds-output').touch()
     os.execv('/bin/sleep', ['/bin/sleep'] + args)
 elif name == 'uname':
@@ -50,15 +65,7 @@ elif name == 'brew':
                 sys.exit(7)
             (root / 'answered').touch()
         elif mode in ('nested', 'nested-stubborn', 'cleans-up'):
-            # A worker two levels down, like the ones Homebrew starts.
-            ignore = 'signal.signal(signal.SIGTERM, signal.SIG_IGN); ' if mode == 'nested-stubborn' else ''
-            code = ('import os, pathlib, signal, sys, time; ' + ignore + 'r = pathlib.Path(sys.argv[1]); '
-                    '(r / "child.pid").write_text(str(os.getpid())); (r / "worker.ready").touch(); '
-                    'time.sleep(15); (r / "worker.finished").touch()')
-            subprocess.Popen(['/bin/sh', '-c', '"$0" -c "$1" "$2"; exit', sys.executable, code, str(root)])
-            while not (root / 'worker.ready').exists():
-                time.sleep(.02)
-            (root / 'ready').touch()
+            start_worker(stubborn=mode == 'nested-stubborn')
             try:
                 time.sleep(30)
             except KeyboardInterrupt:
@@ -100,12 +107,20 @@ elif name in ('python', 'python3'):
                 pause()
             print('pip 25.0')
         elif 'list' in args:
-            if mode == 'pip-scheduler':
+            if mode in ('pip-scheduler', 'pip-nested'):
                 print(json.dumps([{'name': name} for name in ('first', 'second', 'third')]))
             else:
                 print('[{"name":"execution-probe"}]')
         elif 'install' in args:
-            if mode == 'pip-scheduler' and args[-1] != 'first':
+            if mode == 'pip-nested':
+                if args[-1] == 'first':
+                    start_worker()
+                    time.sleep(30)
+                if args[-1] == 'second':
+                    while not (root / 'ready').exists():
+                        time.sleep(.02)
+                    sys.exit(130 if (root / 'second-interrupted').exists() else 0)
+            elif mode == 'pip-scheduler' and args[-1] != 'first':
                 (root / (args[-1] + '.started')).touch()
                 print('scheduler ' + args[-1] + ' complete', flush=True)
             else:
@@ -183,9 +198,13 @@ class ExecutionTests(unittest.TestCase):
     def alive(pid):
         try:
             os.kill(pid, 0)
-            return True
         except ProcessLookupError:
             return False
+        try:
+            # Without an init process, an exited orphan stays as a zombie.
+            return Path(f'/proc/{pid}/stat').read_text().rpartition(')')[2].split()[0] != 'Z'
+        except OSError:
+            return Path('/proc/self').exists() is False
 
     def until(self, predicate, timeout=5):
         end = time.monotonic() + timeout
@@ -220,8 +239,13 @@ class ExecutionTests(unittest.TestCase):
         flags = ['--no-config', '--no-self-update', '--no-emoji']
         if not color:
             flags.append('--no-color')
-        process = subprocess.Popen(['/bin/bash', str(self.script)] + flags +
-                                   ['--only', module] + list(extra), env=env,
+        command = ['/bin/bash', str(self.script)] + flags + ['--only', module] + list(extra)
+        if controlling:
+            # As in real use, a shell holds the terminal and outlives the run.
+            # Otherwise the kernel would end leftover workers with the session.
+            command = ['/bin/sh', '-c', 'trap : INT; "$@"; echo $? >"$PROBE_DIR/status"; read -r line',
+                       'sh'] + command
+        process = subprocess.Popen(command, env=env,
                                    stdin=tty if tty is not None else subprocess.DEVNULL,
                                    stdout=streams['stdout'], stderr=streams['stderr'],
                                    start_new_session=True,
@@ -314,36 +338,58 @@ class ExecutionTests(unittest.TestCase):
         self.until(lambda: not any(self.alive(timer) for timer in self.timer_pids()))
         self.assertNotIn('"ncu"', self.output('calls'))
 
-    def press_ctrl_c(self, mode):
+    def press_ctrl_c(self, mode, module='brew,node', extra=(), key=b'\x03'):
         """Type Ctrl+C on a real terminal while a tool and its worker run."""
+        status = self.root / 'status'
+        status.unlink(missing_ok=True)
         master, slave = pty.openpty()
+        process = self.start(mode, module, extra, tty=slave, controlling=True)
+        os.close(slave)
         try:
-            process = self.start(mode, 'brew,node', tty=slave, controlling=True)
-            os.close(slave)
-            slave = None
             self.until(lambda: (self.root / 'ready').exists())
             started = time.monotonic()
-            os.write(master, b'\x03')
+            os.write(master, key)
             # Drain the terminal: an unread pseudo-terminal can block its writer.
-            while process.poll() is None and time.monotonic() - started < 9:
+            while not self.output('status') and time.monotonic() - started < 9:
                 if select.select([master], [], [], .05)[0]:
-                    try:
-                        os.read(master, 4096)
-                    except OSError:
-                        time.sleep(.05)
-            self.assertEqual(process.wait(timeout=1), 130)
-            return time.monotonic() - started
+                    os.read(master, 4096)
+            elapsed = time.monotonic() - started
+            self.assertEqual(self.output('status').strip(), '130')
+            # It got Ctrl+C too, and may still be exiting. Left alone, it would
+            # run for 15 seconds.
+            self.until(lambda: not self.alive(int(self.output('child.pid'))), timeout=1)
+            return elapsed
         finally:
+            # Ends the shell that holds the terminal.
             os.close(master)
-            if slave is not None:
-                os.close(slave)
+            process.wait(timeout=5)
 
     def test_ctrl_c_stops_a_tools_own_workers(self):
-        elapsed = self.press_ctrl_c('nested')
-        self.assertLess(elapsed, 2.5)
-        self.assertFalse(self.alive(int(self.output('child.pid'))), 'The worker outlived updates')
-        self.assertFalse((self.root / 'worker.finished').exists())
+        self.assertLess(self.press_ctrl_c('nested'), 2.5)
         self.assertNotIn('"ncu"', self.output('calls'))
+
+    def test_interrupting_parallel_pip_stops_its_workers(self):
+        self.assertLess(self.press_ctrl_c('pip-nested', 'python', ('--parallel', '2')), 2.5)
+        # One worker that ends as if interrupted stops the others at once: the
+        # terminal has not told them anything, so there is nothing to wait for.
+        for name in ('ready', 'worker.ready', 'child.pid'):
+            (self.root / name).unlink()
+        (self.root / 'second-interrupted').touch()
+        self.assertLess(self.press_ctrl_c('pip-nested', 'python', ('--parallel', '2'), key=b' '), 2.5)
+
+    def test_a_run_started_ignoring_ctrl_c_is_not_interrupted(self):
+        process = subprocess.Popen(
+            ['/bin/bash', str(self.script), '--no-config', '--no-self-update', '--only', 'brew'],
+            env=dict(self.env, PROBE_MODE='brew'), stdin=subprocess.DEVNULL,
+            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True,
+            preexec_fn=lambda: signal.signal(signal.SIGINT, signal.SIG_IGN))
+        self.processes.append(process)
+        self.until(lambda: (self.root / 'ready').exists())
+        os.killpg(process.pid, signal.SIGINT)
+        time.sleep(.3)
+        self.assertIsNone(process.poll())
+        (self.root / 'release').touch()
+        self.assertEqual(process.wait(timeout=5), 0)
 
     def test_ctrl_c_lets_a_tool_clean_up(self):
         self.press_ctrl_c('cleans-up')
