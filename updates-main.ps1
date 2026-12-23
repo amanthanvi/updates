@@ -1223,13 +1223,17 @@ function Invoke-ModuleWinget {
     return 1
 }
 
+function Get-NcuMissingDetail {
+    if ($script:NcuResolutionReason -eq 'incompatible') {
+        return 'no npm-check-updates adapter supports --enginesNode; upgrade ncu or install npx.'
+    }
+    return 'npm-check-updates not available (need ncu or npx).'
+}
+
 function Invoke-ModuleNode {
     $runner = Resolve-NcuRunner
     if (-not $runner) {
-        $detail = 'npm-check-updates not available (need ncu or npx).'
-        if ($script:NcuResolutionReason -eq 'incompatible') {
-            $detail = 'no npm-check-updates adapter supports --enginesNode; upgrade ncu or install npx.'
-        }
+        $detail = Get-NcuMissingDetail
         if ($script:OnlyModules.Count -gt 0 -and $script:OnlyModules.Contains('node')) {
             Write-ErrorLine ("node: {0}" -f $detail)
             return 1
@@ -1405,6 +1409,12 @@ function Invoke-ModulePython {
     return [int]$failed
 }
 
+# True when uv refused because a package manager installed it, and so updates it.
+function Test-UvRefusal {
+    param($Result)
+    return ($Result.Output -match 'Self-update is only available for uv binaries installed via the standalone|installed through an external package manager')
+}
+
 function Invoke-ModuleUv {
     $uv = Resolve-ApplicationCommand @('uv.exe', 'uv')
     if (-not $uv) {
@@ -1424,8 +1434,7 @@ function Invoke-ModuleUv {
     $failed = $false
     if (Test-UvStandaloneInstall -UvPath $uv) {
         $selfUpdate = Invoke-LoggedProcess -FilePath $uv -ArgumentList @('self', 'update')
-        if ($selfUpdate.ExitCode -ne 0 -and $selfUpdate.Output -match 'Self-update is only available for uv binaries installed via the standalone|installed through an external package manager') {
-            # That package manager updates it, so the refusal is not a failure.
+        if ($selfUpdate.ExitCode -ne 0 -and (Test-UvRefusal -Result $selfUpdate)) {
             Write-LogLine 'uv: installed by a package manager; skipping uv self update'
         } elseif ($selfUpdate.ExitCode -ne 0) {
             Write-ErrorLine 'uv: self update failed; still upgrading uv tools'
@@ -1797,7 +1806,7 @@ function Get-CheckWinget {
 
 function Get-CheckNode {
     $runner = Resolve-NcuRunner
-    if (-not $runner) { return (Skip-Module -ModuleName 'node' -Reason 'npm-check-updates not available.') }
+    if (-not $runner) { return (Resolve-MissingDependency -ModuleName 'node' -Detail (Get-NcuMissingDetail)) }
     $npm = Resolve-ApplicationCommand @('npm.cmd', 'npm')
     if (-not $npm) { return (Resolve-MissingDependency -ModuleName 'node' -Detail 'npm not found.') }
     $result = Invoke-Query -FilePath $runner.FilePath -ArgumentList $runner.Prefix
@@ -1863,11 +1872,12 @@ function Get-CheckUv {
         return (Set-CheckFailure -Result $result)
     }
     Add-CheckRows -Text $result.Stdout -Pattern '^(?<package>\S+) v(?<from>\S+) .*\[latest: (?<to>[^\]]+)\]'
-    # A uv that a package manager owns fails here; that manager reports it.
     if (Test-UvStandaloneInstall -UvPath $uv) {
         $self = Invoke-Query -FilePath $uv -ArgumentList @('self', 'update', '--dry-run')
         if ($self.ExitCode -eq 0) {
             Add-CheckRows -Text $self.Output -Pattern '^Would update (?<package>uv) from v(?<from>\S+) to v(?<to>\S+)'
+        } elseif (-not (Test-UvRefusal -Result $self)) {
+            return (Set-CheckFailure -Result $self)
         }
     }
     return 0
@@ -1933,6 +1943,15 @@ function Get-CheckGo {
     return 0
 }
 
+function Get-CheckSkills {
+    # A run would use npx here, but asking npx could download the tool.
+    if ($script:SkillsNpx -and -not (Resolve-ApplicationCommand @('skills.exe', 'skills.cmd', 'skills')) -and (Resolve-ApplicationCommand @('npx.exe', 'npx.cmd', 'npx'))) {
+        $script:CheckNote = 'skills has no command that only checks'
+        return 3
+    }
+    return (Get-CheckCannotTell -ModuleName 'skills' -Command 'skills')
+}
+
 # Tools that can only update, not say whether an update exists.
 function Get-CheckCannotTell {
     param([string]$ModuleName, [string]$Command, [switch]$Standalone)
@@ -1958,6 +1977,7 @@ function Invoke-ModuleCheck {
         'rustup' { return (Get-CheckRustup) }
         'gh' { return (Get-CheckGh) }
         'go' { return (Get-CheckGo) }
+        'skills' { return (Get-CheckSkills) }
         'cursor' { return (Get-CheckCannotTell -ModuleName 'cursor' -Command 'cursor-agent' -Standalone) }
         { $_ -in @('codex', 'opencode') } { return (Get-CheckCannotTell -ModuleName $ModuleName -Command $ModuleName -Standalone) }
         default { return (Get-CheckCannotTell -ModuleName $ModuleName -Command $ModuleName) }
@@ -1997,10 +2017,10 @@ function Invoke-Check {
                 $status = 'fail'
                 $text = 'failed'
                 if (-not $note) { $note = $script:ModuleLastError }
-                $script:CheckRows.Clear()
             }
         }
         $counts[$status]++
+        # A check that failed partway still lists what it found.
         $packages += $script:CheckRows.Count
         if ($note) { $note = Format-RecapNote -ModuleName $moduleName -Note $note }
         foreach ($row in $script:CheckRows) {

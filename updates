@@ -2941,6 +2941,16 @@ module_skip_note() {
 	[ "$CHECK" -eq 1 ] || log "Skipping ${module}: ${reason}."
 }
 
+# Skip a module that cannot run here, or fail when --only asked for it.
+module_unavailable() {
+	if missing_dependency_is_error; then
+		err "$1: $2"
+		return 1
+	fi
+	module_skip_note "$1" "$2"
+	return 2
+}
+
 ensure_cmd_or_skip() {
 	local cmd="$1"
 	local module="$2"
@@ -3750,20 +3760,23 @@ module_winget() {
 	return 2
 }
 
+node_require_ncu() {
+	resolve_ncu_runner && return 0
+	local detail="npm-check-updates not available (need ncu or npx)"
+	if [ "$NCU_RESOLUTION_REASON" = "incompatible" ]; then
+		detail="no npm-check-updates adapter supports --enginesNode; upgrade ncu or install npx"
+	fi
+	if [ "$CHECK" -eq 1 ] || missing_dependency_is_error; then
+		module_unavailable node "$detail"
+		return $?
+	fi
+	warn "node: ${detail}; skipping"
+	return 2
+}
+
 module_node() {
 	log "npm globals $(emoji "📦")"
-	if ! resolve_ncu_runner; then
-		local detail="npm-check-updates not available (need ncu or npx)"
-		if [ "$NCU_RESOLUTION_REASON" = "incompatible" ]; then
-			detail="no npm-check-updates adapter supports --enginesNode; upgrade ncu or install npx"
-		fi
-		if missing_dependency_is_error; then
-			err "node: ${detail}"
-			return 1
-		fi
-		warn "node: ${detail}; skipping"
-		return 2
-	fi
+	node_require_ncu || return $?
 	ensure_cmd_or_skip npm node || return $?
 
 	if [ "$DRY_RUN" -eq 1 ]; then
@@ -4177,16 +4190,21 @@ module_python() {
 	return 0
 }
 
+uv_refused_self_update() {
+	case "$COMMAND_STDERR" in
+	*'Self-update is only available for uv binaries installed via the standalone'* | *'installed through an external package manager'*) return 0 ;;
+	esac
+	return 1
+}
+
 # A uv that came from a package manager refuses to update itself; that manager
 # updates it, so the refusal is not a failure.
 run_uv_self_update() {
 	run_keeping_stderr uv self update && return 0
-	case "$COMMAND_STDERR" in
-	*'Self-update is only available for uv binaries installed via the standalone'* | *'installed through an external package manager'*)
+	if uv_refused_self_update; then
 		log "uv: installed by a package manager; skipping uv self update"
 		return 0
-		;;
-	esac
+	fi
 	err "uv: self update failed; still upgrading uv tools"
 	return 1
 }
@@ -4391,12 +4409,8 @@ module_skills() {
 	else
 		local detail="skills not found (set SKILLS_NPX=1 in ~/.updatesrc to run it through npx)"
 		[ "$SKILLS_NPX" -eq 0 ] || detail="neither skills nor npx found"
-		if missing_dependency_is_error; then
-			err "skills: ${detail}"
-			return 1
-		fi
-		module_skip_note skills "$detail"
-		return 2
+		module_unavailable skills "$detail"
+		return $?
 	fi
 
 	argv+=(update)
@@ -4717,18 +4731,12 @@ check_linux() {
 		check_add "$(awk '$2 == "<" && match($1, /-[0-9][^-]*-r[0-9]+$/) { print substr($1, 1, RSTART - 1) "\t" substr($1, RSTART + 1) "\t" $3 }' <<<"$raw")"
 		CHECK_NOTE="as of the last apk update"
 		;;
-	*)
-		module_skip_note linux "no supported package manager found"
-		return 2
-		;;
+	*) module_unavailable linux "no supported package manager found" ;;
 	esac
 }
 
 check_node() {
-	if ! resolve_ncu_runner; then
-		module_skip_note node "npm-check-updates not available"
-		return 2
-	fi
+	node_require_ncu || return $?
 	ensure_cmd_or_skip npm node || return $?
 	local raw="" pairs=""
 	local -a ncu=("$NCU_CMD")
@@ -4786,9 +4794,10 @@ check_uv() {
 	fi
 	# "specify-cli v1.5.0 [latest: 1.5.1]"
 	check_add "$(awk '/\[latest: / { sub(/^v/, "", $2); sub(/\]$/, "", $NF); print $1 "\t" $2 "\t" $NF }' <<<"$raw")"
-	# A uv that a package manager owns fails here; that manager reports it.
 	if query raw uv self update --dry-run; then
 		check_add "$(sed -n 's/^Would update uv from v\([^ ]*\) to v\([^ ]*\).*/uv	\1	\2/p' <<<"${raw}"$'\n'"${COMMAND_STDERR}")"
+	elif ! uv_refused_self_update; then
+		check_failed || return 1
 	fi
 }
 
@@ -4868,7 +4877,14 @@ check_codex() { check_standalone_cli codex codex; }
 check_opencode() { check_standalone_cli opencode opencode; }
 check_cursor() { check_standalone_cli cursor cursor-agent; }
 check_pi() { check_cannot_tell pi pi; }
-check_skills() { check_cannot_tell skills skills; }
+check_skills() {
+	# A run would use npx here, but asking npx could download the tool.
+	if [ "$SKILLS_NPX" -eq 1 ] && ! cmd_exists skills && cmd_exists npx; then
+		CHECK_NOTE="skills has no command that only checks"
+		return 3
+	fi
+	check_cannot_tell skills skills
+}
 
 check_mise() {
 	ensure_cmd_or_skip mise mise || return $?
@@ -4962,7 +4978,6 @@ run_check() {
 			if [ "${#CHECK_ROWS[@]}" -gt 0 ]; then
 				status=outdated
 				outdated=$((outdated + 1))
-				total=$((total + ${#CHECK_ROWS[@]}))
 				rest="${#CHECK_ROWS[@]} outdated"
 			else
 				status=current
@@ -4984,11 +4999,12 @@ run_check() {
 		*)
 			status=fail
 			failed=$((failed + 1))
-			note="${CHECK_NOTE:-$MODULE_LAST_ERROR}"
+			note="${CHECK_NOTE:-${MODULE_LAST_ERROR#"$m: "}}"
 			rest="failed"
-			CHECK_ROWS=()
 			;;
 		esac
+		# A check that failed partway still lists what it found.
+		total=$((total + ${#CHECK_ROWS[@]}))
 		for row in ${CHECK_ROWS[@]+"${CHECK_ROWS[@]}"}; do
 			from="${row#*$'\t'}"
 			json_emit_package outdated "$m" "${row%%$'\t'*}" "${from%$'\t'*}" "${row##*$'\t'}"
@@ -5490,9 +5506,18 @@ wait_for_exit() {
 }
 
 # When a process started, in a form that does not depend on locale or time
-# zone. Empty where ps cannot tell. With the PID it identifies one process,
+# zone. Empty where nothing can tell. With the PID it identifies one process,
 # even after the PID is reused.
 process_started() {
+	local stat=""
+	if stat="$(cat "/proc/$1/stat" 2>/dev/null)"; then
+		# Ticks since boot, the 20th field after the command name, plus which
+		# boot. On Linux, ps shows a clock time that shifts with corrections.
+		# shellcheck disable=SC2086
+		set -- ${stat##*) }
+		stdout_print "${20} $(cat /proc/sys/kernel/random/boot_id 2>/dev/null)"
+		return 0
+	fi
 	LC_ALL=C TZ=UTC0 ps -o lstart= -p "$1" 2>/dev/null || :
 }
 
@@ -5509,55 +5534,70 @@ lock_owner_running() {
 }
 
 # Let only one run change this user's tools at a time. Fails when another run
-# holds the lock; succeeds without a lock when none can be made.
+# holds the lock; succeeds without a lock when none can be made. The lock is a
+# file that names its owner, created by a hard link so that it is never empty.
 acquire_run_lock() {
-	local root="" lock="" owner="" self tries
+	local root="" lock="" mine="" owner="" self
 	self="$$ $(process_started "$$")"
 	root="$(self_update_cache_root)" || root=""
-	if [ -z "$root" ] || ! mkdir -p "$root" 2>/dev/null; then
-		debug "run lock: no cache directory; continuing without a lock"
+	lock="${root}/run.lock"
+	mine="${lock}.$$"
+	if [ -z "$root" ] || ! mkdir -p "$root" 2>/dev/null || ! printf '%s\n' "$self" 2>/dev/null >"$mine"; then
+		debug "run lock: cannot write to the cache directory; continuing without a lock"
 		return 0
 	fi
-	lock="${root}/run.lock"
-	for tries in 1 2 3 4 5; do
-		if mkdir "$lock" 2>/dev/null; then
-			printf '%s\n' "$self" >"${lock}/owner"
+	COMMAND_TEMPS+=("$mine")
+	for _ in 1 2 3 4 5; do
+		if ln "$mine" "$lock" 2>/dev/null; then
 			RUN_LOCK="$lock"
-			export UPDATES_RUN_LOCK_PID="$$"
-			return 0
+			break
 		fi
-		if [ ! -d "$lock" ]; then
-			debug "run lock: cannot create ${lock}; continuing without a lock"
-			return 0
-		fi
-		owner="$(cat "${lock}/owner" 2>/dev/null)" || owner=""
+		# Gone already when the other run just finished.
+		owner="$(cat "$lock" 2>/dev/null)" || continue
 		if [ "$owner" = "$self" ]; then
 			# This run took the lock, then self-updated and restarted.
 			RUN_LOCK="$lock"
-			return 0
+			break
 		fi
 		# A script that this run started, such as a repo's update.sh, may run
 		# updates itself.
-		[ -z "$owner" ] || [ "${UPDATES_RUN_LOCK_PID:-}" != "${owner%% *}" ] || return 0
+		if [ -n "$owner" ] && [ "${UPDATES_RUN_LOCK_PID:-}" = "${owner%% *}" ]; then
+			command_remove_temp "$mine"
+			return 0
+		fi
 		if lock_owner_running "$owner"; then
+			command_remove_temp "$mine"
 			err "another updates run is in progress (PID ${owner%% *}); try again when it finishes"
 			return 1
 		fi
-		# The owner is written just after the directory, so an empty one may be
-		# about to be. Otherwise the run that held the lock was killed.
-		if [ -z "$owner" ] && [ "$tries" -lt 4 ]; then
+		# The run that held the lock was killed. Others may have found that out
+		# too, so let one at a time replace the lock, and only if it is still
+		# the one just read.
+		if ln "$mine" "${lock}.takeover" 2>/dev/null; then
+			if [ "$(cat "$lock" 2>/dev/null)" = "$owner" ] && mv -f "$mine" "$lock"; then
+				RUN_LOCK="$lock"
+			fi
+			rm -f "${lock}.takeover"
+			[ -z "$RUN_LOCK" ] || break
+		else
 			sleep 0.2
-			continue
 		fi
-		mv "$lock" "${lock}.stale.$$" 2>/dev/null && rm -rf "${lock}.stale.$$"
 	done
-	err "could not take the run lock at ${lock}"
-	return 1
+	command_remove_temp "$mine"
+	if [ -n "$RUN_LOCK" ]; then
+		export UPDATES_RUN_LOCK_PID="$$"
+	elif [ -e "$lock" ]; then
+		err "could not take the run lock; if no other updates run is active, delete ${lock} and ${lock}.takeover"
+		return 1
+	else
+		debug "run lock: cannot create ${lock}; continuing without a lock"
+	fi
 }
 
 exit_cleanup() {
 	command_cleanup
-	[ -z "$RUN_LOCK" ] || rm -rf "$RUN_LOCK"
+	# Only this run's own lock, in case someone deleted it meanwhile.
+	[ -z "$RUN_LOCK" ] || [ "$(cut -d ' ' -f 1 "$RUN_LOCK" 2>/dev/null)" != "$$" ] || rm -f "$RUN_LOCK"
 	RUN_LOCK=""
 }
 

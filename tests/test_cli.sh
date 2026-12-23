@@ -3564,6 +3564,40 @@ out="$(run_check_cli --only brew,pipx 2>&1)" || rc=$?
 [ "$rc" -eq 1 ]
 grep -q '^  brew      failed (Error: no network)$' <<<"$out"
 grep -q '^  pipx      1 outdated$' <<<"$out"
+
+# uv: a package manager's uv refuses, which is fine; other failures are not, and
+# the tools found before one are still listed.
+check_uv_stub() {
+	check_stub uv '"tool list --outdated") printf "ruff v0.1.0 [latest: 0.2.0]\n" ;;
+"self update --dry-run") echo "error: '"$1"'" >&2; exit 2 ;;'
+}
+check_uv_stub 'uv was installed through an external package manager and cannot update itself.'
+rc=0
+out="$(run_check_cli --only uv 2>&1)" || rc=$?
+[ "$rc" -eq 3 ]
+grep -q '^  uv        1 outdated$' <<<"$out"
+check_uv_stub 'no network'
+rc=0
+out="$(run_check_cli --only uv 2>&1)" || rc=$?
+[ "$rc" -eq 1 ]
+grep -q '^  uv        failed (error: no network)$' <<<"$out"
+grep -q '^              ruff 0.1.0 -> 0.2.0$' <<<"$out"
+grep -q '^==> CHECK packages=1 outdated=0 current=0 unknown=0 skip=0 fail=1$' <<<"$out"
+
+# What --only asked for and cannot be checked is a failure. A skills CLI that
+# would run through npx is present, but cannot tell.
+rm "${check_bin}/ncu"
+write_stub_to_dir "$check_bin" npx 'echo "npx $*" >>"$CALL_LOG"'
+echo SKILLS_NPX=1 >"${check_home}/.updatesrc"
+: >"$CALL_LOG"
+out="$(run_check_cli --only skills 2>&1)"
+grep -q "^  skills    can't tell (skills has no command that only checks)$" <<<"$out"
+[ ! -s "$CALL_LOG" ]
+rm "${check_bin}/npx" "${check_home}/.updatesrc"
+rc=0
+out="$(run_check_cli --only node 2>&1)" || rc=$?
+[ "$rc" -eq 1 ]
+grep -q '^  node      failed (npm-check-updates not available (need ncu or npx))$' <<<"$out"
 for other in --dry-run --doctor; do
 	rc=0
 	run_check_cli "$other" >/dev/null 2>&1 || rc=$?
@@ -3640,7 +3674,7 @@ UPDATES_TEST_CASE
 run_test "only one run changes things at a time" <<'UPDATES_TEST_CASE'
 lock_bin="${tmp_dir}/lock-bin"
 lock_cache="${tmp_dir}/lock-cache"
-lock_dir="${lock_cache}/updates/run.lock"
+lock_file="${lock_cache}/updates/run.lock"
 mkdir -p "$lock_bin"
 write_stub_to_dir "$lock_bin" uname 'echo Darwin'
 # shellcheck disable=SC2016
@@ -3664,21 +3698,36 @@ grep -q '"event":"error".*another updates run is in progress (PID [0-9]*); try a
 run_lock "$SCRIPT" --only brew --dry-run --no-color >/dev/null 2>&1
 touch "${tmp_dir}/hold.go"
 wait "$holder"
-[ ! -e "$lock_dir" ]
+[ ! -e "$lock_file" ]
 
 # A lock whose run was killed, or whose PID now belongs to another process, is
 # cleared.
 for owner in '99999999 Thu Jan  1 00:00:00 1970' "$$ Thu Jan  1 00:00:00 1970" ''; do
-	mkdir -p "$lock_dir"
-	printf '%s\n' "$owner" >"${lock_dir}/owner"
+	printf '%s\n' "$owner" >"$lock_file"
 	run_lock "$SCRIPT" --only brew --no-color >/dev/null 2>&1
-	[ ! -e "$lock_dir" ]
+	[ ! -e "$lock_file" ]
 done
+
+# Of two runs that find the same leftover lock, the slower one must not replace
+# the faster one's lock: here another run takes the lock just before "ln" does.
+mkdir -p "${tmp_dir}/lock-race-bin"
+# shellcheck disable=SC2016
+write_stub_to_dir "${tmp_dir}/lock-race-bin" ln 'case "$2" in *.takeover) printf "%s\n" "$LOCK_WINNER" >"${2%.takeover}" ;; esac
+exec /bin/ln "$@"'
+echo '99999999 gone' >"$lock_file"
+: >"$CALL_LOG"
+rc=0
+out="$(PATH="${tmp_dir}/lock-race-bin:${PATH}" LOCK_WINNER="$$ " XDG_CACHE_HOME="$lock_cache" "$SCRIPT" --only repos --no-color 2>&1)" || rc=$?
+[ "$rc" -eq 1 ]
+grep -q "another updates run is in progress (PID $$)" <<<"$out"
+[ "$(cat "$lock_file")" = "$$ " ]
+[ "$(ls "${lock_cache}/updates")" = run.lock ]
+rm "$lock_file"
 
 # A script that a run started may run updates itself.
 run_lock LOCK_NESTED="$SCRIPT" LOCK_NESTED_OUT="${tmp_dir}/nested.out" "$SCRIPT" --only brew --no-color >/dev/null 2>&1
 grep -q '^==> brew END (OK)' "${tmp_dir}/nested.out"
-[ ! -e "$lock_dir" ]
+[ ! -e "$lock_file" ]
 
 # A cache directory that cannot be made does not stop a run.
 : >"${tmp_dir}/not-a-directory"
@@ -3818,7 +3867,7 @@ UPDATES_TEST_CASE
 run_test "a self-updated run keeps and releases its lock" <<'UPDATES_TEST_CASE'
 setup_self_update_case lock
 # shellcheck disable=SC2016
-write_stub_to_dir "${su_dir}/bin" brew 'cat "$XDG_CACHE_HOME/updates/run.lock/owner" >>"$CALL_LOG"'
+write_stub_to_dir "${su_dir}/bin" brew 'cat "$XDG_CACHE_HOME/updates/run.lock" >>"$CALL_LOG"'
 : >"$CALL_LOG"
 "${su_env[@]}" "$su_script" --only brew --no-color >/dev/null 2>&1
 [ "$("$su_script" --version)" = "$SELF_UPDATE_NEXT_TEST_VERSION" ]

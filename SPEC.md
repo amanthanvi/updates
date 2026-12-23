@@ -255,6 +255,7 @@ Control characters in strings are escaped, so every line is valid JSON. `timesta
 Lists what a run with the same options would update. It installs nothing, never uses `sudo`, never asks a question, and never self-updates. It may refresh a tool's own index: `brew outdated` updates Homebrew's on Homebrew's schedule, and repos are fetched, not merged.
 
 - Each selected module ends in one state: outdated, up to date, can't tell, skipped, or failed. "Can't tell" means the tool has no read-only query; it is never reported as up to date.
+- A check that failed partway still lists what it found, and counts it in `packages`.
 - Exit code: `1` if any query failed, otherwise `3` if anything is outdated, otherwise `0`. "Can't tell" does not affect it.
 - Human output is one line per module, up to 20 packages each (all at `debug`), and a closing `==> CHECK packages=<N> outdated=<N> current=<N> unknown=<N> skip=<N> fail=<N>`. `--json` emits the `outdated`, `check_result`, and `check_summary` events instead of module events.
 - System package managers answer from their last index refresh, because refreshing needs root; the module's remark names the command that refreshes it.
@@ -452,7 +453,7 @@ Before and after a module runs, `updates` lists its installed versions with loca
 
 A run that can change things holds a per-user lock from before self-update until it exits. A second run **MUST** print an error and exit `1` without running modules. `--check`, `--dry-run`, and `--doctor` neither take nor wait for the lock, and a script started by the run that holds it may run `updates`.
 
-- Unix: the directory `run.lock` in the cache directory (§9), with the owner's PID and start time. A lock whose owner no longer runs is replaced.
+- Unix: the file `run.lock` in the cache directory (§9), with the owner's PID and start time. A lock whose owner no longer runs is replaced; when several runs find one, only one of them replaces it.
 - Native Windows: the file `run.lock` in the cache directory, held open without sharing, which Windows releases when the process ends.
 - Without a usable cache directory, runs continue without a lock.
 

@@ -2784,7 +2784,7 @@ if (Should-RunTest 'native payload updates gh extensions and standalone AI CLIs'
             $managed = Invoke-Bootstrap -InstallRoot $installRoot -ArgumentList @('--no-self-update', '--only', 'codex', '--no-color', '--no-emoji') -Environment @{ PATH = $npmDir; HOME = $installRoot }
             Assert-Equal -Expected 0 -Actual $managed.ExitCode -Message 'a copy npm owns should be skipped'
             Assert-Match -Text $managed.Output -Pattern 'Skipping codex: installed by npm, which updates it\.' -Message 'the skip should name npm'
-            Assert-True -Condition (-not (Test-Path -LiteralPath $log)) -Message 'codex should not update a copy npm owns'
+            Assert-NotMatch -Text ((Get-Content -LiteralPath $log -ErrorAction SilentlyContinue) -join '|') -Pattern 'codex update' -Message 'codex should not update a copy npm owns'
 
             Write-Utf8NoBom -Path (Join-Path $stubDir 'codex.cmd') -Content "@echo off`r`necho Error: Could not detect the Codex installation method. 1>&2`r`nexit /b 1`r`n"
             $unknown = Invoke-Bootstrap -InstallRoot $installRoot -ArgumentList @('--no-self-update', '--only', 'codex', '--no-color', '--no-emoji') -Environment @{ PATH = $stubDir; HOME = $installRoot }
@@ -2842,6 +2842,23 @@ if (Should-RunTest 'native check reads what each tool prints') {
                 Assert-Equal -Expected (@($expected[$moduleName] -split '\|' | Sort-Object) -join '|') -Actual $rows -Message ('{0} rows' -f $moduleName)
             }
             Assert-Equal -Expected 3 -Actual (Invoke-ModuleCheck -ModuleName 'claude') -Message 'claude cannot tell'
+
+            $script:Replies['uv self update --dry-run'] = @(2, '', "error: uv was installed through an external package manager and cannot update itself.`n")
+            Assert-Equal -Expected 0 -Actual (Invoke-ModuleCheck -ModuleName 'uv') -Message 'a uv that a package manager owns is not a failure'
+            $script:Replies['uv self update --dry-run'] = @(2, '', "error: no network`n")
+            Assert-Equal -Expected 1 -Actual (Invoke-ModuleCheck -ModuleName 'uv') -Message 'a failed uv self-check should fail'
+            Assert-Equal -Expected 'error: no network' -Actual $script:CheckNote -Message 'the uv failure should be explained'
+
+            function Resolve-ApplicationCommand { param([string[]]$Candidates) if ($Candidates -contains 'npx') { return 'npx' } }
+            Assert-Equal -Expected 2 -Actual (Invoke-ModuleCheck -ModuleName 'skills') -Message 'skills through npx needs SKILLS_NPX'
+            $script:SkillsNpx = $true
+            Assert-Equal -Expected 3 -Actual (Invoke-ModuleCheck -ModuleName 'skills') -Message 'skills through npx cannot tell'
+            function Resolve-ApplicationCommand { param([string[]]$Candidates) return $Candidates[-1] }
+
+            function Resolve-NcuRunner { return $null }
+            Assert-Equal -Expected 2 -Actual (Invoke-ModuleCheck -ModuleName 'node') -Message 'a missing ncu skips node'
+            $null = $script:OnlyModules.Add('node')
+            Assert-Equal -Expected 1 -Actual (Invoke-ModuleCheck -ModuleName 'node') -Message 'a missing ncu fails a node check that --only asked for'
 
             $script:Replies['winget upgrade --accept-source-agreements'] = @(-1978335189, 'No applicable update found.', '')
             $script:CheckRows.Clear()
