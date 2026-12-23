@@ -452,8 +452,9 @@ Before and after a module runs, `updates` lists its installed versions with loca
 
 A run that can change things holds a per-user lock from before self-update until it exits. A second run **MUST** print an error and exit `1` without running modules. `--check`, `--dry-run`, and `--doctor` neither take nor wait for the lock, and a script started by the run that holds it may run `updates`.
 
-- Unix: the directory `run.lock` in the cache directory (§9), with the owner's PID and start time. A lock whose owner no longer runs is replaced. Without a usable cache directory, runs continue without a lock.
-- Native Windows: the named mutex `Global\updates-run-<user SID>`, which Windows releases when its process ends.
+- Unix: the directory `run.lock` in the cache directory (§9), with the owner's PID and start time. A lock whose owner no longer runs is replaced.
+- Native Windows: the file `run.lock` in the cache directory, held open without sharing, which Windows releases when the process ends.
+- Without a usable cache directory, runs continue without a lock.
 
 ## 8) Module Specifications
 

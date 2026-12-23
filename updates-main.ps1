@@ -3214,8 +3214,9 @@ function Invoke-WindowsDoctor {
     return 0
 }
 
-# Let only one run change this user's tools at a time. A mutex is released by
-# Windows when its process ends, however it ends.
+# Let only one run change this user's tools at a time. The lock is a file held
+# open without sharing: Windows releases it when the process ends, however it
+# ends, and other users cannot reach this folder.
 function Enter-RunLock {
     # The run that restarted itself, or a script it started, already holds it.
     $holder = 0
@@ -3223,23 +3224,19 @@ function Enter-RunLock {
         return $true
     }
     try {
-        $user = [System.Security.Principal.WindowsIdentity]::GetCurrent().User.Value
-        $mutex = [System.Threading.Mutex]::new($false, ('Global\updates-run-{0}' -f $user))
+        $root = Get-SelfUpdateCacheRoot
+        $null = [System.IO.Directory]::CreateDirectory($root)
+        $script:RunLock = [System.IO.FileStream]::new((Join-Path $root 'run.lock'), 'OpenOrCreate', 'ReadWrite', 'None')
     } catch {
-        Write-DebugLine ('run lock: {0}; continuing without a lock' -f $_.Exception.GetBaseException().Message)
+        $failure = $_.Exception.GetBaseException()
+        # ERROR_SHARING_VIOLATION: another run has the file open.
+        if ($failure.HResult -eq 0x80070020) {
+            Write-ErrorLine 'another updates run is in progress; try again when it finishes'
+            return $false
+        }
+        Write-DebugLine ('run lock: {0}; continuing without a lock' -f $failure.Message)
         return $true
     }
-    try {
-        $entered = $mutex.WaitOne(0)
-    } catch [System.Threading.AbandonedMutexException] {
-        $entered = $true
-    }
-    if (-not $entered) {
-        $mutex.Dispose()
-        Write-ErrorLine 'another updates run is in progress; try again when it finishes'
-        return $false
-    }
-    $script:RunLock = $mutex
     $env:UPDATES_RUN_LOCK_PID = [string]$PID
     return $true
 }
