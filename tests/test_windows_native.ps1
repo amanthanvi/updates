@@ -1265,7 +1265,7 @@ if (Should-RunTest 'native payload treats empty Bun globals as up to date') {
             $environment.BUN_STUB_ERROR = 'error: registry unreachable'
             $result = Invoke-Bootstrap -InstallRoot $installRoot -ArgumentList @('--no-self-update', '--only', 'bun', '--no-color', '--no-emoji') -Environment $environment
             Assert-Equal -Expected 1 -Actual $result.ExitCode -Message 'other bun update errors should still fail'
-            Assert-Match -Text $result.Stdout -Pattern 'bun: global upgrade failed' -Message 'other bun update errors should be explicit'
+            Assert-Match -Text $result.Stderr -Pattern '(?m)^ERROR: bun: global upgrade failed\r?$' -Message 'other bun update errors should be explicit, on stderr'
         }
     }
 }
