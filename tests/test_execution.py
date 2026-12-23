@@ -33,6 +33,8 @@ def pause():
 if name == 'sleep':
     with (root / 'timer.pids').open('a') as stream:
         stream.write(str(os.getpid()) + '\n')
+    if float(args[0]) >= 1 and not os.path.samestat(os.fstat(1), os.stat(os.devnull)):
+        (root / 'timer.holds-output').touch()
     os.execv('/bin/sleep', ['/bin/sleep'] + args)
 elif name == 'uname':
     print('Darwin')
@@ -383,6 +385,8 @@ class ExecutionTests(unittest.TestCase):
         self.assertIsNone(process.poll(), 'Heartbeat only appeared after completion')
         self.assertIn('Ctrl+C to cancel', self.output('stdout'))
         self.assertTrue(self.timer_pids())
+        self.assertFalse((self.root / 'timer.holds-output').exists(),
+                         'A leftover timer could hold a pipeline open')
         (self.root / 'release').touch()
         self.assertEqual(process.wait(timeout=5), 0, self.output('stdout') + self.output('stderr'))
         self.until(lambda: not any(self.alive(pid) for pid in self.timer_pids()))

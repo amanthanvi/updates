@@ -31,6 +31,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 - Self-update of a system-wide install tests the new copy before it replaces the old one, and needs `sudo` only once. It also no longer replaces a newer version that another run installed in the meantime, works when started as `bash updates`, and stops the run and cleans up on Ctrl+C.
 - `--json` escapes every control character, so a color code in a message no longer makes the line invalid JSON.
 - A background process started by a tool no longer keeps a pipeline such as `updates | tee log` open after `updates` exits, or `updates` itself waiting when `--log-file` is used on macOS.
+- On Linux, about 1 run in 25 kept a pipeline such as `updates | tee log` open for up to 30 seconds after finishing, because the timer behind the `still running` messages was left holding it.
 - New `pip check` problems are no longer reported as pre-existing when the check before the upgrade failed without listing any.
 - `--parallel` and `PARALLEL` accept `1` to `999`. A number too large for the shell used to make the `python` module wait forever.
 - An exported `CDPATH` no longer sends a relative `REPOS_DIR` to another directory.
