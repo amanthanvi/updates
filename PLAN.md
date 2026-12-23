@@ -1,3 +1,11 @@
+# Release preparation: v2.3.2
+
+- [x] Include the cancellation and pipeline fixes from #32.
+- [x] Align Unix/Windows versions, installer defaults, self-update test fixtures, README, SPEC, and the dated changelog for v2.3.2.
+- Release gates: `./scripts/release.sh 2.3.2`, green cross-platform CI, and the existing GitHub release workflow's artifact and attestation verification.
+
+---
+
 # Fix: Ctrl+C stops a tool's own workers
 
 - [x] Start commands with SIGINT at its default (`/bin/zsh` resets it where Bash 3.2 cannot).
