@@ -5,7 +5,7 @@
 - [x] Modules `gh`, `codex`, `opencode`, and `cursor`; Go binary detection; `REPOS_PATTERNS` and `REPOS_RUN_SCRIPTS`.
 - [x] One run at a time, `--require` and `REQUIRE_MODULES`, and scheduling recipes in the README.
 - [x] Checked against real tools: `--check` on macOS, and check, upgrade, check again in Debian, Alpine, Fedora, and openSUSE containers (`--check` only on Arch).
-- [x] Checked against real tools: `--check` on macOS, and check, upgrade, check again in Debian, Alpine, and Fedora containers.
+- [x] Findings from review and a real Windows machine: wide names in winget tables, a lock left by runs inside PowerShell, batch files and dialogs that outlive Ctrl+C, leftover-lock races, and `--check` agreeing with what a run would do.
 
 ---
 
