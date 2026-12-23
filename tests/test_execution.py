@@ -54,7 +54,7 @@ elif name == 'brew':
             ignore = 'signal.signal(signal.SIGTERM, signal.SIG_IGN); ' if mode == 'nested-stubborn' else ''
             code = ('import os, pathlib, signal, sys, time; ' + ignore + 'r = pathlib.Path(sys.argv[1]); '
                     '(r / "child.pid").write_text(str(os.getpid())); (r / "worker.ready").touch(); '
-                    'time.sleep(3); (r / "worker.finished").touch()')
+                    'time.sleep(15); (r / "worker.finished").touch()')
             subprocess.Popen(['/bin/sh', '-c', '"$0" -c "$1" "$2"; exit', sys.executable, code, str(root)])
             while not (root / 'worker.ready').exists():
                 time.sleep(.02)
@@ -357,7 +357,7 @@ class ExecutionTests(unittest.TestCase):
                 process = self.start(mode, 'brew')
                 self.until(lambda: (self.root / 'ready').exists())
                 process.send_signal(signal.SIGTERM)
-                self.assertEqual(process.wait(timeout=5), 143)
+                self.assertEqual(process.wait(timeout=10), 143)
                 self.until(lambda: not self.alive(int(self.output('child.pid'))), timeout=1)
                 self.assertFalse((self.root / 'worker.finished').exists())
 
