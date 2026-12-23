@@ -61,6 +61,14 @@ $script:NoConfig = $false
 $script:SelfUpdate = $true
 $script:ForceSelfUpdate = $false
 $script:DoctorMode = $false
+$script:CheckMode = $false
+# Filled by the check functions: rows of Package, From, To, and a remark.
+$script:CheckRows = New-Object System.Collections.Generic.List[object]
+$script:CheckNote = ''
+# Module, Package, From, To of everything this run changed.
+$script:Changes = New-Object System.Collections.Generic.List[object]
+$script:PythonTarget = $null
+$script:PythonUseUser = $false
 $script:PipForce = $false
 $script:Parallel = $null
 $script:FullMode = $false
@@ -305,6 +313,7 @@ Options:
       --version            Print version
       --list-modules       List available modules
       --doctor             Check local install integrity; make no changes or network requests
+      --check              List available updates; install nothing (exit 3 if there are any)
       --dry-run            Print what would run; make no changes
       --only <list>        Run only these modules (CSV or quoted list; the last --only wins)
       --skip <list>        Skip these modules (CSV; or quote a space-separated list)
@@ -469,6 +478,7 @@ function Parse-Args {
             '--list-modules' { List-Modules | ForEach-Object { [Console]::Out.WriteLine($_) }; exit 0 }
             '--doctor' { $script:DoctorMode = $true; $script:SelfUpdate = $false }
             '--dry-run' { $script:DryRun = $true }
+            '--check' { $script:CheckMode = $true }
             '--strict' { $script:Strict = $true }
             '--json' { $script:JsonMode = $true }
             '--self-update' { $script:SelfUpdate = $true; $script:ForceSelfUpdate = $true }
@@ -545,6 +555,9 @@ function Parse-Args {
             }
         }
         $i++
+    }
+    if ($script:CheckMode -and ($script:DryRun -or $script:DoctorMode)) {
+        Fail-Usage '--check cannot be combined with --dry-run or --doctor'
     }
 }
 
@@ -784,6 +797,16 @@ function Get-PythonVirtualEnvironment {
     return ''
 }
 
+function Skip-Module {
+    param([string]$ModuleName, [string]$Reason)
+
+    $script:ModuleSkipReason = $Reason
+    if (-not $script:CheckMode) {
+        Write-LogLine ("Skipping {0}: {1}" -f $ModuleName, $Reason)
+    }
+    return 2
+}
+
 function Resolve-MissingDependency {
     param(
         [string]$ModuleName,
@@ -795,9 +818,7 @@ function Resolve-MissingDependency {
         return 1
     }
 
-    $script:ModuleSkipReason = $Detail
-    Write-LogLine ("Skipping {0}: {1}" -f $ModuleName, $Detail)
-    return 2
+    return (Skip-Module -ModuleName $ModuleName -Reason $Detail)
 }
 
 function Resolve-NcuRunner {
@@ -1115,8 +1136,9 @@ function Test-UvStandaloneInstall {
     return $false
 }
 
-function Emit-UpgradeEvent {
+function Emit-PackageEvent {
     param(
+        [string]$EventName,
         [string]$ModuleName,
         [string]$Package,
         [string]$From,
@@ -1124,7 +1146,7 @@ function Emit-UpgradeEvent {
     )
 
     Write-JsonEvent @{
-        event   = 'upgrade'
+        event   = $EventName
         module  = $ModuleName
         package = $Package
         from    = $From
@@ -1206,7 +1228,6 @@ function Invoke-ModuleNode {
     $packages = New-Object System.Collections.Generic.List[string]
     foreach ($entry in $data.GetEnumerator()) {
         $packages.Add(('{0}@{1}' -f $entry.Key, $entry.Value))
-        Emit-UpgradeEvent -ModuleName 'node' -Package $entry.Key -From '' -To ([string]$entry.Value)
     }
 
     if ($packages.Count -eq 0) {
@@ -1259,8 +1280,12 @@ function Invoke-ModuleBun {
     return 0
 }
 
-function Invoke-ModulePython {
-    $python = Resolve-PythonLauncher
+# Find the interpreter whose global packages to manage, and decide whether that
+# means its user site. Returns 0 when PythonTarget is ready.
+function Resolve-PythonTarget {
+    $script:PythonUseUser = $false
+    $script:PythonTarget = Resolve-PythonLauncher
+    $python = $script:PythonTarget
     if (-not $python) {
         return (Resolve-MissingDependency -ModuleName 'python' -Detail 'no supported Python launcher found.')
     }
@@ -1269,21 +1294,27 @@ function Invoke-ModulePython {
     # everything in it can break the project's pinned versions.
     $virtualEnvironment = Get-PythonVirtualEnvironment -Python $python
     if ($virtualEnvironment) {
-        $script:ModuleSkipReason = 'a virtual environment is active ({0}); deactivate it to upgrade global packages' -f $virtualEnvironment
-        Write-LogLine ("Skipping python: {0}." -f $script:ModuleSkipReason)
-        return 2
+        return (Skip-Module -ModuleName 'python' -Reason ('a virtual environment is active ({0}); deactivate it to upgrade global packages.' -f $virtualEnvironment))
     }
 
     $pipVersion = Invoke-CapturedProcess -FilePath $python.FilePath -ArgumentList ($python.Prefix + @('-m', 'pip', '--version'))
     if ($pipVersion.ExitCode -ne 0) {
         return (Resolve-MissingDependency -ModuleName 'python' -Detail ("pip not available ({0} -m pip)." -f $python.Label))
     }
+    $script:PythonUseUser = (-not $script:PipForce -and (Test-ExternallyManagedPython -Python $python))
+    return 0
+}
 
+function Invoke-ModulePython {
+    $ready = Resolve-PythonTarget
+    if ($ready -ne 0) {
+        return $ready
+    }
+    $python = $script:PythonTarget
+    $useUser = $script:PythonUseUser
     $listArgs = $python.Prefix + @('-m', 'pip', '--disable-pip-version-check', 'list', '--outdated', '--format=json')
     $installPrefix = $python.Prefix + @('-m', 'pip', '--disable-pip-version-check', 'install', '-U')
-    $useUser = $false
-    if (-not $script:PipForce -and (Test-ExternallyManagedPython -Python $python)) {
-        $useUser = $true
+    if ($useUser) {
         Write-LogLine 'python: externally-managed environment detected; upgrading user-site packages.'
         Write-LogLine 'python: use --pip-force to override (dangerous).'
     }
@@ -1326,7 +1357,6 @@ function Invoke-ModulePython {
     $failed = $false
     foreach ($package in $packages) {
         if ($package.name) {
-            Emit-UpgradeEvent -ModuleName 'python' -Package ([string]$package.name) -From ([string]$package.version) -To ([string]$package.latest_version)
             $installResult = Invoke-LoggedProcess -FilePath $python.FilePath -ArgumentList ($installPrefix + @([string]$package.name))
             if ($installResult.ExitCode -ne 0) {
                 Write-ErrorLine ("python: pip upgrade failed: {0}" -f $package.name)
@@ -1516,9 +1546,7 @@ function Invoke-ModuleGh {
         return (Resolve-MissingDependency -ModuleName 'gh' -Detail 'could not list extensions (gh auth status may explain why).')
     }
     if ([string]::IsNullOrWhiteSpace($list.Stdout)) {
-        $script:ModuleSkipReason = 'no gh extensions installed'
-        Write-LogLine 'Skipping gh: no gh extensions installed.'
-        return 2
+        return (Skip-Module -ModuleName 'gh' -Reason 'no gh extensions installed.')
     }
     $result = Invoke-LoggedProcess -FilePath $gh -ArgumentList @('extension', 'upgrade', '--all')
     if ($result.ExitCode -ne 0) {
@@ -1558,16 +1586,12 @@ function Update-StandaloneCli {
     }
     $manager = Get-CommandManager -Path $path
     if ($manager) {
-        $script:ModuleSkipReason = 'installed by {0}, which updates it' -f $manager
-        Write-LogLine ('Skipping {0}: {1}.' -f $ModuleName, $script:ModuleSkipReason)
-        return 2
+        return (Skip-Module -ModuleName $ModuleName -Reason ('installed by {0}, which updates it.' -f $manager))
     }
     $result = Invoke-LoggedProcess -FilePath $path -ArgumentList $ArgumentList
     if ($result.ExitCode -ne 0) {
         if ($result.Output -match 'Could not detect the Codex installation method') {
-            $script:ModuleSkipReason = 'Codex cannot tell how it was installed; update it the same way'
-            Write-LogLine ('Skipping {0}: {1}.' -f $ModuleName, $script:ModuleSkipReason)
-            return 2
+            return (Skip-Module -ModuleName $ModuleName -Reason 'Codex cannot tell how it was installed; update it the same way.')
         }
         Write-ErrorLine ('{0}: update failed' -f $ModuleName)
         return 1
@@ -1644,6 +1668,427 @@ function Invoke-ModuleSkills {
         return 1
     }
     return 0
+}
+
+# ---------------------------------------------------------------------------
+# Available updates (--check) and what a run changed
+# ---------------------------------------------------------------------------
+
+# Run a read-only command and return its result.
+function Invoke-Query {
+    param([string]$FilePath, [string[]]$ArgumentList = @())
+
+    Write-DebugLine ('+ {0}' -f (Format-Command (@($FilePath) + $ArgumentList)))
+    try {
+        return (Invoke-CapturedProcess -FilePath $FilePath -ArgumentList $ArgumentList)
+    } catch {
+        return [pscustomobject]@{ ExitCode = -1; Stdout = ''; Stderr = $_.Exception.GetBaseException().Message; Output = '' }
+    }
+}
+
+# Explain a failed query with the last line it wrote to stderr.
+function Set-CheckFailure {
+    param($Result)
+
+    $line = @(($Result.Stderr -replace '\x1b\[[0-9;]*m', '') -split "`r?`n" | Where-Object { $_.Trim() }) | Select-Object -Last 1
+    $script:CheckNote = if ($line) { $line.Trim() } else { 'the query failed without an error message' }
+    return 1
+}
+
+function Add-CheckRow {
+    param([string]$Package, [string]$From, [string]$To)
+
+    $script:CheckRows.Add([pscustomobject]@{ Package = $Package; From = $From; To = $To })
+}
+
+# Add a row for each line of text that matches a pattern with the groups
+# package, from, and to.
+function Add-CheckRows {
+    param([string]$Text, [string]$Pattern)
+
+    foreach ($line in ($Text -split "`r?`n")) {
+        $match = [regex]::Match($line, $Pattern)
+        if ($match.Success) {
+            Add-CheckRow -Package $match.Groups['package'].Value.Trim() -From $match.Groups['from'].Value -To $match.Groups['to'].Value
+        }
+    }
+}
+
+# Each check function fills CheckRows and returns 0, or 1 when the query
+# failed, 2 to skip, or 3 when the tool cannot tell. CheckNote explains.
+
+# winget prints a table whose column names are translated, so read it by
+# position: Name, Id, Version, Available, Source.
+function Read-WingetTable {
+    param([string]$Text)
+
+    $lines = @($Text -split "`r?`n" | ForEach-Object { ($_ -split "`r")[-1] })
+    for ($rule = 1; $rule -lt $lines.Count; $rule++) {
+        if ($lines[$rule] -notmatch '^-{10,}\s*$') { continue }
+        $starts = @([regex]::Matches($lines[$rule - 1], '\S+') | ForEach-Object { $_.Index })
+        if ($starts.Count -lt 4) { return $false }
+        $end = if ($starts.Count -gt 4) { $starts[4] } else { 0 }
+        for ($row = $rule + 1; $row -lt $lines.Count; $row++) {
+            $line = $lines[$row]
+            # The row count ends the table. A second table lists packages that
+            # winget upgrade --all leaves alone.
+            if ($line.Length -le $starts[3] -or $line[$starts[1] - 1] -ne ' ') { break }
+            $to = if ($end -and $line.Length -gt $end) { $line.Substring($starts[3], $end - $starts[3]) } else { $line.Substring($starts[3]) }
+            Add-CheckRow -Package $line.Substring($starts[1], $starts[2] - $starts[1]).Trim() -From $line.Substring($starts[2], $starts[3] - $starts[2]).Trim() -To $to.Trim()
+        }
+        return $true
+    }
+    return $false
+}
+
+function Get-CheckWinget {
+    $winget = Resolve-ApplicationCommand @('winget.exe', 'winget')
+    if (-not $winget) { return (Resolve-MissingDependency -ModuleName 'winget' -Detail 'winget not found.') }
+    $result = Invoke-Query -FilePath $winget -ArgumentList @('upgrade', '--accept-source-agreements')
+    if ($result.ExitCode -in @(-1978335212, -1978335189)) { return 0 }
+    if ($result.ExitCode -ne 0) {
+        $script:CheckNote = 'winget upgrade exited 0x{0:X8}' -f $result.ExitCode
+        return 1
+    }
+    if (-not (Read-WingetTable -Text $result.Stdout) -and $result.Stdout -match '(?m)^-{10,}') {
+        $script:CheckNote = 'could not read the table winget printed'
+        return 3
+    }
+    return 0
+}
+
+function Get-CheckNode {
+    $runner = Resolve-NcuRunner
+    if (-not $runner) { return (Skip-Module -ModuleName 'node' -Reason 'npm-check-updates not available.') }
+    $npm = Resolve-ApplicationCommand @('npm.cmd', 'npm')
+    if (-not $npm) { return (Resolve-MissingDependency -ModuleName 'node' -Detail 'npm not found.') }
+    $result = Invoke-Query -FilePath $runner.FilePath -ArgumentList $runner.Prefix
+    if ($result.ExitCode -ne 0) { return (Set-CheckFailure -Result $result) }
+    try {
+        $latest = $result.Stdout | ConvertFrom-Json -AsHashtable
+    } catch {
+        $script:CheckNote = 'could not parse the npm-check-updates output'
+        return 1
+    }
+    $installed = Get-InventoryNode
+    foreach ($name in $latest.Keys) {
+        Add-CheckRow -Package $name -From $(if ($installed -and $installed.Contains($name)) { $installed[$name] } else { '' }) -To ([string]$latest[$name])
+    }
+    return 0
+}
+
+function Get-CheckBun {
+    $bun = Resolve-ApplicationCommand @('bun.exe', 'bun')
+    if (-not $bun) { return (Resolve-MissingDependency -ModuleName 'bun' -Detail 'bun not found.') }
+    $result = Invoke-Query -FilePath $bun -ArgumentList @('outdated', '-g')
+    if ($result.ExitCode -ne 0) {
+        if ($result.Stderr -match 'missing package\.json|MissingPackageJSON') { return 0 }
+        return (Set-CheckFailure -Result $result)
+    }
+    # "| Package | Current | Update | Latest |"; bun update -g installs Update.
+    foreach ($line in ($result.Stdout -split "`r?`n")) {
+        $cells = @($line -split '\s*[|\u2502]\s*')
+        if ($cells.Count -ge 6 -and $cells[1] -and $cells[1] -ne 'Package' -and $cells[1] -notmatch '^-+$' -and $cells[2] -ne $cells[3]) {
+            Add-CheckRow -Package ($cells[1] -split ' ')[0] -From $cells[2] -To $cells[3]
+        }
+    }
+    return 0
+}
+
+function Get-CheckPython {
+    $ready = Resolve-PythonTarget
+    if ($ready -ne 0) { return $ready }
+    $arguments = $script:PythonTarget.Prefix + @('-m', 'pip', '--disable-pip-version-check', 'list', '--outdated', '--format=json', '--no-input')
+    if ($script:PythonUseUser) { $arguments += '--user' }
+    $result = Invoke-Query -FilePath $script:PythonTarget.FilePath -ArgumentList $arguments
+    if ($result.ExitCode -ne 0) { return (Set-CheckFailure -Result $result) }
+    try {
+        foreach ($package in @($result.Stdout | ConvertFrom-Json)) {
+            Add-CheckRow -Package ([string]$package.name) -From ([string]$package.version) -To ([string]$package.latest_version)
+        }
+    } catch {
+        $script:CheckNote = 'could not parse the pip output'
+        return 1
+    }
+    return 0
+}
+
+function Get-CheckUv {
+    $uv = Resolve-ApplicationCommand @('uv.exe', 'uv')
+    if (-not $uv) { return (Resolve-MissingDependency -ModuleName 'uv' -Detail 'uv not found.') }
+    $result = Invoke-Query -FilePath $uv -ArgumentList @('tool', 'list', '--outdated')
+    if ($result.ExitCode -ne 0) {
+        if ($result.Stderr -match 'unexpected argument') {
+            $script:CheckNote = 'this uv has no uv tool list --outdated'
+            return 3
+        }
+        return (Set-CheckFailure -Result $result)
+    }
+    Add-CheckRows -Text $result.Stdout -Pattern '^(?<package>\S+) v(?<from>\S+) .*\[latest: (?<to>[^\]]+)\]'
+    # A uv that a package manager owns fails here; that manager reports it.
+    if (Test-UvStandaloneInstall -UvPath $uv) {
+        $self = Invoke-Query -FilePath $uv -ArgumentList @('self', 'update', '--dry-run')
+        if ($self.ExitCode -eq 0) {
+            Add-CheckRows -Text $self.Output -Pattern '^Would update (?<package>uv) from v(?<from>\S+) to v(?<to>\S+)'
+        }
+    }
+    return 0
+}
+
+function Get-CheckPipx {
+    $pipx = Resolve-ApplicationCommand @('pipx.exe', 'pipx')
+    if (-not $pipx) { return (Resolve-MissingDependency -ModuleName 'pipx' -Detail 'pipx not found.') }
+    $result = Invoke-Query -FilePath $pipx -ArgumentList @('list', '--outdated')
+    if ($result.ExitCode -ne 0) {
+        if ($result.Stderr -match 'unrecognized arguments') {
+            $script:CheckNote = 'this pipx has no pipx list --outdated'
+            return 3
+        }
+        return (Set-CheckFailure -Result $result)
+    }
+    Add-CheckRows -Text $result.Stdout -Pattern '^(?<package>\S+): (?<from>\S+) -> (?<to>\S+)'
+    return 0
+}
+
+function Get-CheckRustup {
+    $rustup = Resolve-ApplicationCommand @('rustup.exe', 'rustup')
+    if (-not $rustup) { return (Resolve-MissingDependency -ModuleName 'rustup' -Detail 'rustup not found.') }
+    $result = Invoke-Query -FilePath $rustup -ArgumentList @('check')
+    # Newer rustup exits 100 when something can be updated.
+    if ($result.ExitCode -notin @(0, 100)) { return (Set-CheckFailure -Result $result) }
+    Add-CheckRows -Text $result.Stdout -Pattern '(?i)^(?<package>\S+) - update available\s*: (?<from>\S+).* -> (?<to>\S+)'
+    return 0
+}
+
+function Get-CheckGh {
+    $gh = Resolve-ApplicationCommand @('gh.exe', 'gh')
+    if (-not $gh) { return (Resolve-MissingDependency -ModuleName 'gh' -Detail 'gh not found.') }
+    $list = Invoke-Query -FilePath $gh -ArgumentList @('extension', 'list')
+    if ($list.ExitCode -ne 0) { return (Set-CheckFailure -Result $list) }
+    if ([string]::IsNullOrWhiteSpace($list.Stdout)) { return (Skip-Module -ModuleName 'gh' -Reason 'no gh extensions installed.') }
+    $result = Invoke-Query -FilePath $gh -ArgumentList @('extension', 'upgrade', '--all', '--dry-run')
+    if ($result.ExitCode -ne 0) { return (Set-CheckFailure -Result $result) }
+    Add-CheckRows -Text $result.Output -Pattern '^\s*\[(?<package>[^\]]*)\]: would have upgraded from (?<from>\S+) to (?<to>\S+)'
+    return 0
+}
+
+function Get-CheckGo {
+    $go = Resolve-ApplicationCommand @('go.exe', 'go')
+    if (-not $go) { return (Resolve-MissingDependency -ModuleName 'go' -Detail 'go not found.') }
+    $binaries = @(Get-GoInstalledBinaries -Go $go)
+    # With GO_BINARIES, check only what it lists without a pinned version.
+    if (-not [string]::IsNullOrWhiteSpace($script:GoBinaries)) {
+        $listed = @(Split-ModuleList -Value $script:GoBinaries | ForEach-Object { $_ -replace '@latest$', '' })
+        $binaries = @($binaries | Where-Object { $_.Package -cin $listed })
+    }
+    if ($binaries.Count -eq 0) { return (Skip-Module -ModuleName 'go' -Reason 'no binaries installed with go install found.') }
+    $latest = Get-GoLatestVersions -Go $go -Modules @($binaries | ForEach-Object { $_.Module })
+    foreach ($binary in $binaries) {
+        if (-not $latest.ContainsKey($binary.Module)) {
+            $script:CheckNote = 'could not find the newest version of {0}' -f $binary.Module
+            return 1
+        }
+        if (Test-GoVersionNewer -Installed $binary.Version -Latest $latest[$binary.Module]) {
+            Add-CheckRow -Package ($binary.Package -split '/')[-1] -From $binary.Version -To $latest[$binary.Module]
+        }
+    }
+    return 0
+}
+
+# Tools that can only update, not say whether an update exists.
+function Get-CheckCannotTell {
+    param([string]$ModuleName, [string]$Command, [switch]$Standalone)
+
+    $path = Resolve-ApplicationCommand @(($Command + '.exe'), ($Command + '.cmd'), $Command)
+    if (-not $path) { return (Resolve-MissingDependency -ModuleName $ModuleName -Detail ('{0} not found.' -f $Command)) }
+    $manager = if ($Standalone) { Get-CommandManager -Path $path } else { '' }
+    if ($manager) { return (Skip-Module -ModuleName $ModuleName -Reason ('installed by {0}, which updates it.' -f $manager)) }
+    $script:CheckNote = '{0} has no command that only checks' -f $Command
+    return 3
+}
+
+function Invoke-ModuleCheck {
+    param([string]$ModuleName)
+
+    switch ($ModuleName) {
+        'winget' { return (Get-CheckWinget) }
+        'node' { return (Get-CheckNode) }
+        'bun' { return (Get-CheckBun) }
+        'python' { return (Get-CheckPython) }
+        'uv' { return (Get-CheckUv) }
+        'pipx' { return (Get-CheckPipx) }
+        'rustup' { return (Get-CheckRustup) }
+        'gh' { return (Get-CheckGh) }
+        'go' { return (Get-CheckGo) }
+        'cursor' { return (Get-CheckCannotTell -ModuleName 'cursor' -Command 'cursor-agent' -Standalone) }
+        { $_ -in @('codex', 'opencode') } { return (Get-CheckCannotTell -ModuleName $ModuleName -Command $ModuleName -Standalone) }
+        default { return (Get-CheckCannotTell -ModuleName $ModuleName -Command $ModuleName) }
+    }
+}
+
+# --check: say what a run would update. Returns 3 when something is outdated.
+function Invoke-Check {
+    $counts = @{ outdated = 0; current = 0; unknown = 0; skip = 0; fail = 0 }
+    $packages = 0
+    Write-LogLine 'Checking for updates. Nothing will be installed.'
+    foreach ($moduleName in (Get-SelectedModules)) {
+        $script:CurrentModule = $moduleName
+        $script:ModuleSkipReason = ''
+        $script:ModuleLastError = ''
+        $script:CheckRows.Clear()
+        $script:CheckNote = ''
+        try {
+            $rc = Invoke-ModuleCheck -ModuleName $moduleName
+        } catch {
+            $script:CheckNote = $_.Exception.GetBaseException().Message
+            $rc = 1
+        }
+        $note = $script:CheckNote
+        switch ($rc) {
+            0 {
+                $status = if ($script:CheckRows.Count -gt 0) { 'outdated' } else { 'current' }
+                $text = if ($script:CheckRows.Count -gt 0) { '{0} outdated' -f $script:CheckRows.Count } else { 'up to date' }
+            }
+            2 { $status = 'skip'; $text = 'skipped'; $note = $script:ModuleSkipReason }
+            3 { $status = 'unknown'; $text = "can't tell" }
+            default {
+                $status = 'fail'
+                $text = 'failed'
+                if (-not $note) { $note = $script:ModuleLastError }
+                $script:CheckRows.Clear()
+            }
+        }
+        $counts[$status]++
+        $packages += $script:CheckRows.Count
+        if ($note) { $note = Format-RecapNote -ModuleName $moduleName -Note $note }
+        foreach ($row in $script:CheckRows) {
+            Emit-PackageEvent -EventName 'outdated' -ModuleName $moduleName -Package $row.Package -From $row.From -To $row.To
+        }
+        Write-JsonEvent @{ event = 'check_result'; module = $moduleName; status = $status; count = $script:CheckRows.Count; message = $note }
+        if ($note) { $text = '{0} ({1})' -f $text, $note }
+        Write-ProgressLine ('  {0,-9} {1}' -f $moduleName, $text)
+        $shown = 0
+        foreach ($row in $script:CheckRows) {
+            $shown++
+            if ($shown -gt 20 -and $script:LogLevelNum -lt 3) {
+                Write-ProgressLine ('              ... and {0} more (--log-level debug lists all)' -f ($script:CheckRows.Count - 20))
+                break
+            }
+            $from = if ($row.From) { '{0} -> ' -f $row.From } else { '' }
+            Write-ProgressLine ('              {0} {1}{2}' -f $row.Package, $from, $row.To)
+        }
+    }
+    $script:CurrentModule = 'main'
+    Write-JsonEvent @{ event = 'check_summary'; packages = $packages; outdated = $counts.outdated; current = $counts.current; unknown = $counts.unknown; skip = $counts.skip; fail = $counts.fail }
+    Write-ProgressLine ('==> CHECK packages={0} outdated={1} current={2} unknown={3} skip={4} fail={5}' -f $packages, $counts.outdated, $counts.current, $counts.unknown, $counts.skip, $counts.fail)
+    if ($counts.fail -gt 0) { return 1 }
+    if ($counts.outdated -gt 0) { return 3 }
+    return 0
+}
+
+# Installed versions by package, without using the network, or $null. A module
+# without an inventory, such as winget, has no change list.
+function ConvertTo-Inventory {
+    param([string]$Text, [string]$Pattern)
+
+    $inventory = [ordered]@{}
+    foreach ($line in ($Text -split "`r?`n")) {
+        $match = [regex]::Match($line, $Pattern)
+        if ($match.Success) { $inventory[$match.Groups['package'].Value] = $match.Groups['version'].Value }
+    }
+    return $inventory
+}
+
+function Get-InventoryNode {
+    $npm = Resolve-ApplicationCommand @('npm.cmd', 'npm')
+    if (-not $npm) { return $null }
+    $result = Invoke-Query -FilePath $npm -ArgumentList @('ls', '-g', '--depth=0', '--parseable', '--long')
+    if ($result.ExitCode -ne 0) { return $null }
+    # "C:\npm\node_modules\@scope\name:@scope/name@1.2.3"
+    return (ConvertTo-Inventory -Text $result.Stdout -Pattern ':(?<package>@?[^:@]+)@(?<version>[^:@]+)$')
+}
+
+# The first word of a tool's version output that starts with a digit after an
+# optional "v": "2.1.357 (Claude Code)", "codex-cli 0.177.4", "opencode v2.6.7".
+function Get-ToolVersion {
+    param([string]$Command)
+
+    $path = Resolve-ApplicationCommand @(($Command + '.exe'), ($Command + '.cmd'), $Command)
+    if (-not $path) { return '' }
+    $result = Invoke-Query -FilePath $path -ArgumentList @('--version')
+    if ($result.ExitCode -eq 0 -and $result.Stdout -match '(?:^|\s)v?(\d\S*)') { return $Matches[1] }
+    return ''
+}
+
+function Get-ModuleInventory {
+    param([string]$ModuleName)
+
+    if ($script:DryRun -or (-not $script:JsonMode -and $script:LogLevelNum -lt 2)) { return $null }
+    $inventory = $null
+    switch ($ModuleName) {
+        'node' { return (Get-InventoryNode) }
+        'python' {
+            $python = Resolve-PythonLauncher
+            if (-not $python -or (Get-PythonVirtualEnvironment -Python $python)) { return $null }
+            $arguments = $python.Prefix + @('-m', 'pip', '--disable-pip-version-check', 'list', '--format=freeze', '--no-input')
+            if (-not $script:PipForce -and (Test-ExternallyManagedPython -Python $python)) { $arguments += '--user' }
+            $result = Invoke-Query -FilePath $python.FilePath -ArgumentList $arguments
+            if ($result.ExitCode -ne 0) { return $null }
+            return (ConvertTo-Inventory -Text $result.Stdout -Pattern '^(?<package>[^=\s]+)==(?<version>\S+)$')
+        }
+        'go' {
+            $go = Resolve-ApplicationCommand @('go.exe', 'go')
+            if (-not $go) { return $null }
+            $inventory = [ordered]@{}
+            foreach ($binary in @(Get-GoInstalledBinaries -Go $go)) { $inventory[($binary.Package -split '/')[-1]] = $binary.Version }
+            return $inventory
+        }
+        'rustup' {
+            $rustup = Resolve-ApplicationCommand @('rustup.exe', 'rustup')
+            if (-not $rustup) { return $null }
+            $inventory = [ordered]@{}
+            foreach ($line in ((Invoke-Query -FilePath $rustup -ArgumentList @('toolchain', 'list')).Stdout -split "`r?`n")) {
+                # A toolchain named after a version never changes.
+                $toolchain = ($line.Trim() -split ' ')[0]
+                if (-not $toolchain -or $toolchain -match '^\d') { continue }
+                $version = Invoke-Query -FilePath $rustup -ArgumentList @('run', $toolchain, 'rustc', '--version')
+                if ($version.ExitCode -eq 0) { $inventory[$toolchain] = $version.Stdout.Trim() -replace '^rustc ', '' }
+            }
+            return $inventory
+        }
+        { $_ -in @('claude', 'codex', 'opencode', 'pi') } { return [ordered]@{ $ModuleName = (Get-ToolVersion -Command $ModuleName) } }
+        'cursor' { return [ordered]@{ 'cursor-agent' = (Get-ToolVersion -Command 'cursor-agent') } }
+    }
+
+    # Modules that manage a list of packages and perhaps their own tool.
+    $list = switch ($ModuleName) {
+        'bun' { @{ Arguments = @('pm', 'ls', '-g'); Pattern = '\s(?<package>@?[^\s@]+)@(?<version>[^\s@]+)$'; Self = $true } }
+        'uv' { @{ Arguments = @('tool', 'list'); Pattern = '^(?<package>[^\s-]\S*) v(?<version>\S+)'; Self = $true } }
+        'pipx' { @{ Arguments = @('list', '--short'); Pattern = '^(?<package>\S+) (?<version>\S+)$'; Self = $false } }
+        'gh' { @{ Arguments = @('extension', 'list'); Pattern = "^(?<package>[^`t]+)`t[^`t]*`t(?<version>\S+)"; Self = $false } }
+        default { $null }
+    }
+    if ($null -eq $list) { return $null }
+    $path = Resolve-ApplicationCommand @(($ModuleName + '.exe'), ($ModuleName + '.cmd'), $ModuleName)
+    if (-not $path) { return $null }
+    $result = Invoke-Query -FilePath $path -ArgumentList $list.Arguments
+    if ($result.ExitCode -ne 0 -and -not $list.Self) { return $null }
+    $inventory = ConvertTo-Inventory -Text $result.Stdout -Pattern $list.Pattern
+    if ($list.Self) { $inventory[$ModuleName] = Get-ToolVersion -Command $ModuleName }
+    return $inventory
+}
+
+# Record every package whose version differs between two inventories.
+function Add-InventoryChanges {
+    param([string]$ModuleName, $Before, $After)
+
+    foreach ($package in $After.Keys) {
+        $from = if ($Before.Contains($package)) { [string]$Before[$package] } else { '' }
+        $to = [string]$After[$package]
+        if (-not $to -or $from -ceq $to) { continue }
+        $script:Changes.Add([pscustomobject]@{ Module = $ModuleName; Package = $package; From = $from; To = $to })
+        Emit-PackageEvent -EventName 'upgrade' -ModuleName $ModuleName -Package $package -From $from -To $to
+    }
 }
 
 function Invoke-Module {
@@ -2175,7 +2620,7 @@ function Invoke-WindowsSelfUpdate {
     if ($env:UPDATES_SELF_UPDATE -eq '0') { return }
     if ($env:CI) { return }
     if ($env:UPDATES_SELF_UPDATED -eq '1') { return }
-    if ($script:DryRun) { return }
+    if ($script:DryRun -or $script:CheckMode) { return }
     if (-not (Test-InstallRootWritable)) {
         Write-WarnLine ("updates: self-update skipped because '{0}' is not user-writable." -f $script:InstallRoot)
         return
@@ -2497,6 +2942,22 @@ function Write-RunRecap {
         Write-HumanLine $line.TrimEnd()
     }
 
+    if ($script:Changes.Count -gt 0) {
+        Write-HumanLine ''
+        Write-HumanLine ('Changed ({0})' -f $script:Changes.Count)
+        foreach ($group in ($script:Changes | Group-Object -Property Module)) {
+            $shown = 0
+            foreach ($change in $group.Group) {
+                $shown++
+                if ($shown -gt 20 -and $script:LogLevelNum -lt 3) {
+                    Write-HumanLine ('  {0}: ... and {1} more (--log-level debug lists all)' -f $group.Name, ($group.Count - 20))
+                    break
+                }
+                Write-HumanLine ('  {0}: {1} {2} -> {3}' -f $change.Module, $change.Package, $(if ($change.From) { $change.From } else { '(new)' }), $change.To)
+            }
+        }
+    }
+
     if ($script:RunWarnings.Count -gt 0) {
         Write-HumanLine ''
         Write-HumanLine ('Warnings ({0})' -f $script:RunWarnings.Count)
@@ -2533,11 +2994,24 @@ function Invoke-SelectedModules {
         $script:ModuleWarningCount = 0
         $moduleStart = Get-Date
         try {
+            $before = Get-ModuleInventory -ModuleName $moduleName
+        } catch {
+            $before = $null
+        }
+        try {
             $rc = Invoke-Module -ModuleName $moduleName
         } catch {
             # For example, a tool on PATH that Windows cannot start.
             Write-ErrorLine ('{0}: {1}' -f $moduleName, $_.Exception.GetBaseException().Message)
             $rc = 1
+        }
+        if ($null -ne $before -and $rc -ne 2) {
+            try {
+                $after = Get-ModuleInventory -ModuleName $moduleName
+                if ($null -ne $after) { Add-InventoryChanges -ModuleName $moduleName -Before $before -After $after }
+            } catch {
+                Write-DebugLine ('{0}: could not list what changed: {1}' -f $moduleName, $_.Exception.Message)
+            }
         }
         $script:CurrentModule = 'main'
         $seconds = [int][Math]::Round(((Get-Date) - $moduleStart).TotalSeconds)
@@ -2707,6 +3181,9 @@ function Invoke-UpdatesMain {
     }
     Ensure-LogFileReady
     Validate-OnlyModulesSupported
+    if ($script:CheckMode) {
+        return (Invoke-Check)
+    }
     $selfUpdateResult = Invoke-WindowsSelfUpdate -OriginalArgs $script:EffectiveCliArgs
     if ($selfUpdateResult -and $selfUpdateResult.Relaunched) {
         return [int]$selfUpdateResult.ExitCode

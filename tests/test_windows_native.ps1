@@ -2793,6 +2793,116 @@ if (Should-RunTest 'native payload updates gh extensions and standalone AI CLIs'
     }
 }
 
+if (Should-RunTest 'native check reads what each tool prints') {
+    Invoke-TestCase 'native check reads what each tool prints' {
+        & {
+            . (Resolve-RepoWindowsPayloadSource -RepoRoot $repoRoot)
+            $script:LogLevelNum = 0
+            $script:Replies = @{
+                'winget upgrade --accept-source-agreements' = @(0, "`r   - `r                     `rName           Id          Version   Available  Source`r`n-----------------------------------------------------`r`nFoo Bar        Foo.Bar     1.0       1.1        winget`r`nQuite Long N.. Long.Name   2.0-beta  2.0        winget`r`n2 upgrades available.`r`n`r`nThe following packages have an upgrade available, but require explicit targeting for upgrade:`r`nName   Id     Version Available Source`r`n--------------------------------------`r`nPinned Pin.Me 1.0     2.0       winget`r`n", '')
+                'npm ls -g --depth=0 --parseable --long' = @(0, "C:\npm:`r`nC:\npm\node_modules\@scope\tool:@scope/tool@1.0.0`r`nC:\npm\node_modules\plain:plain@1.0.0`r`n", '')
+                'ncu -g --enginesNode --jsonUpgraded' = @(0, '{"@scope/tool":"2.0.0","plain":"1.1.0"}', '')
+                'bun outdated -g' = @(0, "bun outdated v1.4.5`n| Package | Current | Update | Latest |`n|---|---|---|---|`n$([char]0x2502) @s/a (dev) $([char]0x2502) 1.0.0 $([char]0x2502) 1.1.0 $([char]0x2502) 2.0.0 $([char]0x2502)`n| same | 1.0.0 | 1.0.0 | 2.0.0 |`n", '')
+                'uv tool list --outdated' = @(0, "ruff v0.1.0 [latest: 0.2.0]`n- ruff`n", '')
+                'uv self update --dry-run' = @(0, '', "info: Checking`nWould update uv from v0.13.0 to v0.14.0`n")
+                'pipx list --outdated' = @(0, "pycowsay: 0.0.0.1 -> 0.0.0.2`n", '')
+                'rustup check' = @(100, "stable-x - Update available : 1.99.0 (aaa 2026-01-01) -> 1.100.1 (bbb 2026-02-02)`nnightly-x - Up to date : 1.102.0 (c)`nrustup - update available : 1.29.3 -> 1.29.4`n", '')
+                'gh extension list' = @(0, "gh stack`tgithub/gh-stack`tv0.1.1`n", '')
+                'gh extension upgrade --all --dry-run' = @(0, "[stack]: would have upgraded from v0.1.1 to v0.3.0`n", '')
+                'python -m pip --disable-pip-version-check list --outdated --format=json --no-input' = @(0, '[{"name":"idna","version":"3.1","latest_version":"3.2"}]', '')
+            }
+            function Resolve-ApplicationCommand { param([string[]]$Candidates) return $Candidates[-1] }
+            function Resolve-NcuRunner { return [pscustomobject]@{ FilePath = 'ncu'; Prefix = @('-g', '--enginesNode', '--jsonUpgraded') } }
+            function Resolve-PythonTarget { $script:PythonTarget = [pscustomobject]@{ FilePath = 'python'; Prefix = @() }; $script:PythonUseUser = $false; return 0 }
+            function Test-UvStandaloneInstall { return $true }
+            function Get-CommandManager { return '' }
+            function Invoke-CapturedProcess {
+                param([string]$FilePath, [string[]]$ArgumentList)
+                $command = (@($FilePath) + $ArgumentList) -join ' '
+                if (-not $script:Replies.ContainsKey($command)) { throw "unexpected command: $command" }
+                $reply = $script:Replies[$command]
+                return [pscustomobject]@{ ExitCode = $reply[0]; Stdout = $reply[1]; Stderr = $reply[2]; Output = $reply[1] + $reply[2] }
+            }
+            $expected = [ordered]@{
+                winget = 'Foo.Bar 1.0>1.1|Long.Name 2.0-beta>2.0'
+                node   = '@scope/tool 1.0.0>2.0.0|plain 1.0.0>1.1.0'
+                bun    = '@s/a 1.0.0>1.1.0'
+                python = 'idna 3.1>3.2'
+                uv     = 'ruff 0.1.0>0.2.0|uv 0.13.0>0.14.0'
+                pipx   = 'pycowsay 0.0.0.1>0.0.0.2'
+                rustup = 'stable-x 1.99.0>1.100.1|rustup 1.29.3>1.29.4'
+                gh     = 'stack v0.1.1>v0.3.0'
+            }
+            foreach ($moduleName in $expected.Keys) {
+                $script:CheckRows.Clear()
+                $script:CheckNote = ''
+                Assert-Equal -Expected 0 -Actual (Invoke-ModuleCheck -ModuleName $moduleName) -Message ('{0} check should succeed: {1}' -f $moduleName, $script:CheckNote)
+                $rows = @($script:CheckRows | ForEach-Object { '{0} {1}>{2}' -f $_.Package, $_.From, $_.To } | Sort-Object) -join '|'
+                Assert-Equal -Expected (@($expected[$moduleName] -split '\|' | Sort-Object) -join '|') -Actual $rows -Message ('{0} rows' -f $moduleName)
+            }
+            Assert-Equal -Expected 3 -Actual (Invoke-ModuleCheck -ModuleName 'claude') -Message 'claude cannot tell'
+
+            $script:Replies['winget upgrade --accept-source-agreements'] = @(-1978335189, 'No applicable update found.', '')
+            $script:CheckRows.Clear()
+            Assert-Equal -Expected 0 -Actual (Invoke-ModuleCheck -ModuleName 'winget') -Message 'nothing to upgrade is not a failure'
+            $script:Replies['pipx list --outdated'] = @(2, '', "usage: pipx`npipx: error: unrecognized arguments: --outdated`n")
+            Assert-Equal -Expected 3 -Actual (Invoke-ModuleCheck -ModuleName 'pipx') -Message 'an old pipx cannot tell'
+            $script:Replies['rustup check'] = @(1, '', "error: no network`n")
+            Assert-Equal -Expected 1 -Actual (Invoke-ModuleCheck -ModuleName 'rustup') -Message 'a failed query should fail'
+            Assert-Equal -Expected 'error: no network' -Actual $script:CheckNote -Message 'the failure should be explained'
+        }
+    }
+}
+
+if (Should-RunTest 'native payload --check reports without updating and a run lists its changes') {
+    Invoke-TestCase 'native payload --check reports without updating and a run lists its changes' {
+        Invoke-WithTempInstall {
+            param($installRoot)
+            Install-RepoWindowsRuntime -RepoRoot $repoRoot -InstallRoot $installRoot
+            $stubDir = Join-Path $installRoot 'stubs'
+            $null = New-Item -ItemType Directory -Path $stubDir -Force
+            $log = Join-Path $installRoot 'pipx.log'
+            $state = Join-Path $installRoot 'upgraded'
+            Write-CmdStub -Path (Join-Path $stubDir 'pipx.cmd') -Lines @(
+                ('echo %*>>"{0}"' -f $log),
+                'if "%~2"=="--outdated" echo cowsay: 1.0 -^> 2.0',
+                ('if "%~2"=="--short" if exist "{0}" (echo cowsay 2.0) else (echo cowsay 1.0)' -f $state),
+                ('if "%~1"=="upgrade-all" echo x>"{0}"' -f $state)
+            )
+            Write-CmdStub -Path (Join-Path $stubDir 'claude.cmd') -Lines @(('echo claude %*>>"{0}"' -f $log), 'if "%~1"=="--version" echo 2.1.0 (Claude Code)')
+            $environment = @{ PATH = $stubDir; HOME = $installRoot }
+            $common = @('--only', 'pipx,claude', '--no-color', '--no-emoji')
+
+            $check = Invoke-Bootstrap -InstallRoot $installRoot -ArgumentList ($common + '--check') -Environment $environment
+            Assert-Equal -Expected 3 -Actual $check.ExitCode -Message "outdated packages should exit 3`n$($check.Output)"
+            Assert-Match -Text $check.Stdout -Pattern '(?m)^  pipx      1 outdated\r?$' -Message 'the module should be counted'
+            Assert-Match -Text $check.Stdout -Pattern '(?m)^              cowsay 1\.0 -> 2\.0\r?$' -Message 'the package should be listed'
+            Assert-Match -Text $check.Stdout -Pattern "(?m)^  claude    can't tell \(claude has no command that only checks\)\r?$" -Message 'claude cannot tell'
+            Assert-Match -Text $check.Stdout -Pattern '(?m)^==> CHECK packages=1 outdated=1 current=0 unknown=1 skip=0 fail=0\r?$' -Message 'the check should be summarized'
+            Assert-Equal -Expected 'list --outdated' -Actual ((Get-Content -LiteralPath $log -Raw).Trim()) -Message '--check should run only the query'
+
+            $json = Invoke-Bootstrap -InstallRoot $installRoot -ArgumentList ($common + @('--check', '--json')) -Environment $environment
+            $events = @($json.Stdout -split "`r?`n" | Where-Object { $_ } | ForEach-Object { $_ | ConvertFrom-Json })
+            $outdated = @($events | Where-Object event -EQ 'outdated')
+            Assert-Equal -Expected 'pipx cowsay 1.0 2.0' -Actual ('{0} {1} {2} {3}' -f $outdated[0].module, $outdated[0].package, $outdated[0].from, $outdated[0].to) -Message 'JSON should carry the package'
+            Assert-Equal -Expected 1 -Actual @($events | Where-Object event -EQ 'check_summary')[0].packages -Message 'JSON should carry the summary'
+
+            $both = Invoke-Bootstrap -InstallRoot $installRoot -ArgumentList ($common + @('--check', '--dry-run')) -Environment $environment
+            Assert-Equal -Expected 2 -Actual $both.ExitCode -Message '--check and --dry-run contradict each other'
+
+            $run = Invoke-Bootstrap -InstallRoot $installRoot -ArgumentList ($common + @('--no-self-update', '--json')) -Environment $environment
+            Assert-Equal -Expected 0 -Actual $run.ExitCode -Message "the run should succeed`n$($run.Output)"
+            Assert-Match -Text $run.Stderr -Pattern '(?m)^Changed \(1\)\r?$' -Message 'the recap should count the changes'
+            Assert-Match -Text $run.Stderr -Pattern '(?m)^  pipx: cowsay 1\.0 -> 2\.0\r?$' -Message 'the recap should list the change'
+            $upgrades = @($run.Stdout -split "`r?`n" | Where-Object { $_ } | ForEach-Object { $_ | ConvertFrom-Json } | Where-Object event -EQ 'upgrade')
+            Assert-Equal -Expected 1 -Actual $upgrades.Count -Message 'only real changes should emit upgrade events'
+
+            $dry = Invoke-Bootstrap -InstallRoot $installRoot -ArgumentList ($common + @('--no-self-update', '--dry-run')) -Environment $environment
+            Assert-NotMatch -Text $dry.Output -Pattern '(?m)^Changed' -Message 'a dry run changes nothing'
+        }
+    }
+}
+
 if (Should-RunTest 'native payload warns when every module was skipped') {
     Invoke-TestCase 'native payload warns when every module was skipped' {
         Invoke-WithTempInstall {
