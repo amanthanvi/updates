@@ -382,7 +382,7 @@ When `--json` is active, the log file receives the human-readable stderr output,
 | `UPDATES_SELF_UPDATE=0`      | `1`     | Disable self-update                                              |
 | `UPDATES_SELF_UPDATED=1`     | unset   | Internal guard: skip a second self-update after successful re-exec/relaunch |
 | `UPDATES_RUN_LOCK_PID`       | unset   | Internal: PID of the run that holds the lock, so scripts it starts can run `updates` |
-| `UPDATES_PROGRESS_INTERVAL`  | `30`    | Internal (tests): seconds between Unix `still running` messages; anything but a positive whole number means `30` |
+| `UPDATES_PROGRESS_INTERVAL`  | `30`    | Internal (tests): seconds between Unix `still running` messages; anything but a whole number from `1` to `9999` means `30` |
 | `NO_COLOR=1`                 | unset   | Disable ANSI colors                                              |
 | `CI`                         | unset   | When set, self-update is disabled                                |
 

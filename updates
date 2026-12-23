@@ -82,6 +82,8 @@ COMMAND_PIDS=()
 COMMAND_TOOL_PIDS=()
 SIGINT_IGNORED=0
 COMMAND_TEMPS=()
+# 1 once FD 8 is open: the pipe that tells the progress helper to stop.
+COMMAND_STOP_PIPE=0
 
 COLOR_STDOUT=0
 COLOR_STDERR=0
@@ -846,23 +848,20 @@ terminal_job() {
 }
 
 command_heartbeat() {
-	local label="$1" started="$SECONDS" timer="" ticks=0 terminal="" hint="" hint_due=0
-	# Tests shorten the interval; anything but a positive whole number means 30.
+	local label="$1" started="$SECONDS" ticks=0 terminal="" hint="" hint_due=0
+	# Tests shorten the interval; anything but 1 to 9999 means 30. A number too
+	# large for read would fail at once, over and over.
 	local interval="${UPDATES_PROGRESS_INTERVAL:-30}"
 	case "$interval" in
-	'' | 0* | *[!0-9]*) interval=30 ;;
+	'' | 0* | *[!0-9]* | ?????*) interval=30 ;;
 	esac
 	COMMAND_PROGRESS_STYLE=probe
-	trap - EXIT
-	# An interruptible wait lets the parent reap this helper immediately.
-	trap '[ -z "$timer" ] || { kill "$timer" 2>/dev/null; wait "$timer" 2>/dev/null; }; exit 0' TERM INT
-	while :; do
-		# Detached from our output: a timer that outlives this helper must not
-		# hold a pipeline reading it open for the rest of the interval.
-		sleep "$interval" >/dev/null 2>&1 3<&- 4>&- 5>&- 6>&- &
-		timer=$!
-		wait "$timer" || return 0
-		timer=""
+	trap - EXIT INT TERM
+	# Nothing is written to FD 8 until command_wait asks this helper to stop, so
+	# the read doubles as the timer. A signal sent while the helper is still
+	# starting can be lost, which left the run waiting for it, sometimes forever.
+	# A line in the pipe waits to be read.
+	while ! IFS= read -r -t "$interval" -u 8; do
 		ticks=$((ticks + 1))
 		# A command can also wait on a prompt that its own output capture
 		# hides. Say so every five minutes (every tenth interval), on the next
@@ -894,11 +893,26 @@ command_heartbeat() {
 	done
 }
 
+# Open FD 8 for the progress helper. Without it, commands run as usual but print
+# no "still running" messages.
+command_open_stop_pipe() {
+	local pipe_dir=""
+	[ "$LOG_LEVEL_NUM" -ge 2 ] || return 0
+	if command_temp_dir pipe_dir; then
+		# Opening for reading and writing never blocks, and never reads as closed.
+		if mkfifo "$pipe_dir/stop" && exec 8<>"$pipe_dir/stop"; then
+			COMMAND_STOP_PIPE=1
+		fi
+		command_remove_temp "$pipe_dir"
+	fi 2>/dev/null
+	[ "$COMMAND_STOP_PIPE" -eq 1 ] || debug "Progress messages are off: could not create a pipe"
+}
+
 command_wait() {
 	local child="$1" label="$2" heartbeat="" status=0
-	if [ "$LOG_LEVEL_NUM" -ge 2 ]; then
+	if [ "$COMMAND_STOP_PIPE" -eq 1 ]; then
 		# Bash can give a background command /dev/null as stdin; pass stdin on
-		# so the helper can check the terminal's mode (it never reads).
+		# so the helper can check the terminal's mode (it never reads it).
 		command_heartbeat "$label" <&0 &
 		heartbeat=$!
 		COMMAND_PIDS+=("$heartbeat")
@@ -906,7 +920,7 @@ command_wait() {
 	wait "$child" || status=$?
 	command_forget_pid "$child"
 	if [ -n "$heartbeat" ]; then
-		kill "$heartbeat" 2>/dev/null || true
+		printf '\n' >&8
 		wait "$heartbeat" 2>/dev/null || true
 		command_forget_pid "$heartbeat"
 	fi
@@ -942,7 +956,7 @@ command_execute() {
 	# for an asynchronous command. Leave job control off to retain the TTY.
 	# Close our private descriptors: a tool's background process that kept
 	# them would hold a pipeline reading our output open after we exit.
-	exec_interruptible "$@" <&0 3<&- 4>&- 5>&- 6>&- &
+	exec_interruptible "$@" <&0 3<&- 4>&- 5>&- 6>&- 8>&- &
 	child=$!
 	COMMAND_PIDS+=("$child")
 	COMMAND_TOOL_PIDS+=("$child")
@@ -4149,7 +4163,7 @@ module_python() {
 		while [ "$next" -lt "${#packages[@]}" ] && [ "${#pids[@]}" -lt "$PARALLEL" ]; do
 			pkg="${packages[$next]}"
 			COMMAND_PROGRESS_STYLE='command' command_progress "python: installing $pkg"
-			exec_interruptible "${pip_install_args[@]}" "$pkg" </dev/null >"${pip_log_dir}/${pkg}.log" 2>&1 3<&- 4>&- 5>&- 6>&- &
+			exec_interruptible "${pip_install_args[@]}" "$pkg" </dev/null >"${pip_log_dir}/${pkg}.log" 2>&1 3<&- 4>&- 5>&- 6>&- 8>&- &
 			child=$!
 			COMMAND_PIDS+=("$child")
 			COMMAND_TOOL_PIDS+=("$child")
@@ -5794,6 +5808,7 @@ main() {
 	[ -n "$(trap -p INT)" ] || SIGINT_IGNORED=1
 	trap 'on_interrupt 143 SIGTERM' TERM
 	trap exit_cleanup EXIT
+	command_open_stop_pipe
 
 	if [ "$CHECK" -eq 1 ]; then
 		run_check
