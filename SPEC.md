@@ -1,4 +1,4 @@
-# updates — Specification (v2.3.0)
+# updates — Specification (v2.3.1)
 
 This document is the **source of truth** for how the `updates` CLI behaves: flags, output, exit codes, module contracts, configuration, and release invariants.
 
@@ -6,11 +6,11 @@ If anything here disagrees with other docs, update the other docs (or this spec)
 
 ## 0) Metadata
 
-- **Title:** updates v2.3.0 specification
+- **Title:** updates v2.3.1 specification
 - **Owner (DRI):** Aman Thanvi (@amanthanvi)
 - **Status:** Released
-- **Last updated:** 2026-11-11
-- **Release date:** 2026-11-11
+- **Last updated:** 2026-12-23
+- **Release date:** 2026-12-23
 - **Links:** [Repository](https://github.com/amanthanvi/updates)
 
 ## 1) Executive Summary
@@ -27,7 +27,7 @@ v2.1 preserves the stable v2 contract. Patch release v2.1.1 filters Node upgrade
 
 v2.2 adds the default-on `skills` module for project and global scopes, including the caller's project directory on native Windows. Unix commands now support cancellation, live phases and elapsed progress, streamed diagnostics, and scoped non-interactive Homebrew confirmation. Patch release v2.2.1 retargets the Claude module to `claude install latest` on Bash and native Windows.
 
-v2.3 preserves the stable v2 contract. At `info`/`debug`, Bash and native Windows runs end with a human-only `Results` recap and resurfaced warnings, plus a `--only` retry hint after failures; empty Bun global installs count as up to date. The last `--only` now wins, and empty `--only`, `--skip`, and `--log-file` values are usage errors.
+v2.3 preserves the stable v2 contract. At `info`/`debug`, Bash and native Windows runs end with a human-only `Results` recap and resurfaced warnings, plus a `--only` retry hint after failures; empty Bun global installs count as up to date. The last `--only` now wins, and empty `--only`, `--skip`, and `--log-file` values are usage errors. Patch release v2.3.1 makes `--log-file` refuse an option as its path, follows the user's own Claude Code channel, limits `skills` to global scope unless configured otherwise, skips an active Python virtual environment, and hardens self-update on Unix and native Windows.
 
 ### 1.3 Success metrics
 

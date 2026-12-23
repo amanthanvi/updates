@@ -17,8 +17,8 @@ if (-not $IsWindows) {
 Remove-Item Env:CI -ErrorAction SilentlyContinue
 
 $repoRoot = (Resolve-Path (Join-Path $PSScriptRoot '..')).Path
-$currentReleaseVersion = '2.3.0'
-$previousReleaseVersion = '2.2.1'
+$currentReleaseVersion = '2.3.1'
+$previousReleaseVersion = '2.3.0'
 
 function Should-RunTest {
     param(

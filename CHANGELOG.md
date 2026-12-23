@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [2.3.1] - 2026-12-23
+
 ### Added
 
 - `CLAUDE_CHANNEL=latest` or `stable` in `~/.updatesrc` makes the `claude` module install that release channel.

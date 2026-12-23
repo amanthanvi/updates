@@ -1,3 +1,11 @@
+# Release preparation: v2.3.1
+
+- [x] Include the `--log-file`, module, self-update, and native Windows fixes from #26 to #30.
+- [x] Align Unix/Windows versions, installer defaults, self-update test fixtures, README, SPEC, and the dated changelog for v2.3.1.
+- Release gates: `./scripts/release.sh 2.3.1`, green cross-platform CI, and the existing GitHub release workflow's artifact and attestation verification.
+
+---
+
 # Fix: v2.3.1 safety and module fixes
 
 - [x] `--log-file` refuses an option as its path on Bash and native Windows.
