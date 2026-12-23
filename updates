@@ -3423,6 +3423,12 @@ run_git_post_pull() {
 	return "$status"
 }
 
+no_eligible_repos() {
+	local reason="no eligible Git repos"
+	[ "$1" -ne 1 ] || reason="Git repo not eligible"
+	module_skip_note "$CURRENT_MODULE" "$reason"
+}
+
 git_sync_repositories() {
 	local run_post_pull="$1"
 	shift
@@ -3479,9 +3485,7 @@ git_sync_repositories() {
 		return 1
 	fi
 	if [ "$eligible" -eq 0 ]; then
-		local reason="no eligible Git repos"
-		[ "$#" -ne 1 ] || reason="Git repo not eligible"
-		module_skip_note "$CURRENT_MODULE" "$reason"
+		no_eligible_repos "$#"
 		return 2
 	fi
 	return 0
@@ -3570,6 +3574,7 @@ find_dev_repos() {
 		matches=("${base_dir}"/$pattern)
 		unset IFS
 		for dir in "${matches[@]}"; do
+			dir="${dir%"${dir##*[!/]}"}"
 			[ -d "$dir" ] || continue
 			if shell_git_is_repo "$dir" && ! contains_word "$dir" ${repos[@]+"${repos[@]}"}; then
 				repos+=("$dir")
@@ -4286,18 +4291,18 @@ module_rustup() {
 	return 0
 }
 
+gh_extensions_unavailable() {
+	module_unavailable gh "could not list extensions (gh auth status may explain why)"
+}
+
 module_gh() {
 	log "GitHub CLI extensions $(emoji "🐙")"
 	ensure_cmd_or_skip gh gh || return $?
 
 	local extensions=""
 	if ! command_capture extensions "gh: listing extensions" gh extension list 2>/dev/null; then
-		if missing_dependency_is_error; then
-			err "gh: could not list extensions; check that gh auth status succeeds"
-			return 1
-		fi
-		module_skip_note gh "could not list extensions (gh auth status may explain why)"
-		return 2
+		gh_extensions_unavailable
+		return $?
 	fi
 	if [ -z "$extensions" ]; then
 		module_skip_note gh "no gh extensions installed"
@@ -4468,16 +4473,24 @@ go_installed_binaries() {
 	bin_dir="$(go env GOBIN 2>/dev/null)"
 	if [ -z "$bin_dir" ]; then
 		bin_dir="$(go env GOPATH 2>/dev/null)"
+		[ -n "$bin_dir" ] || return 0
 		bin_dir="${bin_dir%%:*}/bin"
 	fi
 	[ -d "$bin_dir" ] || return 0
 	info="$(go version -m "$bin_dir"/* 2>/dev/null)" || :
 	awk '
 		function flush() {
-			if (path != "" && sum ~ /^h1:/ && version !~ /-/) print path, module, version, tags
+			if (path != "" && sum ~ /^h1:/ && version !~ /-/) print name, path, module, version, tags
 			path = module = version = sum = tags = ""
 		}
-		/^[^\t]/ { flush() }
+		# "/home/me/go/bin/tool: go1.25.7"
+		/^[^\t]/ {
+			flush()
+			name = $0
+			sub(/: [^:]*$/, "", name)
+			sub(/.*\//, "", name)
+			gsub(/ /, "_", name)
+		}
 		$1 == "path" { path = $2 }
 		$1 == "mod" { module = $2; version = $3; sum = $4 }
 		$1 == "build" && $2 ~ /^-tags=/ { tags = substr($2, 7) }
@@ -4512,7 +4525,8 @@ module_go() {
 	ensure_cmd_or_skip go go || return $?
 
 	local -a specs=()
-	local entry package module version tags
+	# shellcheck disable=SC2034 # name is for the inventory and --check
+	local entry name package module version tags
 	local -a packages=() modules=() versions=() all_tags=()
 	if [ -n "$GO_BINARIES" ]; then
 		for entry in $(normalize_module_list "$GO_BINARIES"); do
@@ -4522,7 +4536,7 @@ module_go() {
 			esac
 		done
 	else
-		while read -r package module version tags; do
+		while read -r name package module version tags; do
 			[ -n "$package" ] || continue
 			packages+=("$package")
 			modules+=("$module")
@@ -4655,26 +4669,55 @@ check_brew() {
 	' <<<"$raw")"
 }
 
-check_git_repos() {
+# Fetch without asking for a password or an SSH passphrase. A custom SSH
+# command is left alone, because it may not accept the option.
+git_fetch_quietly() {
 	# shellcheck disable=SC2034 # fetch prints nothing useful to keep
-	local repo behind="" from="" to="" unused="" ineligible=0
+	local repo="$1" unused=""
+	local -a settings=(GIT_TERMINAL_PROMPT=0)
+	if [ -z "${GIT_SSH_COMMAND:-}${GIT_SSH:-}" ] && ! git -C "$repo" config core.sshCommand >/dev/null 2>&1; then
+		settings+=("GIT_SSH_COMMAND=ssh -o BatchMode=yes")
+	fi
+	query unused env "${settings[@]}" git -C "$repo" fetch --quiet
+}
+
+check_git_repos() {
+	local repo behind="" from="" to="" eligible=0 failed=""
 	for repo in "${GIT_REPOS[@]}"; do
-		if ! query unused env GIT_TERMINAL_PROMPT=0 git -C "$repo" fetch --quiet; then
-			check_failed || CHECK_NOTE="${repo##*/}: ${CHECK_NOTE}"
-			return 1
-		fi
+		# Look before fetching, so that a repo a run would skip cannot fail
+		# here, and again after, because the fetch can reveal a divergence.
 		git_repo_preflight "$repo"
-		if [ "$COMMAND_OUTCOME_STATUS" != ok ]; then
-			ineligible=$((ineligible + 1))
-			continue
+		if [ "$COMMAND_OUTCOME_STATUS" = ok ]; then
+			if ! git_fetch_quietly "$repo"; then
+				check_failed || failed="${failed}${failed:+; }${repo##*/}: ${CHECK_NOTE}"
+				continue
+			fi
+			git_repo_preflight "$repo"
 		fi
+		case "$COMMAND_OUTCOME_STATUS" in
+		skip) continue ;;
+		fail)
+			failed="${failed}${failed:+; }${repo##*/}: ${COMMAND_OUTCOME_MESSAGE#"git: ${repo}: "}"
+			continue
+			;;
+		esac
+		eligible=$((eligible + 1))
 		query behind git -C "$repo" rev-list --count 'HEAD..@{upstream}' || check_failed || return 1
 		[ "$behind" != 0 ] || continue
 		query from git -C "$repo" rev-parse --short HEAD || check_failed || return 1
 		query to git -C "$repo" rev-parse --short '@{upstream}' || check_failed || return 1
 		check_add "${repo##*/}"$'\t'"$from"$'\t'"$to"
 	done
-	[ "$ineligible" -eq 0 ] || CHECK_NOTE="${ineligible} of ${#GIT_REPOS[@]} repos cannot be pulled (local changes, no upstream, or diverged)"
+	if [ -n "$failed" ]; then
+		CHECK_NOTE="$failed"
+		return 1
+	fi
+	if [ "$eligible" -eq 0 ]; then
+		no_eligible_repos "${#GIT_REPOS[@]}"
+		return 2
+	fi
+	[ "$eligible" -eq "${#GIT_REPOS[@]}" ] ||
+		CHECK_NOTE="$((${#GIT_REPOS[@]} - eligible)) of ${#GIT_REPOS[@]} repos cannot be pulled (local changes, no upstream, or detached HEAD)"
 }
 
 check_shell() {
@@ -4688,19 +4731,20 @@ check_repos() {
 }
 
 # Without root, system package managers answer from the index of their last
-# refresh, so the remark names the command that refreshes it.
+# refresh, so the remark names the command that refreshes it. LC_ALL=C keeps
+# their output in the English that is parsed here.
 check_linux() {
 	local pm="" raw="" status=0
 	pm="$(linux_package_manager)"
 	case "$pm" in
 	apt-get)
-		query raw apt list --upgradable || check_failed || return 1
+		query raw env LC_ALL=C apt list --upgradable || check_failed || return 1
 		# "bash/stable 5.2.15-2+b13 arm64 [upgradable from: 5.2.15-2+b2]"
 		check_add "$(awk '/\[upgradable from: / { split($1, name, "/"); sub(/\]$/, "", $NF); print name[1] "\t" $NF "\t" $2 }' <<<"$raw")"
 		CHECK_NOTE="as of the last apt-get update"
 		;;
 	dnf | yum)
-		query raw "$pm" -q check-update || status=$?
+		query raw env LC_ALL=C "$pm" -q check-update || status=$?
 		[ "$status" -eq 0 ] || [ "$status" -eq 100 ] || check_failed || return 1
 		local installed=""
 		query installed rpm -qa --qf '%{NAME}.%{ARCH}\t%{VERSION}-%{RELEASE}\n' || installed=""
@@ -4712,21 +4756,21 @@ check_linux() {
 		;;
 	pacman)
 		if cmd_exists checkupdates; then
-			query raw checkupdates || status=$?
+			query raw env LC_ALL=C checkupdates || status=$?
 			[ "$status" -eq 0 ] || [ "$status" -eq 2 ] || check_failed || return 1
 		else
-			query raw pacman -Qu || [ -z "$COMMAND_STDERR" ] || check_failed || return 1
+			query raw env LC_ALL=C pacman -Qu || [ -z "$COMMAND_STDERR" ] || check_failed || return 1
 			CHECK_NOTE="as of the last pacman -Sy; install pacman-contrib for a live check"
 		fi
 		check_add "$(awk '$3 == "->" && !/\[ignored\]/ { print $1 "\t" $2 "\t" $4 }' <<<"$raw")"
 		;;
 	zypper)
-		query raw zypper --non-interactive --quiet list-updates || check_failed || return 1
+		query raw env LC_ALL=C zypper --non-interactive --quiet list-updates || check_failed || return 1
 		# "v | Repository | Name | Current Version | Available Version | Arch"
 		check_add "$(awk -F ' *[|] *' '$1 == "v" { print $3 "\t" $4 "\t" $5 }' <<<"$raw")"
 		;;
 	apk)
-		query raw apk version -l '<' || check_failed || return 1
+		query raw env LC_ALL=C apk version -l '<' || check_failed || return 1
 		# "busybox-1.36.1-r15 < 1.36.1-r21"
 		check_add "$(awk '$2 == "<" && match($1, /-[0-9][^-]*-r[0-9]+$/) { print substr($1, 1, RSTART - 1) "\t" substr($1, RSTART + 1) "\t" $3 }' <<<"$raw")"
 		CHECK_NOTE="as of the last apk update"
@@ -4844,14 +4888,17 @@ check_rustup() {
 check_gh() {
 	ensure_cmd_or_skip gh gh || return $?
 	local raw=""
-	query raw gh extension list || check_failed || return 1
+	if ! query raw gh extension list; then
+		gh_extensions_unavailable
+		return $?
+	fi
 	if [ -z "$raw" ]; then
 		module_skip_note gh "no gh extensions installed"
 		return 2
 	fi
 	query raw gh extension upgrade --all --dry-run || check_failed || return 1
-	# "[stack]: would have upgraded from v0.1.1 to v0.3.0"
-	check_add "$(sed -nE 's/^ *\[([^]]*)\]: would have upgraded from ([^ ]+) to ([^ ]+).*$/\1	\2	\3/p' <<<"${raw}"$'\n'"${COMMAND_STDERR}")"
+	# "[ stack]: would have upgraded from v0.1.1 to v0.3.0"
+	check_add "$(sed -nE 's/^ *\[ *([^]]*)\]: would have upgraded from ([^ ]+) to ([^ ]+).*$/\1	\2	\3/p' <<<"${raw}"$'\n'"${COMMAND_STDERR}")"
 }
 
 # check_cannot_tell <module> <command>
@@ -4901,27 +4948,31 @@ check_go() {
 	installed="$(go_installed_binaries)"
 	# With GO_BINARIES, check only what it lists without a pinned version.
 	if [ -n "$GO_BINARIES" ]; then
-		installed="$(awk -v listed="${listed//@latest/}" 'index(listed, " " $1 " ")' <<<"$installed")"
+		installed="$(awk -v listed="${listed//@latest/}" 'index(listed, " " $2 " ")' <<<"$installed")"
+		if [ -z "$installed" ]; then
+			CHECK_NOTE="what GO_BINARIES lists is pinned or not installed yet"
+			return 3
+		fi
 	fi
 	if [ -z "$installed" ]; then
-		module_skip_note go "no binaries installed with go install found"
-		return 2
+		module_unavailable go "no binaries installed with go install found"
+		return $?
 	fi
 	local -a modules=()
-	local package module version tags latest
-	while read -r package module version tags; do modules+=("$module"); done <<<"$installed"
+	local name package module version tags latest
+	while read -r name package module version tags; do modules+=("$module"); done <<<"$installed"
 	go_latest_versions newest "${modules[@]}" 2>/dev/null || {
 		CHECK_NOTE="could not look up the newest versions"
 		return 1
 	}
 	# shellcheck disable=SC2034 # tags only separates the last field
-	while read -r package module version tags; do
+	while read -r name package module version tags; do
 		latest="$(awk -v module="$module" '$1 == module { print $2; exit }' <<<"$newest")"
 		if [ -z "$latest" ]; then
 			CHECK_NOTE="could not find the newest version of ${module}"
 			return 1
 		fi
-		! go_version_is_newer "$version" "$latest" || check_add "${package##*/}"$'\t'"$version"$'\t'"$latest"
+		! go_version_is_newer "$version" "$latest" || check_add "$name"$'\t'"$version"$'\t'"$latest"
 	done <<<"$installed"
 }
 
@@ -5059,12 +5110,16 @@ inventory_node() {
 	local raw=""
 	# Select the runtime first, or the lists before and after could differ.
 	init_node_tools
-	query raw npm ls -g --depth=0 --parseable --long || return 1
-	# "/usr/lib/node_modules/@scope/name:@scope/name@1.2.3"
+	# npm exits 1 after a complete list when a package has a problem, such as a
+	# missing peer dependency.
+	query raw npm ls -g --depth=0 --parseable --long || [ -n "$raw" ] || return 1
+	# "/usr/lib/node_modules/@scope/name:@scope/name@1.2.3", and then perhaps
+	# ":/the/real/path" and ":INVALID" or similar.
 	INVENTORY="$(awk '
-		match($0, /:[^:]*$/) {
-			spec = substr($0, RSTART + 1)
-			if (match(spec, /.@[^@]+$/)) print substr(spec, 1, RSTART) "\t" substr(spec, RSTART + 2)
+		match($0, /:(@[^\/:@]+\/)?[^\/:@]+@[^:]+/) {
+			spec = substr($0, RSTART + 1, RLENGTH - 1)
+			at = match(spec, /.@[^@]+$/)
+			print substr(spec, 1, at) "\t" substr(spec, at + 2)
 		}
 	' <<<"$raw")"
 }
@@ -5155,7 +5210,7 @@ inventory_mise() {
 }
 
 inventory_go() {
-	INVENTORY="$(go_installed_binaries | awk '{ n = split($1, part, "/"); print part[n] "\t" $3 }')"
+	INVENTORY="$(go_installed_binaries | awk '{ print $1 "\t" $4 }')"
 }
 
 # record_change <package> <from> <to>, for the module that is running
@@ -5175,15 +5230,41 @@ take_inventory() {
 }
 
 # Record every package whose version differs between two inventories.
+# A package can be installed in several versions, such as a kernel or a tool
+# under mise. Name the versions that appeared, and those they replaced.
 record_inventory_changes() {
 	local package from to
 	while IFS='|' read -r package from to; do
 		[ -z "$package" ] || record_change "$package" "$from" "$to"
 	done <<<"$(awk -F '\t' '
 		$1 == "" { next }
-		FILENAME == ARGV[1] { before[$1] = $2; next }
-		{ after[$1] = $2; if (!($1 in seen)) { seen[$1] = 1; order[++count] = $1 } }
-		END { for (i = 1; i <= count; i++) if (before[order[i]] != after[order[i]]) print order[i] "|" before[order[i]] "|" after[order[i]] }
+		FILENAME == ARGV[1] {
+			if (!(($1, $2) in had)) old[$1, ++olds[$1]] = $2
+			had[$1, $2] = 1
+			next
+		}
+		{
+			if (!($1 in news)) order[++count] = $1
+			if (!(($1, $2) in has)) new[$1, ++news[$1]] = $2
+			has[$1, $2] = 1
+		}
+		END {
+			for (i = 1; i <= count; i++) {
+				name = order[i]
+				from = to = ""
+				for (j = 1; j <= news[name]; j++) {
+					version = new[name, j]
+					if (version != "" && !((name, version) in had)) to = to (to == "" ? "" : ", ") version
+				}
+				if (to == "") continue
+				for (j = 1; j <= olds[name]; j++) {
+					version = old[name, j]
+					if (!((name, version) in has)) from = from (from == "" ? "" : ", ") version
+				}
+				if (from == "") from = old[name, olds[name]]
+				print name "|" from "|" to
+			}
+		}
 	' <(printf '%s\n' "$1") <(printf '%s\n' "$2"))"
 }
 
