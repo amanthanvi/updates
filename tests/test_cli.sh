@@ -3606,10 +3606,17 @@ grep -q '^  uv        failed (error: no network)$' <<<"$out"
 grep -q '^              ruff 0.1.0 -> 0.2.0$' <<<"$out"
 grep -q '^==> CHECK packages=1 outdated=0 current=0 unknown=0 skip=0 fail=1$' <<<"$out"
 
-# npm-check-updates explains on stdout that it does not work with Volta, and gh
-# needs a login. A run skips both, unless --only asks for them.
+# npm-check-updates fails without a word when it finds VOLTA_HOME, and gh needs
+# a login. A run skips both, unless --only asks for them.
 check_stub ncu '"--help enginesNode") echo "--enginesNode" ;;
-"-g --enginesNode --jsonUpgraded") printf "It appears you are using Volta. It cannot be used with Volta because\nVolta has its own system.\n"; exit 1 ;;'
+"-g --enginesNode --jsonUpgraded") [ -z "${VOLTA_HOME:-}" ] || exit 1; echo "{\"plain\":\"1.1.0\"}" ;;'
+export VOLTA_HOME="${tmp_dir}/volta"
+# Without Volta itself, the setting is a leftover that must not get in the way.
+rc=0
+out="$(run_check_cli --only node 2>&1)" || rc=$?
+[ "$rc" -eq 3 ]
+grep -q '^              plain 1.0.0 -> 1.1.0$' <<<"$out"
+write_stub_to_dir "$check_bin" volta 'exit 0'
 check_stub gh '"extension list") echo "To get started with GitHub CLI, please run:  gh auth login" >&2; exit 4 ;;'
 rc=0
 out="$(run_check_cli --only node,gh 2>&1)" || rc=$?
@@ -3621,6 +3628,8 @@ grep -q '^  node      skipped (Volta manages' <<<"$out"
 grep -q '^==> CHECK packages=0 outdated=0 current=0 unknown=0 skip=2 fail=0$' <<<"$out"
 out="$(HOME="$check_home" PATH="${check_bin}:${BASE_PATH}" "$SCRIPT" --only node --no-color 2>&1)" && exit 1
 grep -q '^ERROR: node: Volta manages global npm packages' <<<"$out"
+rm "${check_bin}/volta"
+unset VOLTA_HOME
 
 # What --only asked for and cannot be checked is a failure. A skills CLI that
 # would run through npx is present, but cannot tell.

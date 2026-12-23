@@ -3765,22 +3765,13 @@ module_winget() {
 	return 2
 }
 
-# Explain why npm-check-updates failed, given its output. It refuses to list
-# global packages when it finds Volta.
-node_ncu_failed() {
-	if [[ "$1" == *'cannot be used with Volta'* ]]; then
+node_require_ncu() {
+	# npm-check-updates exits without a word when it finds Volta's setting.
+	if [ -n "${VOLTA_HOME:-}" ] && cmd_exists volta; then
 		module_unavailable node "Volta manages global npm packages; update them with volta install"
 		return $?
 	fi
-	if [ "$CHECK" -eq 1 ]; then
-		check_failed
-	else
-		err "node: ncu failed"
-	fi
-	return 1
-}
-
-node_require_ncu() {
+	unset VOLTA_HOME # An uninstalled Volta can leave it behind.
 	resolve_ncu_runner && return 0
 	local detail="npm-check-updates not available (need ncu or npx)"
 	if [ "$NCU_RESOLUTION_REASON" = "incompatible" ]; then
@@ -3813,8 +3804,8 @@ module_node() {
 	local -a ncu_args=("$NCU_CMD")
 	if [ "$NCU_MODE" = npx ]; then ncu_args+=(--yes npm-check-updates); fi
 	if ! command_capture json "node: checking global package updates" "${ncu_args[@]}" -g --enginesNode --jsonUpgraded; then
-		node_ncu_failed "$json"
-		return $?
+		err "node: ncu failed"
+		return 1
 	fi
 
 	local pairs
@@ -4803,10 +4794,7 @@ check_node() {
 	local raw="" pairs=""
 	local -a ncu=("$NCU_CMD")
 	[ "$NCU_MODE" != npx ] || ncu+=(--yes npm-check-updates)
-	if ! query raw "${ncu[@]}" -g --enginesNode --jsonUpgraded; then
-		node_ncu_failed "${raw}${COMMAND_STDERR}"
-		return $?
-	fi
+	query raw "${ncu[@]}" -g --enginesNode --jsonUpgraded || check_failed || return 1
 	if ! json_pairs pairs <<<"$raw"; then
 		CHECK_NOTE="could not parse the npm-check-updates output"
 		return 1

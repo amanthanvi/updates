@@ -21,11 +21,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 ### Changed
 
 - Native Windows: `WARN:` and `ERROR:` lines go to stderr, as SPEC says and as on macOS and Linux. They used to go to stdout.
-- `node` skips with an explanation when Volta manages global npm packages, because npm-check-updates refuses to list them. It used to fail every run.
+- `node` skips with an explanation when Volta manages Node, because npm-check-updates refuses to run then. It used to fail every run.
 - `upgrade` events are emitted after a module finishes and only for versions that really changed. Native Windows used to emit them before upgrading, whether or not the upgrade worked.
 
 ### Fixed
 
+- `node` works again when an uninstalled Volta left `VOLTA_HOME` or a `PATH` entry behind.
 - Native Windows: Ctrl+C while a batch file such as `npm.cmd` runs no longer leaves a hidden "Terminate batch job (Y/N)?" question behind that took the next line typed in the terminal.
 - Native Windows: a damaged program on `PATH` no longer stops a run at a dialog until someone clicks it.
 - Native Windows: `updates` typed in PowerShell runs in its own process, so Ctrl+C ends the run instead of closing the session. Self-update does not replace `updates.ps1`, so existing installs get this by re-running `install-windows.ps1`.

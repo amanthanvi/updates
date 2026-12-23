@@ -589,6 +589,33 @@ if (Should-RunTest 'native payload ends a batch-file tool on Ctrl+C') {
     }
 }
 
+if (Should-RunTest 'native payload ends a batch-file tool when it is killed') {
+    Invoke-TestCase 'native payload ends a batch-file tool when it is killed' {
+        # PowerShell kills a program whose output it captures on Ctrl+C.
+        Invoke-WithTempInstall {
+            param($installRoot)
+
+            Install-RepoWindowsRuntime -RepoRoot $repoRoot -InstallRoot $installRoot
+            $stubDir = Join-Path $installRoot 'stubs'
+            $null = New-Item -ItemType Directory -Path $stubDir -Force
+            $readyPath = Join-Path $installRoot 'batch-ready.txt'
+            Write-CmdStub -Path (Join-Path $stubDir 'pipx.cmd') -Lines @(
+                'if not "%~1"=="upgrade-all" exit /b 0',
+                ('echo x>"{0}"' -f $readyPath),
+                '%SystemRoot%\System32\ping.exe -n 60 127.0.0.1 >nul'
+            )
+            $process = Start-BootstrapProcess -InstallRoot $installRoot -ArgumentList @('--no-self-update', '--only', 'pipx', '--no-color', '--no-emoji') -Environment @{ PATH = $stubDir; HOME = $installRoot }
+            try {
+                Wait-ForCondition -Predicate { Test-Path -LiteralPath $readyPath } -TimeoutMs 30000
+            } finally {
+                $process.Kill()
+            }
+            $isRunning = { @(Get-CimInstance -ClassName Win32_Process -Filter "Name = 'cmd.exe'" | Where-Object { $_.CommandLine -and $_.CommandLine.Contains($stubDir) }).Count -gt 0 }
+            Wait-ForCondition -Predicate { -not (& $isRunning) } -TimeoutMs 5000 -FailureMessage 'the batch file outlived updates'
+        }
+    }
+}
+
 if (Should-RunTest 'updates.ps1 leaves nothing behind in a PowerShell session') {
     Invoke-TestCase 'updates.ps1 leaves nothing behind in a PowerShell session' {
         Invoke-WithTempInstall {
@@ -605,6 +632,8 @@ if (Should-RunTest 'updates.ps1 leaves nothing behind in a PowerShell session') 
             $script = @(
                 "& '$(Join-Path $installRoot 'updates.ps1')' --no-self-update --only pipx --no-color -- | Out-Null",
                 '"usage=$LASTEXITCODE"',
+                "& '$(Join-Path $installRoot 'updates.ps1')' --dry-run --only pipx,rustup --no-color | Select-String 'START'",
+                '"list=$LASTEXITCODE"',
                 "& '$payload' -CliArgs @('--no-self-update', '--only', 'pipx', '--no-color', '--no-emoji')",
                 '"first=$LASTEXITCODE lock=$env:UPDATES_RUN_LOCK_PID own=$env:UPDATES_OWN_PROCESS"',
                 '$env:UPDATES_RUN_LOCK_PID = $null',
@@ -613,6 +642,7 @@ if (Should-RunTest 'updates.ps1 leaves nothing behind in a PowerShell session') 
             ) -join '; '
             $result = Invoke-ProcessCapture -FilePath (Get-PwshPath) -ArgumentList @('-NoLogo', '-NoProfile', '-Command', $script) -WorkingDirectory $installRoot -Environment $environment
             Assert-Match -Text $result.Stdout -Pattern '(?m)^usage=0\r?$' -Message "a run from a session should work`n$($result.Output)"
+            Assert-Match -Text $result.Stdout -Pattern '(?ms)^==> pipx START.*^==> rustup START.*^list=0\r?$' -Message "a list typed without quotes should work`n$($result.Output)"
             Assert-Match -Text $result.Stdout -Pattern '(?m)^first=0 lock= own=\r?$' -Message "the session should not keep the lock`n$($result.Output)"
             Assert-Match -Text $result.Stdout -Pattern '(?m)^second=0 types=0\r?$' -Message "another run should start, and no Ctrl+C handler should remain`n$($result.Output)"
         }
@@ -2943,7 +2973,9 @@ if (Should-RunTest 'native check reads what each tool prints') {
                     $line.TrimEnd()
                 }
                 $table = @($lines[0], ('-' * 62)) + @($lines | Select-Object -Skip 1)
-                return ((@($Before | Where-Object { $_ }) + $table + @($After)) -join "`r`n") + "`r`n"
+                # winget puts a blank line and a sentence before its second table.
+                if ($Before) { $table = @('', $Before) + $table }
+                return (($table + @($After)) -join "`r`n") + "`r`n"
             }
             $header = @('Name', 'Id', 'Version', 'Available', 'Source')
             $wechat = @("$([char]0x5FAE)$([char]0x4FE1)", 'Tencent.WeChat', '3.9', '4.0', 'winget')
@@ -2956,6 +2988,7 @@ if (Should-RunTest 'native check reads what each tool prints') {
                     @{ Name = 'only a wide name'; Text = (Format-WingetTable @($header, $wechat) '1 upgrades available.'); Result = 0; Rows = 'Tencent.WeChat' },
                     @{ Name = 'wide column names'; Text = (Format-WingetTable @($japanese, $wechat, $git) "2 $([char]0x5229)$([char]0x7528)"); Result = 0; Rows = 'Tencent.WeChat|Git.Git' },
                     @{ Name = 'only packages that need explicit targeting'; Text = (Format-WingetTable @($header, $git) '' $explicit); Result = 0; Rows = '' },
+                    @{ Name = 'only explicit targeting and a note with the same number'; Text = (Format-WingetTable @($header, $git) '1 package(s) have version numbers that cannot be determined. Use --include-unknown to see all results.' $explicit); Result = 0; Rows = '' },
                     @{ Name = 'a row count that does not match'; Text = (Format-WingetTable @($header, $git) '2 upgrades available.'); Result = 3; Rows = '' }
                 )) {
                 $script:Replies['winget upgrade --accept-source-agreements'] = @(0, $case.Text, '')
@@ -2968,8 +3001,17 @@ if (Should-RunTest 'native check reads what each tool prints') {
             $script:Replies['npm ls -g --depth=0 --parseable --long'] = @(1, "C:\npm:`r`nC:\npm\node_modules\@scope\tool:@scope/tool@1.0.0:C:\src\tool`r`nC:\npm\node_modules\plain:plain@1.0.0:INVALID`r`n", "npm error code ELSPROBLEMS`n")
             Assert-Equal -Expected '@scope/tool 1.0.0|plain 1.0.0' -Actual (@((Get-InventoryNode).GetEnumerator() | ForEach-Object { '{0} {1}' -f $_.Key, $_.Value }) -join '|') -Message 'linked and invalid npm packages are listed'
             $script:OnlyModules.Clear()
-            $script:Replies['ncu -g --enginesNode --jsonUpgraded'] = @(1, "It appears you are using Volta. ``npm-check-updates --global`` cannot be used with Volta because Volta has its own system.`n", '')
-            Assert-Equal -Expected 2 -Actual (Invoke-ModuleCheck -ModuleName 'node') -Message 'packages that Volta manages are skipped'
+            # npm-check-updates refuses to run when it finds Volta's settings.
+            $savedVoltaHome = $env:VOLTA_HOME
+            try {
+                $env:VOLTA_HOME = 'C:\volta'
+                Assert-Equal -Expected 2 -Actual (Invoke-ModuleCheck -ModuleName 'node') -Message 'packages that Volta manages are skipped'
+                function Test-VoltaInUse { return $false }
+                Assert-True -Condition (Invoke-WithoutVolta { -not $env:VOLTA_HOME }) -Message 'npm-check-updates should not see what an uninstalled Volta left'
+                Assert-Equal -Expected 'C:\volta' -Actual $env:VOLTA_HOME -Message 'the setting should come back'
+            } finally {
+                $env:VOLTA_HOME = $savedVoltaHome
+            }
             $script:Replies['gh extension list'] = @(4, '', "To get started with GitHub CLI, please run:  gh auth login`n")
             Assert-Equal -Expected 2 -Actual (Invoke-ModuleCheck -ModuleName 'gh') -Message 'gh without a login is skipped'
 

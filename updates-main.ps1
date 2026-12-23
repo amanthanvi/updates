@@ -711,7 +711,8 @@ function Format-Command {
 # Keep Windows from showing a dialog, which blocks until someone clicks it, for
 # a program it cannot run. On Ctrl+C, end a batch file such as npm.cmd: its
 # cmd.exe would stay behind at a hidden "Terminate batch job (Y/N)?" question
-# and take the next line typed in the terminal.
+# and take the next line typed in the terminal. A job object ends it even when
+# this process is killed, as PowerShell does on Ctrl+C when it captures output.
 function Enter-ConsoleGuard {
     if (-not $IsWindows) { return }
     try {
@@ -725,11 +726,47 @@ using System.Threading;
 public static class UpdatesConsoleGuard
 {
     private const uint SEM_FAILCRITICALERRORS = 1;
+    private const int JobObjectExtendedLimitInformation = 9;
+    // For a program that asks to leave the job, which would otherwise not start.
+    private const uint JOB_OBJECT_LIMIT_BREAKAWAY_OK = 0x800;
+    private const uint JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE = 0x2000;
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct BasicLimits
+    {
+        public long PerProcessUserTimeLimit;
+        public long PerJobUserTimeLimit;
+        public uint LimitFlags;
+        public UIntPtr MinimumWorkingSetSize;
+        public UIntPtr MaximumWorkingSetSize;
+        public uint ActiveProcessLimit;
+        public UIntPtr Affinity;
+        public uint PriorityClass;
+        public uint SchedulingClass;
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct ExtendedLimits
+    {
+        public BasicLimits Basic;
+        public ulong ReadOperationCount;
+        public ulong WriteOperationCount;
+        public ulong OtherOperationCount;
+        public ulong ReadTransferCount;
+        public ulong WriteTransferCount;
+        public ulong OtherTransferCount;
+        public UIntPtr ProcessMemoryLimit;
+        public UIntPtr JobMemoryLimit;
+        public UIntPtr PeakProcessMemoryUsed;
+        public UIntPtr PeakJobMemoryUsed;
+    }
+
     private delegate bool HandlerRoutine(int ctrlType);
     private static readonly HandlerRoutine s_handler = HandleSignal;
     private static uint s_errorMode;
     private static volatile bool s_cancelled;
     private static volatile Process s_batch;
+    private static IntPtr s_job;
 
     [DllImport("kernel32")]
     private static extern uint GetErrorMode();
@@ -739,6 +776,25 @@ public static class UpdatesConsoleGuard
 
     [DllImport("kernel32")]
     private static extern bool SetConsoleCtrlHandler(HandlerRoutine handler, bool add);
+
+    [DllImport("kernel32", CharSet = CharSet.Unicode)]
+    private static extern IntPtr CreateJobObjectW(IntPtr attributes, string name);
+
+    [DllImport("kernel32")]
+    private static extern bool SetInformationJobObject(IntPtr job, int informationClass, ref ExtendedLimits limits, int size);
+
+    [DllImport("kernel32")]
+    private static extern bool AssignProcessToJobObject(IntPtr job, IntPtr process);
+
+    [DllImport("kernel32")]
+    private static extern bool CloseHandle(IntPtr handle);
+
+    private static void LimitJob(uint flags)
+    {
+        var limits = new ExtendedLimits();
+        limits.Basic.LimitFlags = flags | JOB_OBJECT_LIMIT_BREAKAWAY_OK;
+        SetInformationJobObject(s_job, JobObjectExtendedLimitInformation, ref limits, Marshal.SizeOf<ExtendedLimits>());
+    }
 
     public static void Enter()
     {
@@ -756,6 +812,17 @@ public static class UpdatesConsoleGuard
     public static void BatchStarted(Process process)
     {
         s_batch = process;
+        s_job = CreateJobObjectW(IntPtr.Zero, null);
+        if (s_job == IntPtr.Zero) return;
+        LimitJob(JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE);
+        try
+        {
+            AssignProcessToJobObject(s_job, process.Handle);
+        }
+        catch (InvalidOperationException)
+        {
+            // It has already exited.
+        }
     }
 
     public static void BatchFinished()
@@ -763,6 +830,11 @@ public static class UpdatesConsoleGuard
         s_batch = null;
         // The handler is about to end this process; start nothing more.
         if (s_cancelled) Thread.Sleep(Timeout.Infinite);
+        if (s_job == IntPtr.Zero) return;
+        // The tool finished. What it left running on purpose may go on.
+        LimitJob(0);
+        CloseHandle(s_job);
+        s_job = IntPtr.Zero;
     }
 
     private static bool HandleSignal(int ctrlType)
@@ -1319,12 +1391,28 @@ function Invoke-ModuleWinget {
     return 1
 }
 
-# npm-check-updates refuses to list global packages when it finds Volta.
+# npm-check-updates exits without a word when it finds Volta's settings.
 $script:VoltaDetail = 'Volta manages global npm packages; update them with volta install.'
 
-function Test-VoltaRefusal {
-    param($Result)
-    return ($Result.ExitCode -ne 0 -and ($Result.Stdout + $Result.Stderr) -match 'cannot be used with Volta')
+function Test-VoltaInUse {
+    if (-not $env:VOLTA_HOME -and $env:PATH -notmatch '\\Volta') { return $false }
+    return [bool](Resolve-ApplicationCommand @('volta.exe', 'volta'))
+}
+
+# Run something without the settings that an uninstalled Volta left behind.
+function Invoke-WithoutVolta {
+    param([scriptblock]$Body)
+
+    $savedHome = $env:VOLTA_HOME
+    $savedPath = $env:PATH
+    try {
+        $env:VOLTA_HOME = $null
+        $env:PATH = @($savedPath -split ';' | Where-Object { $_ -notmatch '\\Volta' }) -join ';'
+        return (& $Body)
+    } finally {
+        $env:VOLTA_HOME = $savedHome
+        $env:PATH = $savedPath
+    }
 }
 
 function Get-NcuMissingDetail {
@@ -1335,6 +1423,7 @@ function Get-NcuMissingDetail {
 }
 
 function Invoke-ModuleNode {
+    if (Test-VoltaInUse) { return (Resolve-MissingDependency -ModuleName 'node' -Detail $script:VoltaDetail) }
     $runner = Resolve-NcuRunner
     if (-not $runner) {
         $detail = Get-NcuMissingDetail
@@ -1358,10 +1447,7 @@ function Invoke-ModuleNode {
         return 0
     }
 
-    $result = Invoke-LoggedProcess -FilePath $runner.FilePath -ArgumentList $runner.Prefix -Capture
-    if (Test-VoltaRefusal -Result $result) {
-        return (Resolve-MissingDependency -ModuleName 'node' -Detail $script:VoltaDetail)
-    }
+    $result = Invoke-WithoutVolta { Invoke-LoggedProcess -FilePath $runner.FilePath -ArgumentList $runner.Prefix -Capture }
     if ($result.ExitCode -ne 0) {
         Write-ErrorLine 'node: npm-check-updates failed'
         return 1
@@ -1907,19 +1993,24 @@ function Read-WingetTable {
             $rows += , @($line.Substring($starts[1], $starts[2] - $starts[1]), $line.Substring($starts[2], $starts[3] - $starts[2]), $to)
         }
         $after = if ($row -lt $lines.Count) { $lines[$row] } else { '' }
+        # A blank line and a sentence precede the packages that need explicit
+        # targeting, which winget upgrade --all leaves alone. A note about
+        # unknown versions may follow, and names this option in any language.
+        $explicit = $rule -ge 3 -and $lines[$rule - 2] -and -not $lines[$rule - 3]
+        if ($explicit -and (-not $after -or $after.Contains('--include-unknown'))) {
+            $rule = $row
+            continue
+        }
         # "3 upgrades available." follows the packages that winget upgrade --all
         # updates. A different number means that a row was not understood.
-        if ($after -match '^\D*(\d{1,6})\D*$' -and [int]$Matches[1] -eq $rows.Count) {
+        if (-not $explicit -and $after -match '^\D*(\d{1,6})\D*$' -and [int]$Matches[1] -eq $rows.Count) {
             foreach ($cells in $rows) {
                 $id, $from, $to = $cells | ForEach-Object { $_.Replace("`0", '').Trim() }
                 Add-CheckRow -Package $id -From $from -To $to
             }
             return $true
         }
-        # A table of packages that need explicit targeting has a sentence before
-        # it and no number after it. winget upgrade --all leaves those alone.
-        if ($after -or $rule -lt 2 -or -not $lines[$rule - 2].Trim()) { return $false }
-        $rule = $row
+        return $false
     }
     return $true
 }
@@ -1941,14 +2032,12 @@ function Get-CheckWinget {
 }
 
 function Get-CheckNode {
+    if (Test-VoltaInUse) { return (Resolve-MissingDependency -ModuleName 'node' -Detail $script:VoltaDetail) }
     $runner = Resolve-NcuRunner
     if (-not $runner) { return (Resolve-MissingDependency -ModuleName 'node' -Detail (Get-NcuMissingDetail)) }
     $npm = Resolve-ApplicationCommand @('npm.cmd', 'npm')
     if (-not $npm) { return (Resolve-MissingDependency -ModuleName 'node' -Detail 'npm not found.') }
-    $result = Invoke-Query -FilePath $runner.FilePath -ArgumentList $runner.Prefix
-    if (Test-VoltaRefusal -Result $result) {
-        return (Resolve-MissingDependency -ModuleName 'node' -Detail $script:VoltaDetail)
-    }
+    $result = Invoke-WithoutVolta { Invoke-Query -FilePath $runner.FilePath -ArgumentList $runner.Prefix }
     if ($result.ExitCode -ne 0) { return (Set-CheckFailure -Result $result) }
     try {
         $latest = $result.Stdout | ConvertFrom-Json -AsHashtable

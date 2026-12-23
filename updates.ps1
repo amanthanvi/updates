@@ -1,7 +1,10 @@
 #requires -Version 7.0
 # No param block: PowerShell's parameter binder would swallow `--` and treat
 # arguments such as -o or -Verbose as its own; $args keeps every one verbatim.
-$RemainingArgs = @($args)
+# In a session, "--only a,b" typed without quotes arrives as an array.
+$RemainingArgs = @(foreach ($argument in $args) {
+    if ($argument -is [array]) { $argument -join ',' } else { [string]$argument }
+})
 
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'

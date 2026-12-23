@@ -361,7 +361,7 @@ When `--json` is active, the log file receives the human-readable stderr output,
 - An inherited `CDPATH` is ignored.
 - Commands start with SIGINT at its default, so Ctrl+C in a terminal reaches a tool and its workers as it does without `updates`. Bash before 4.3 cannot do this for a background command, so on macOS `/bin/zsh` starts it. A run that was itself started with SIGINT ignored passes that on instead.
 - SIGINT/SIGTERM interrupt waits, stop owned children, their descendants (found by parent PID), and output helpers, clean temporary resources, and exit `130`/`143`, respectively. After Ctrl+C in a foreground terminal, a tool has up to 5 seconds to exit by itself. Then, or at once for any other signal, it gets SIGTERM, and SIGKILL 2 seconds later. A command running as another user, such as one started by `sudo`, cannot be signaled and is waited for. A worker that ignores Ctrl+C and whose parent tool has already exited has no parent PID to find it by, so it keeps running, as it would without `updates`. No later module runs after cancellation; cleanup never uses broad process-name kills.
-- On native Windows, Ctrl+C reaches a tool through the console and ends `updates` at once, with one exception. A batch file such as `npm.cmd` would leave its `cmd.exe` waiting at a hidden `Terminate batch job (Y/N)?` question, so it gets 2 seconds to exit and is then ended together with what it started.
+- On native Windows, Ctrl+C reaches a tool through the console and ends `updates` at once, with one exception. A batch file such as `npm.cmd` would leave its `cmd.exe` waiting at a hidden `Terminate batch job (Y/N)?` question, so it gets 2 seconds to exit and is then ended together with what it started. It is also ended when `updates` itself is killed, as PowerShell does on Ctrl+C when it captures or redirects the output.
 - `updates.ps1` started inside a PowerShell session runs in a process of its own, so Ctrl+C ends the run and not the session.
 - Long installations continue until completion or cancellation; no automatic installation timeout is added. Cancellation does not roll back changes already made by an underlying tool.
 
@@ -534,7 +534,7 @@ Purpose: upgrade installed Windows packages and applications via Windows Package
 - Requires: `winget`
 - Non-dry-run: `winget upgrade --all --silent --accept-source-agreements --accept-package-agreements`
 - Exit codes `0x8A150014` and `0x8A15002B` (nothing to upgrade) succeed; `0x8A150109` and `0x8A15010B` (restart to finish) succeed with a warning; any other non-zero code fails and is shown in the error.
-- `--check` reads the table that `winget upgrade` prints and compares its rows with the count winget prints below it. If they differ, the module "can't tell". Packages that need explicit targeting are left out, because `--all` does not upgrade them.
+- `--check` reads the table that `winget upgrade` prints and compares its rows with the count winget prints below it. If they differ, the module "can't tell". Packages in the separate table for explicit targeting are left out, because `--all` does not upgrade them.
 - `--dry-run`: prints the command that would run; no package-manager preview parsing is required.
 - Side effects: upgrades winget-managed packages/apps.
 
@@ -547,7 +547,7 @@ Purpose: upgrade global npm packages using `npm-check-updates`.
 - Adapter resolution order is `ncu`, `ncu.cmd`, then `npx npm-check-updates` on Bash and `ncu.cmd`, `ncu`, then `npx npm-check-updates` on native Windows.
   - Direct `ncu` adapters must advertise `--enginesNode`; incapable direct adapters are bypassed in favor of the next candidate.
   - If no engine-aware adapter is available, a default run warns and skips `node`; explicit `--only node` fails.
-  - The same applies when npm-check-updates refuses to run because Volta manages global packages.
+  - The same applies when Volta manages Node, because npm-check-updates refuses to run then. Settings that an uninstalled Volta left behind (`VOLTA_HOME`, or a Volta folder on the Windows `PATH`) are hidden from it.
 - Non-dry-run: the resolved updater command runs with `-g --enginesNode --jsonUpgraded` to plan candidate versions. Because npm-check-updates evaluates `--enginesNode` against package-file constraints rather than guaranteeing compatibility with the executing runtime, each returned `<name@version>` receives an authoritative `npm install -g [resolution flags...] --dry-run --ignore-scripts --engine-strict -- <name@version>` preflight before installation.
 - A preflight `EBADENGINE` warns and skips that candidate. Other preflight failures are inconclusive and preserve the existing real-install path and diagnostics.
 - Resolution-affecting `NODE_NPM_INSTALL_FLAGS` are retained for the preflight, while engine overrides such as `--force` are excluded. The real install still receives all configured flags unchanged.
