@@ -24,6 +24,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 ### Fixed
 
 - `--log-file` no longer accepts an option as its path. `updates --log-file --dry-run` used to log to a file named `--dry-run` and run real updates; it is now a usage error (exit `2`). Use `./--name` for a file that really starts with `--`.
+- On macOS and Linux, Ctrl+C now stops a tool's own worker processes, not just the tool. Bash starts background commands with Ctrl+C ignored, and everything they start inherits that, so work such as a Homebrew download could carry on after `updates` returned the prompt. A tool now gets up to five seconds to clean up instead of a tenth of a second. SIGTERM, for example from `timeout` or a scheduler, reaches those workers too.
 - `uv` and `mise` no longer fail when a package manager installed the tool and it refuses to update itself, and any other self-update failure no longer stops the tools it manages from being upgraded.
 - `mas` under `--non-interactive` fails with an explanation instead of asking for a password when App Store updates are waiting.
 - `zypper` works under `--non-interactive`: the option used to be placed where zypper rejects it, so every such run failed. Runs that finish but ask for a restart, or that skip a repository, now succeed with a warning.

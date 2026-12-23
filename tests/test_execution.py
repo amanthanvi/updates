@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 """Subprocess regressions using isolated, marker-controlled command stubs."""
+import fcntl
 import json
 import os
 from pathlib import Path
@@ -9,6 +10,7 @@ import signal
 import subprocess
 import sys
 import tempfile
+import termios
 import time
 import unittest
 
@@ -45,6 +47,23 @@ elif name == 'brew':
             if input() != 'confirmed':
                 sys.exit(7)
             (root / 'answered').touch()
+        elif mode in ('nested', 'nested-stubborn', 'cleans-up'):
+            # A worker two levels down, like the ones Homebrew starts.
+            ignore = 'signal.signal(signal.SIGTERM, signal.SIG_IGN); ' if mode == 'nested-stubborn' else ''
+            code = ('import os, pathlib, signal, sys, time; ' + ignore + 'r = pathlib.Path(sys.argv[1]); '
+                    '(r / "child.pid").write_text(str(os.getpid())); (r / "worker.ready").touch(); '
+                    'time.sleep(3); (r / "worker.finished").touch()')
+            subprocess.Popen(['/bin/sh', '-c', '"$0" -c "$1" "$2"; exit', sys.executable, code, str(root)])
+            while not (root / 'worker.ready').exists():
+                time.sleep(.02)
+            (root / 'ready').touch()
+            try:
+                time.sleep(30)
+            except KeyboardInterrupt:
+                if mode == 'cleans-up':
+                    time.sleep(.6)
+                    (root / 'cleaned').touch()
+                sys.exit(130)
         else:
             pause()
 elif name == 'ncu':
@@ -179,7 +198,14 @@ class ExecutionTests(unittest.TestCase):
         path = self.root / name
         return path.read_text() if path.exists() else ''
 
-    def start(self, mode, module, extra=(), tty=None, color=False, tty_streams=('stdout', 'stderr')):
+    def start(self, mode, module, extra=(), tty=None, color=False, tty_streams=('stdout', 'stderr'),
+              controlling=False):
+        def control():
+            # Make the pseudo-terminal deliver Ctrl+C to this session. A test
+            # runner may itself have been started with SIGINT ignored.
+            fcntl.ioctl(0, termios.TIOCSCTTY, 0)
+            signal.signal(signal.SIGINT, signal.SIG_DFL)
+
         env = dict(self.env, PROBE_MODE=mode)
         if color:
             env['TERM'] = 'xterm-256color'
@@ -196,7 +222,8 @@ class ExecutionTests(unittest.TestCase):
                                    ['--only', module] + list(extra), env=env,
                                    stdin=tty if tty is not None else subprocess.DEVNULL,
                                    stdout=streams['stdout'], stderr=streams['stderr'],
-                                   start_new_session=True)
+                                   start_new_session=True,
+                                   preexec_fn=control if tty is not None and controlling else None)
         self.processes.append(process)
         return process
 
@@ -284,6 +311,53 @@ class ExecutionTests(unittest.TestCase):
         self.until(lambda: not self.alive(pid))
         self.until(lambda: not any(self.alive(timer) for timer in self.timer_pids()))
         self.assertNotIn('"ncu"', self.output('calls'))
+
+    def press_ctrl_c(self, mode):
+        """Type Ctrl+C on a real terminal while a tool and its worker run."""
+        master, slave = pty.openpty()
+        try:
+            process = self.start(mode, 'brew,node', tty=slave, controlling=True)
+            os.close(slave)
+            slave = None
+            self.until(lambda: (self.root / 'ready').exists())
+            started = time.monotonic()
+            os.write(master, b'\x03')
+            # Drain the terminal: an unread pseudo-terminal can block its writer.
+            while process.poll() is None and time.monotonic() - started < 9:
+                if select.select([master], [], [], .05)[0]:
+                    try:
+                        os.read(master, 4096)
+                    except OSError:
+                        time.sleep(.05)
+            self.assertEqual(process.wait(timeout=1), 130)
+            return time.monotonic() - started
+        finally:
+            os.close(master)
+            if slave is not None:
+                os.close(slave)
+
+    def test_ctrl_c_stops_a_tools_own_workers(self):
+        elapsed = self.press_ctrl_c('nested')
+        self.assertLess(elapsed, 2.5)
+        self.assertFalse(self.alive(int(self.output('child.pid'))), 'The worker outlived updates')
+        self.assertFalse((self.root / 'worker.finished').exists())
+        self.assertNotIn('"ncu"', self.output('calls'))
+
+    def test_ctrl_c_lets_a_tool_clean_up(self):
+        self.press_ctrl_c('cleans-up')
+        self.assertTrue((self.root / 'cleaned').exists(), 'The tool was killed during its cleanup')
+
+    def test_sigterm_stops_a_tools_own_workers(self):
+        for mode in ('nested', 'nested-stubborn'):
+            with self.subTest(mode=mode):
+                for name in ('ready', 'worker.ready', 'child.pid'):
+                    (self.root / name).unlink(missing_ok=True)
+                process = self.start(mode, 'brew')
+                self.until(lambda: (self.root / 'ready').exists())
+                process.send_signal(signal.SIGTERM)
+                self.assertEqual(process.wait(timeout=5), 143)
+                self.until(lambda: not self.alive(int(self.output('child.pid'))), timeout=1)
+                self.assertFalse((self.root / 'worker.finished').exists())
 
     def test_child_interrupt_status_stops_later_modules(self):
         process = self.start('brew130', 'brew,node')
