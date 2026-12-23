@@ -2704,6 +2704,95 @@ if (Should-RunTest 'native modules continue after one part fails') {
     }
 }
 
+if (Should-RunTest 'native go module detects and updates installed binaries') {
+    Invoke-TestCase 'native go module detects and updates installed binaries' {
+        & {
+            . (Resolve-RepoWindowsPayloadSource -RepoRoot $repoRoot)
+            $script:LogLevelNum = 0
+            $script:Calls = New-Object System.Collections.Generic.List[string]
+            $script:Latest = "example.com/tools v1.10.0`r`nexample.com/current v2.0.0`r`nexample.com/tagged v0.2.0`r`nexample.com/ahead v2.9.0`r`n"
+            function New-GoInfo {
+                param([string]$File, [string]$Package, [string]$Module, [string]$Version, [string]$Sum, [string]$Extra = '')
+                return ("{0}: go1.25.7`r`n`tpath`t{1}`r`n`tmod`t{2}`t{3}`t{4}`r`n`tbuild`t-compiler=gc`r`n{5}" -f $File, $Package, $Module, $Version, $Sum, $Extra)
+            }
+            function Resolve-ApplicationCommand { return 'go' }
+            function Test-Path { return $true }
+            function Invoke-CapturedProcess {
+                param([string]$FilePath, [string[]]$ArgumentList)
+                $stdout = switch ($ArgumentList[0]) {
+                    'env' { if ($ArgumentList[1] -eq 'GOPATH') { 'C:\go' } else { '' } }
+                    'version' {
+                        (New-GoInfo 'C:\go\bin\old.exe' 'example.com/tools/old' 'example.com/tools' 'v1.9.0' 'h1:x=') +
+                        (New-GoInfo 'C:\go\bin\current.exe' 'example.com/current' 'example.com/current' 'v2.0.0' 'h1:x=') +
+                        (New-GoInfo 'C:\go\bin\tagged.exe' 'example.com/tagged' 'example.com/tagged' 'v0.1.0' 'h1:x=' "`tbuild`t-tags=extended,fast`r`n") +
+                        (New-GoInfo 'C:\go\bin\local.exe' 'example.com/local' 'example.com/local' 'v1.0.0' '') +
+                        (New-GoInfo 'C:\go\bin\devel.exe' 'example.com/devel' 'example.com/devel' '(devel)' '') +
+                        (New-GoInfo 'C:\go\bin\commit.exe' 'example.com/commit' 'example.com/commit' 'v1.0.1-0.20250101000000-abcdefabcdef' 'h1:x=') +
+                        (New-GoInfo 'C:\go\bin\ahead.exe' 'example.com/ahead' 'example.com/ahead' 'v3.0.0' 'h1:x=')
+                    }
+                    'list' { $script:Latest }
+                }
+                return [pscustomobject]@{ ExitCode = 0; Stdout = [string]$stdout; Stderr = ''; Output = '' }
+            }
+            function Invoke-LoggedProcess {
+                param([string]$FilePath, [string[]]$ArgumentList = @(), [string]$WorkingDirectory, [switch]$Capture)
+                $script:Calls.Add((@($FilePath) + $ArgumentList) -join ' ')
+                return [pscustomobject]@{ ExitCode = 0; Stdout = ''; Stderr = ''; Output = '' }
+            }
+
+            Assert-Equal -Expected 0 -Actual (Invoke-ModuleGo) -Message 'go should succeed'
+            Assert-Equal -Expected 'go install example.com/tools/old@latest|go install -tags=extended,fast example.com/tagged@latest' -Actual ($script:Calls -join '|') -Message 'only outdated binaries from go install should be updated'
+
+            $script:Calls.Clear()
+            $script:DryRun = $true
+            Assert-Equal -Expected 0 -Actual (Invoke-ModuleGo) -Message 'a go dry run should succeed'
+            Assert-Equal -Expected 0 -Actual $script:Calls.Count -Message 'a go dry run should install nothing'
+            $script:DryRun = $false
+
+            $script:Latest = $script:Latest.Replace('example.com/ahead v2.9.0', 'example.com/ahead ')
+            Assert-Equal -Expected 1 -Actual (Invoke-ModuleGo) -Message 'an unknown newest version should be an error'
+        }
+    }
+}
+
+if (Should-RunTest 'native payload updates gh extensions and standalone AI CLIs') {
+    Invoke-TestCase 'native payload updates gh extensions and standalone AI CLIs' {
+        Invoke-WithTempInstall {
+            param($installRoot)
+            Install-RepoWindowsRuntime -RepoRoot $repoRoot -InstallRoot $installRoot
+            $stubDir = Join-Path $installRoot 'stubs'
+            $npmDir = Join-Path $installRoot 'node-runtime'
+            $log = Join-Path $installRoot 'ai.log'
+            $null = New-Item -ItemType Directory -Path $stubDir -Force
+            $null = New-Item -ItemType Directory -Path (Join-Path $npmDir 'node_modules') -Force
+            Write-CmdStub -Path (Join-Path $stubDir 'gh.cmd') -Lines @(
+                ('echo gh %*>>"{0}"' -f $log),
+                'if "%~2"=="list" echo gh stack'
+            )
+            foreach ($name in @('codex', 'opencode', 'cursor-agent')) {
+                Write-CmdStub -Path (Join-Path $stubDir ($name + '.cmd')) -Lines @(('echo {0} %*>>"{1}"' -f $name, $log))
+            }
+            $arguments = @('--no-self-update', '--only', 'gh,codex,opencode,cursor', '--no-color', '--no-emoji')
+            $result = Invoke-Bootstrap -InstallRoot $installRoot -ArgumentList $arguments -Environment @{ PATH = $stubDir; HOME = $installRoot }
+            Assert-Equal -Expected 0 -Actual $result.ExitCode -Message "the modules should succeed`n$($result.Output)"
+            $calls = @(Get-Content -LiteralPath $log | ForEach-Object { $_.Trim() })
+            Assert-Equal -Expected 'gh extension list|gh extension upgrade --all|codex update|opencode upgrade|cursor-agent update' -Actual ($calls -join '|') -Message 'each tool should run its own updater'
+
+            Move-Item -LiteralPath (Join-Path $stubDir 'codex.cmd') -Destination (Join-Path $npmDir 'codex.cmd')
+            Remove-Item -LiteralPath $log -Force
+            $managed = Invoke-Bootstrap -InstallRoot $installRoot -ArgumentList @('--no-self-update', '--only', 'codex', '--no-color', '--no-emoji') -Environment @{ PATH = $npmDir; HOME = $installRoot }
+            Assert-Equal -Expected 0 -Actual $managed.ExitCode -Message 'a copy npm owns should be skipped'
+            Assert-Match -Text $managed.Output -Pattern 'Skipping codex: installed by npm, which updates it\.' -Message 'the skip should name npm'
+            Assert-True -Condition (-not (Test-Path -LiteralPath $log)) -Message 'codex should not update a copy npm owns'
+
+            Write-Utf8NoBom -Path (Join-Path $stubDir 'codex.cmd') -Content "@echo off`r`necho Error: Could not detect the Codex installation method. 1>&2`r`nexit /b 1`r`n"
+            $unknown = Invoke-Bootstrap -InstallRoot $installRoot -ArgumentList @('--no-self-update', '--only', 'codex', '--no-color', '--no-emoji') -Environment @{ PATH = $stubDir; HOME = $installRoot }
+            Assert-Equal -Expected 0 -Actual $unknown.ExitCode -Message "an unknown Codex install should be skipped`n$($unknown.Output)"
+            Assert-Match -Text $unknown.Output -Pattern '(?m)^==> codex END \(SKIP\)' -Message 'the skip should be visible'
+        }
+    }
+}
+
 if (Should-RunTest 'native payload warns when every module was skipped') {
     Invoke-TestCase 'native payload warns when every module was skipped' {
         Invoke-WithTempInstall {

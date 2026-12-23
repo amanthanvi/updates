@@ -78,7 +78,7 @@ $script:MacosUpdates = $false
 $script:ModuleRegistry = @(
     [ordered]@{ Name = 'brew';   Platforms = @('macos', 'linux'); Default = $true;  Description = 'Update Homebrew formulae (+ optional casks)' },
     [ordered]@{ Name = 'shell';  Platforms = @('macos', 'linux'); Default = $true;  Description = 'Update Oh My Zsh and custom git plugins/themes' },
-    [ordered]@{ Name = 'repos';  Platforms = @('macos', 'linux'); Default = $true;  Description = 'Update aman dev repos under ~/GitRepos' },
+    [ordered]@{ Name = 'repos';  Platforms = @('macos', 'linux'); Default = $true;  Description = 'Update Git repos under ~/GitRepos (aman-*-setup by default)' },
     [ordered]@{ Name = 'linux';  Platforms = @('linux');          Default = $true;  Description = 'Upgrade Linux system packages' },
     [ordered]@{ Name = 'winget'; Platforms = @('windows'); Default = $true; Handler = 'Invoke-ModuleWinget'; Description = 'Upgrade Windows packages via winget' },
     [ordered]@{ Name = 'node'; Platforms = @('macos', 'linux', 'windows'); Default = $true; Handler = 'Invoke-ModuleNode'; Description = 'Upgrade global npm packages via npm-check-updates' },
@@ -88,11 +88,15 @@ $script:ModuleRegistry = @(
     [ordered]@{ Name = 'mas';    Platforms = @('macos');          Default = $false; Description = 'Upgrade Mac App Store apps via mas (opt-in)' },
     [ordered]@{ Name = 'pipx'; Platforms = @('macos', 'linux', 'windows'); Default = $true; Handler = 'Invoke-ModulePipx'; Description = 'Upgrade pipx-managed apps via pipx' },
     [ordered]@{ Name = 'rustup'; Platforms = @('macos', 'linux', 'windows'); Default = $true; Handler = 'Invoke-ModuleRustup'; Description = 'Update Rust toolchains via rustup' },
+    [ordered]@{ Name = 'gh'; Platforms = @('macos', 'linux', 'windows'); Default = $true; Handler = 'Invoke-ModuleGh'; Description = 'Upgrade GitHub CLI extensions' },
     [ordered]@{ Name = 'claude'; Platforms = @('macos', 'linux', 'windows'); Default = $true; Handler = 'Invoke-ModuleClaude'; Description = 'Update Claude Code CLI' },
+    [ordered]@{ Name = 'codex'; Platforms = @('macos', 'linux', 'windows'); Default = $true; Handler = 'Invoke-ModuleCodex'; Description = 'Update Codex CLI' },
+    [ordered]@{ Name = 'opencode'; Platforms = @('macos', 'linux', 'windows'); Default = $true; Handler = 'Invoke-ModuleOpenCode'; Description = 'Update OpenCode CLI' },
+    [ordered]@{ Name = 'cursor'; Platforms = @('macos', 'linux', 'windows'); Default = $true; Handler = 'Invoke-ModuleCursor'; Description = 'Update Cursor CLI (cursor-agent)' },
     [ordered]@{ Name = 'pi'; Platforms = @('macos', 'linux', 'windows'); Default = $true; Handler = 'Invoke-ModulePi'; Description = 'Update pi AI CLI and extensions via pi update --all' },
     [ordered]@{ Name = 'skills'; Platforms = @('macos', 'linux', 'windows'); Default = $true; Handler = 'Invoke-ModuleSkills'; Description = 'Update global agent skills via the skills CLI' },
     [ordered]@{ Name = 'mise';   Platforms = @('macos', 'linux'); Default = $true; Description = 'Update mise and upgrade installed tools' },
-    [ordered]@{ Name = 'go'; Platforms = @('macos', 'linux', 'windows'); Default = $true; Handler = 'Invoke-ModuleGo'; Description = 'Update Go binaries from GO_BINARIES config' },
+    [ordered]@{ Name = 'go'; Platforms = @('macos', 'linux', 'windows'); Default = $true; Handler = 'Invoke-ModuleGo'; Description = 'Update binaries installed with go install (or listed in GO_BINARIES)' },
     [ordered]@{ Name = 'macos';  Platforms = @('macos');          Default = $false; Description = 'List available macOS software updates (opt-in)' }
 )
 
@@ -1399,36 +1403,188 @@ function Invoke-ModuleRustup {
     return 0
 }
 
+# One object per binary in the Go bin directory that go install fetched. A
+# checksum marks those; without one, the binary was built from local source. A
+# version with a "-" is one chosen commit or prerelease, which @latest could
+# downgrade.
+function Get-GoInstalledBinaries {
+    param([string]$Go)
+
+    $binDir = (Invoke-CapturedProcess -FilePath $Go -ArgumentList @('env', 'GOBIN')).Stdout.Trim()
+    if (-not $binDir) {
+        $goPath = (Invoke-CapturedProcess -FilePath $Go -ArgumentList @('env', 'GOPATH')).Stdout.Trim()
+        if (-not $goPath) { return }
+        $binDir = Join-Path $goPath.Split([System.IO.Path]::PathSeparator)[0] 'bin'
+    }
+    if (-not (Test-Path -LiteralPath $binDir -PathType Container)) { return }
+
+    $info = (Invoke-CapturedProcess -FilePath $Go -ArgumentList @('version', '-m', $binDir)).Stdout
+    foreach ($block in [regex]::Split($info, '(?m)^(?=[^\t\r\n])')) {
+        if ($block -notmatch '(?m)^\tpath\t(\S+)') { continue }
+        $package = $Matches[1]
+        if ($block -notmatch '(?m)^\tmod\t(\S+)\t(v[^\s-]+)\th1:') { continue }
+        $module = $Matches[1]
+        $version = $Matches[2]
+        $tags = if ($block -match '(?m)^\tbuild\t-tags=(\S+)') { $Matches[1] } else { '' }
+        [pscustomobject]@{ Package = $package; Module = $module; Version = $version; Tags = $tags }
+    }
+}
+
+# The newest version of each module, keyed by module path.
+function Get-GoLatestVersions {
+    param([string]$Go, [string[]]$Modules)
+
+    $queries = @($Modules | Select-Object -Unique | ForEach-Object { '{0}@latest' -f $_ })
+    $result = Invoke-CapturedProcess -FilePath $Go -ArgumentList (@('list', '-m', '-e', '-f', '{{.Path}} {{.Version}}') + $queries)
+    $latest = @{}
+    foreach ($line in ($result.Stdout -split "`r?`n")) {
+        $parts = $line.Split(' ')
+        if ($parts.Count -eq 2 -and $parts[1]) { $latest[$parts[0]] = $parts[1] }
+    }
+    return $latest
+}
+
+function Test-GoVersionNewer {
+    param([string]$Installed, [string]$Latest)
+
+    $pattern = '^v(\d+\.\d+\.\d+)(?:\+incompatible)?$'
+    if ($Installed -notmatch $pattern) { return $false }
+    $installedVersion = [version]$Matches[1]
+    if ($Latest -notmatch $pattern) { return $false }
+    return ([version]$Matches[1] -gt $installedVersion)
+}
+
 function Invoke-ModuleGo {
     $go = Resolve-ApplicationCommand @('go.exe', 'go')
     if (-not $go) {
         return (Resolve-MissingDependency -ModuleName 'go' -Detail 'go not found.')
     }
-    if ([string]::IsNullOrWhiteSpace($script:GoBinaries)) {
-        return (Resolve-MissingDependency -ModuleName 'go' -Detail 'GO_BINARIES not configured.')
-    }
-
-    $specs = New-Object System.Collections.Generic.List[string]
-    foreach ($entry in (Split-ModuleList -Value $script:GoBinaries)) {
-        if ($entry -match '@') {
-            $specs.Add($entry)
-        } else {
-            $specs.Add(('{0}@latest' -f $entry))
-        }
-    }
-    if ($specs.Count -eq 0) {
-        return (Resolve-MissingDependency -ModuleName 'go' -Detail 'GO_BINARIES is empty.')
-    }
 
     $failed = $false
-    foreach ($spec in $specs) {
-        $result = Invoke-LoggedProcess -FilePath $go -ArgumentList @('install', $spec)
+    if (-not [string]::IsNullOrWhiteSpace($script:GoBinaries)) {
+        $specs = @(Split-ModuleList -Value $script:GoBinaries | ForEach-Object { if ($_ -match '@') { $_ } else { '{0}@latest' -f $_ } })
+        if ($specs.Count -eq 0) {
+            return (Resolve-MissingDependency -ModuleName 'go' -Detail 'GO_BINARIES is empty.')
+        }
+        foreach ($spec in $specs) {
+            $result = Invoke-LoggedProcess -FilePath $go -ArgumentList @('install', $spec)
+            if ($result.ExitCode -ne 0) {
+                Write-ErrorLine ("go: install failed: {0}" -f $spec)
+                $failed = $true
+            }
+        }
+        return [int]$failed
+    }
+
+    $binaries = @(Get-GoInstalledBinaries -Go $go)
+    if ($binaries.Count -eq 0) {
+        return (Resolve-MissingDependency -ModuleName 'go' -Detail 'no binaries installed with go install found.')
+    }
+    if ($script:DryRun) {
+        foreach ($binary in $binaries) {
+            Write-LogLine ('DRY RUN: go install {0}@latest (if newer than {1})' -f $binary.Package, $binary.Version)
+        }
+        return 0
+    }
+    $latest = Get-GoLatestVersions -Go $go -Modules @($binaries | ForEach-Object { $_.Module })
+    foreach ($binary in $binaries) {
+        if (-not $latest.ContainsKey($binary.Module)) {
+            Write-ErrorLine ('go: could not find the latest version of {0}' -f $binary.Module)
+            $failed = $true
+            continue
+        }
+        if (-not (Test-GoVersionNewer -Installed $binary.Version -Latest $latest[$binary.Module])) { continue }
+        $arguments = @('install')
+        if ($binary.Tags) { $arguments += ('-tags={0}' -f $binary.Tags) }
+        $arguments += ('{0}@latest' -f $binary.Package)
+        $result = Invoke-LoggedProcess -FilePath $go -ArgumentList $arguments
         if ($result.ExitCode -ne 0) {
-            Write-ErrorLine ("go: install failed: {0}" -f $spec)
+            Write-ErrorLine ('go: install failed: {0}@latest' -f $binary.Package)
             $failed = $true
         }
     }
     return [int]$failed
+}
+
+function Invoke-ModuleGh {
+    $gh = Resolve-ApplicationCommand @('gh.exe', 'gh')
+    if (-not $gh) {
+        return (Resolve-MissingDependency -ModuleName 'gh' -Detail 'gh not found.')
+    }
+    $list = Invoke-CapturedProcess -FilePath $gh -ArgumentList @('extension', 'list')
+    if ($list.ExitCode -ne 0) {
+        return (Resolve-MissingDependency -ModuleName 'gh' -Detail 'could not list extensions (gh auth status may explain why).')
+    }
+    if ([string]::IsNullOrWhiteSpace($list.Stdout)) {
+        $script:ModuleSkipReason = 'no gh extensions installed'
+        Write-LogLine 'Skipping gh: no gh extensions installed.'
+        return 2
+    }
+    $result = Invoke-LoggedProcess -FilePath $gh -ArgumentList @('extension', 'upgrade', '--all')
+    if ($result.ExitCode -ne 0) {
+        Write-ErrorLine 'gh: extension upgrade failed'
+        return 1
+    }
+    return 0
+}
+
+# Name the package manager that owns a command, judged by its path, or ''. That
+# manager updates it, so its own updater must not.
+function Get-CommandManager {
+    param([string]$Path)
+
+    $managers = [ordered]@{
+        '.bun' = 'Bun'; 'pnpm' = 'pnpm'; 'node_modules' = 'npm'; 'npm' = 'npm'; 'scoop' = 'Scoop'
+        'WinGet' = 'winget'; 'chocolatey' = 'Chocolatey'; 'mise' = 'mise'
+    }
+    $folder = Split-Path -Parent $Path
+    $names = $folder -split '[\\/]'
+    foreach ($name in $managers.Keys) {
+        if ($names -contains $name) { return $managers[$name] }
+    }
+    # npm puts its launchers next to the node_modules folder they start.
+    if ([System.IO.Path]::GetExtension($Path) -in @('.cmd', '.ps1') -and (Test-Path -LiteralPath (Join-Path $folder 'node_modules') -PathType Container)) {
+        return 'npm'
+    }
+    return ''
+}
+
+function Update-StandaloneCli {
+    param([string]$ModuleName, [string]$Command, [string[]]$ArgumentList)
+
+    $path = Resolve-ApplicationCommand @(($Command + '.exe'), ($Command + '.cmd'), $Command)
+    if (-not $path) {
+        return (Resolve-MissingDependency -ModuleName $ModuleName -Detail ('{0} not found.' -f $Command))
+    }
+    $manager = Get-CommandManager -Path $path
+    if ($manager) {
+        $script:ModuleSkipReason = 'installed by {0}, which updates it' -f $manager
+        Write-LogLine ('Skipping {0}: {1}.' -f $ModuleName, $script:ModuleSkipReason)
+        return 2
+    }
+    $result = Invoke-LoggedProcess -FilePath $path -ArgumentList $ArgumentList
+    if ($result.ExitCode -ne 0) {
+        if ($result.Output -match 'Could not detect the Codex installation method') {
+            $script:ModuleSkipReason = 'Codex cannot tell how it was installed; update it the same way'
+            Write-LogLine ('Skipping {0}: {1}.' -f $ModuleName, $script:ModuleSkipReason)
+            return 2
+        }
+        Write-ErrorLine ('{0}: update failed' -f $ModuleName)
+        return 1
+    }
+    return 0
+}
+
+function Invoke-ModuleCodex {
+    return (Update-StandaloneCli -ModuleName 'codex' -Command 'codex' -ArgumentList @('update'))
+}
+
+function Invoke-ModuleOpenCode {
+    return (Update-StandaloneCli -ModuleName 'opencode' -Command 'opencode' -ArgumentList @('upgrade'))
+}
+
+function Invoke-ModuleCursor {
+    return (Update-StandaloneCli -ModuleName 'cursor' -Command 'cursor-agent' -ArgumentList @('update'))
 }
 
 function Invoke-ModuleClaude {
