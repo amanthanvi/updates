@@ -7,6 +7,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [2.3.2] - 2026-12-23
+
+### Fixed
+
+- On macOS and Linux, Ctrl+C now stops a tool's own worker processes, not just the tool. Bash starts background commands with Ctrl+C ignored, and everything they start inherits that, so work such as a Homebrew download could carry on after `updates` returned the prompt. A tool now gets up to five seconds to clean up instead of a tenth of a second. SIGTERM, for example from `timeout` or a scheduler, reaches those workers too.
+- On Linux, about 1 run in 25 kept a pipeline such as `updates | tee log` open for up to 30 seconds after finishing, because the timer behind the `still running` messages was left holding it.
+
 ## [2.3.1] - 2026-12-23
 
 ### Added

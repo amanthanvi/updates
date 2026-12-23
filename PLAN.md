@@ -1,3 +1,19 @@
+# Release preparation: v2.3.2
+
+- [x] Include the cancellation and pipeline fixes from #32.
+- [x] Align Unix/Windows versions, installer defaults, self-update test fixtures, README, SPEC, and the dated changelog for v2.3.2.
+- Release gates: `./scripts/release.sh 2.3.2`, green cross-platform CI, and the existing GitHub release workflow's artifact and attestation verification.
+
+---
+
+# Fix: Ctrl+C stops a tool's own workers
+
+- [x] Start commands with SIGINT at its default (`/bin/zsh` resets it where Bash 3.2 cannot).
+- [x] On cancellation, stop the tool's whole process tree: up to 5 seconds of its own cleanup after Ctrl+C, then SIGTERM, then SIGKILL.
+- [x] Tests: a real pseudo-terminal Ctrl+C with a nested worker, a tool that needs time to clean up, and SIGTERM with a worker that ignores it.
+
+---
+
 # Release preparation: v2.3.1
 
 - [x] Include the `--log-file`, module, self-update, and native Windows fixes from #26 to #30.

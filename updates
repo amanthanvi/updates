@@ -9,7 +9,7 @@ unset CDPATH
 # SECTION: globals — version, state variables, module registry
 ###############################################################################
 
-UPDATES_VERSION="2.3.1"
+UPDATES_VERSION="2.3.2"
 
 SCRIPT_NAME="$(basename "$0")"
 
@@ -72,7 +72,10 @@ GIT_POST_PULL_DETAIL=""
 MODULE_WARNING_COUNT=0
 MODULE_LAST_WARNING=""
 STRICT_STOPPED=0
+# Everything we started, and the subset that is a tool rather than a helper.
 COMMAND_PIDS=()
+COMMAND_TOOL_PIDS=()
+SIGINT_IGNORED=0
 COMMAND_TEMPS=()
 
 COLOR_STDOUT=0
@@ -751,6 +754,11 @@ command_forget_pid() {
 		[ "$pid" = "$target" ] || remaining+=("$pid")
 	done
 	COMMAND_PIDS=(${remaining[@]+"${remaining[@]}"})
+	remaining=()
+	for pid in ${COMMAND_TOOL_PIDS[@]+"${COMMAND_TOOL_PIDS[@]}"}; do
+		[ "$pid" = "$target" ] || remaining+=("$pid")
+	done
+	COMMAND_TOOL_PIDS=(${remaining[@]+"${remaining[@]}"})
 }
 
 command_temp_dir() {
@@ -770,22 +778,33 @@ command_remove_temp() {
 	COMMAND_TEMPS=(${remaining[@]+"${remaining[@]}"})
 }
 
-# A background run sees the mode set by whatever owns the terminal, such as an
-# idle zsh prompt with echo and line editing off. Succeeds only when ps shows
-# another process group in the terminal's foreground.
-command_in_background_job() {
+# Print "foreground" or "background" for this run's place in its terminal, or
+# nothing when it has none.
+terminal_job() {
 	local groups="" tpgid="" pgid=""
-	groups="$(ps -o tpgid= -o pgid= -p "$$" 2>/dev/null)" || return 1
+	groups="$(ps -o tpgid= -o pgid= -p "$$" 2>/dev/null)" || groups=""
+	if [ -z "$groups" ] && { read -r groups <"/proc/$$/stat"; } 2>/dev/null; then
+		# On Linux ps can be missing, or be a BusyBox that cannot tell. After
+		# the command name: state, parent, group, session, terminal, and the
+		# group in the terminal's foreground.
+		read -r _ _ pgid _ _ tpgid _ <<<"${groups##*) }" || true
+		groups="${tpgid} ${pgid}"
+	fi
+	[ -n "$groups" ] || return 0
 	read -r tpgid pgid <<<"$groups" || true
 	# Accept only two positive group IDs; no terminal shows as 0 or -1.
 	case "${tpgid}:${pgid}" in
 	[1-9]*:[1-9]*) ;;
-	*) return 1 ;;
+	*) return 0 ;;
 	esac
 	case "${tpgid}${pgid}" in
-	*[!0-9]*) return 1 ;;
+	*[!0-9]*) return 0 ;;
 	esac
-	[ "$tpgid" != "$pgid" ]
+	if [ "$tpgid" = "$pgid" ]; then
+		stdout_print foreground
+	else
+		stdout_print background
+	fi
 }
 
 command_heartbeat() {
@@ -800,7 +819,9 @@ command_heartbeat() {
 	# An interruptible wait lets the parent reap this helper immediately.
 	trap '[ -z "$timer" ] || { kill "$timer" 2>/dev/null; wait "$timer" 2>/dev/null; }; exit 0' TERM INT
 	while :; do
-		sleep "$interval" &
+		# Detached from our output: a timer that outlives this helper must not
+		# hold a pipeline reading it open for the rest of the interval.
+		sleep "$interval" >/dev/null 2>&1 3<&- 4>&- 5>&- 6>&- &
 		timer=$!
 		wait "$timer" || return 0
 		timer=""
@@ -821,7 +842,9 @@ command_heartbeat() {
 			# previous one ended. sudo's own pseudo-terminal also keeps the
 			# terminal raw while its command runs.
 			*[[:space:]]-icanon[[:space:]]* | *[[:space:]]-echo[[:space:]]*)
-				command_in_background_job || continue
+				# A background run sees the mode set by whatever owns the
+				# terminal, such as an idle zsh prompt.
+				[ "$(terminal_job)" = background ] || continue
 				;;
 			esac
 			if [ "$hint_due" -eq 1 ]; then
@@ -858,6 +881,21 @@ command_wait() {
 	return "$status"
 }
 
+# Become the command, with Ctrl+C working again. Bash starts a background command
+# with SIGINT ignored, and every process that command starts inherits this, so
+# Ctrl+C would stop updates while a tool's own workers kept going.
+exec_interruptible() {
+	trap - EXIT INT TERM
+	# Bash before 4.3 (macOS has 3.2) cannot reset a signal it was started
+	# ignoring, but the zsh that macOS ships can. PATH is passed along because
+	# /etc/zshenv may change it.
+	if [ "$SIGINT_IGNORED" -eq 0 ] && [ "$((BASH_VERSINFO[0] * 100 + BASH_VERSINFO[1]))" -lt 403 ] && [ -x /bin/zsh ]; then
+		# shellcheck disable=SC2016 # zsh expands these
+		exec /bin/zsh -fc 'trap - INT; PATH="$1"; shift; exec "$@"' updates "$PATH" "$@"
+	fi
+	exec "$@"
+}
+
 command_execute() {
 	local label="$1" child
 	shift
@@ -866,9 +904,10 @@ command_execute() {
 	# for an asynchronous command. Leave job control off to retain the TTY.
 	# Close our private descriptors: a tool's background process that kept
 	# them would hold a pipeline reading our output open after we exit.
-	"$@" <&0 3<&- 4>&- 5>&- 6>&- &
+	exec_interruptible "$@" <&0 3<&- 4>&- 5>&- 6>&- &
 	child=$!
 	COMMAND_PIDS+=("$child")
+	COMMAND_TOOL_PIDS+=("$child")
 	command_wait "$child" "$label"
 }
 
@@ -3952,9 +3991,10 @@ module_python() {
 		while [ "$next" -lt "${#packages[@]}" ] && [ "${#pids[@]}" -lt "$PARALLEL" ]; do
 			pkg="${packages[$next]}"
 			COMMAND_PROGRESS_STYLE='command' command_progress "python: installing $pkg"
-			"${pip_install_args[@]}" "$pkg" </dev/null >"${pip_log_dir}/${pkg}.log" 2>&1 3<&- 4>&- 5>&- 6>&- &
+			exec_interruptible "${pip_install_args[@]}" "$pkg" </dev/null >"${pip_log_dir}/${pkg}.log" 2>&1 3<&- 4>&- 5>&- 6>&- &
 			child=$!
 			COMMAND_PIDS+=("$child")
+			COMMAND_TOOL_PIDS+=("$child")
 			pids+=("$child")
 			pid_pkgs+=("$pkg")
 			next=$((next + 1))
@@ -4497,23 +4537,95 @@ run_selected_modules() {
 	return 0
 }
 
-command_cleanup() {
-	local pid path
-	for pid in ${COMMAND_PIDS[@]+"${COMMAND_PIDS[@]}"}; do
-		kill "$pid" 2>/dev/null || true
-	done
-	if [ "${#COMMAND_PIDS[@]}" -gt 0 ]; then
-		# Give helpers time to reap their timer before escalating.
-		sleep 0.1 &
-		local grace=$!
-		wait "$grace" 2>/dev/null || true
+# Print "<pid> <parent pid>" for every process. A small Linux system may have
+# no ps, but it has /proc.
+process_parents() {
+	if [ -r /proc/self/stat ]; then
+		cat /proc/[0-9]*/stat 2>/dev/null | sed -nE 's/^([0-9]+) .*\) [A-Za-z] ([0-9]+) .*$/\1 \2/p'
+	else
+		ps -A -o pid= -o ppid= 2>/dev/null
 	fi
-	# Cancellation must not wait indefinitely for a tool ignoring SIGTERM.
+}
+
+# Print those of the given tools that still run, and every process below them.
+# A tool is our own child; another process that got its PID later is not.
+process_tree() {
+	process_parents | awk -v self="$$" -v roots="$*" '
+		{ parent[$1] = $2; children[$2] = children[$2] " " $1 }
+		END {
+			count = split(roots, root, " ")
+			for (i = 1; i <= count; i++) if (NR == 0 || parent[root[i]] == self) queue[++last] = root[i]
+			for (i = 1; i <= last; i++) {
+				print queue[i]
+				added = split(children[queue[i]], found, " ")
+				for (j = 1; j <= added; j++) queue[++last] = found[j]
+			}
+		}
+	'
+}
+
+process_running() {
+	local stat=""
+	kill -0 "$1" 2>/dev/null || return 1
+	# In a container whose first process does not reap, an exited process stays
+	# in the list as a zombie.
+	{ read -r stat <"/proc/$1/stat"; } 2>/dev/null || return 0
+	case "${stat##*) }" in Z* | X*) return 1 ;; esac
+}
+
+# Wait up to <tenths of a second> for the processes in STOPPING to exit. Drop
+# each one that has, so that a later signal cannot reach a reused PID.
+wait_for_exit() {
+	local tenths="$1" pid
+	local -a running=()
+	while :; do
+		running=()
+		for pid in ${STOPPING[@]+"${STOPPING[@]}"}; do
+			! process_running "$pid" || running+=("$pid")
+		done
+		STOPPING=(${running[@]+"${running[@]}"})
+		[ "${#STOPPING[@]}" -gt 0 ] || return 0
+		[ "$tenths" -gt 0 ] || return 1
+		sleep 0.1
+		tenths=$((tenths - 1))
+	done
+}
+
+# command_cleanup [terminal]: "terminal" after a signal that Ctrl+C may have
+# sent to the tools as well.
+command_cleanup() {
+	local source="${1:-}" pid path
+	local -a tree=() helpers=() STOPPING=()
+	if [ "${#COMMAND_TOOL_PIDS[@]}" -gt 0 ]; then
+		# Look now: once a parent exits, its children no longer point to it.
+		while IFS= read -r pid; do
+			tree+=("$pid")
+		done < <(process_tree "${COMMAND_TOOL_PIDS[@]}")
+	fi
 	for pid in ${COMMAND_PIDS[@]+"${COMMAND_PIDS[@]}"}; do
-		kill -KILL "$pid" 2>/dev/null || true
+		contains_word "$pid" ${COMMAND_TOOL_PIDS[@]+"${COMMAND_TOOL_PIDS[@]}"} || helpers+=("$pid")
+	done
+	if [ "${#helpers[@]}" -gt 0 ]; then
+		kill "${helpers[@]}" 2>/dev/null || true
+		STOPPING=("${helpers[@]}")
+		# A helper blocked on a full pipe cannot act on SIGTERM.
+		wait_for_exit 1 || kill -KILL "${STOPPING[@]}" 2>/dev/null || true
+	fi
+	STOPPING=(${tree[@]+"${tree[@]}"})
+	if ! wait_for_exit 0; then
+		# The terminal already sent Ctrl+C to the tool and its workers. Give
+		# them time to clean up, as they would have without updates.
+		if [ "$source" != terminal ] || [ "$(terminal_job)" != foreground ] || ! wait_for_exit 50; then
+			kill "${STOPPING[@]}" 2>/dev/null || true
+			# Cancellation must not wait forever for a tool ignoring SIGTERM.
+			wait_for_exit 20 || kill -KILL "${STOPPING[@]}" 2>/dev/null || true
+		fi
+	fi
+	for pid in ${COMMAND_PIDS[@]+"${COMMAND_PIDS[@]}"}; do
 		wait "$pid" 2>/dev/null || true
 	done
 	COMMAND_PIDS=()
+	COMMAND_TOOL_PIDS=()
 	for path in ${COMMAND_TEMPS[@]+"${COMMAND_TEMPS[@]}"}; do rm -rf -- "$path"; done
 	COMMAND_TEMPS=()
 }
@@ -4521,7 +4633,7 @@ command_cleanup() {
 on_interrupt() {
 	local code="$1" sig="$2"
 	trap '' INT TERM
-	command_cleanup
+	command_cleanup "${3:-}"
 	err "Interrupted ($sig)." 1>&5 2>&6
 	exit "$code"
 }
@@ -4575,7 +4687,10 @@ main() {
 	require_supported_platform
 	validate_only_modules_supported
 
-	trap 'on_interrupt 130 SIGINT' INT
+	trap 'on_interrupt 130 SIGINT terminal' INT
+	# Bash cannot trap a signal it was started ignoring, for example by a script
+	# that runs "updates &". Commands should then ignore it too.
+	[ -n "$(trap -p INT)" ] || SIGINT_IGNORED=1
 	trap 'on_interrupt 143 SIGTERM' TERM
 	trap command_cleanup EXIT
 
