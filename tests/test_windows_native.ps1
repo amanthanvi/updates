@@ -17,8 +17,8 @@ if (-not $IsWindows) {
 Remove-Item Env:CI -ErrorAction SilentlyContinue
 
 $repoRoot = (Resolve-Path (Join-Path $PSScriptRoot '..')).Path
-$currentReleaseVersion = '2.3.2'
-$previousReleaseVersion = '2.3.1'
+$currentReleaseVersion = '2.4.0'
+$previousReleaseVersion = '2.3.2'
 
 function Should-RunTest {
     param(
@@ -553,6 +553,99 @@ while (`$true) {
             Assert-Equal -Expected 0 -Actual $result.helper_exit -Message 'signal helper should succeed for Ctrl+Break'
             Assert-Equal -Expected 'ok' -Actual $result.status -Message 'Ctrl+Break signal helper status mismatch'
             Assert-Equal -Expected 130 -Actual $result.child_exit -Message 'bootstrap should exit 130 on Ctrl+Break'
+        }
+    }
+}
+
+if (Should-RunTest 'native payload ends a batch-file tool on Ctrl+C') {
+    Invoke-TestCase 'native payload ends a batch-file tool on Ctrl+C' {
+        Invoke-WithTempInstall {
+            param($installRoot)
+
+            Install-RepoWindowsRuntime -RepoRoot $repoRoot -InstallRoot $installRoot
+            $stubDir = Join-Path $installRoot 'stubs'
+            $null = New-Item -ItemType Directory -Path $stubDir -Force
+            $readyPath = Join-Path $installRoot 'batch-ready.txt'
+            Write-CmdStub -Path (Join-Path $stubDir 'pipx.cmd') -Lines @(
+                'if not "%~1"=="upgrade-all" exit /b 0',
+                ('echo x>"{0}"' -f $readyPath),
+                '%SystemRoot%\System32\ping.exe -n 60 127.0.0.1 >nul',
+                ('echo x>"{0}"' -f (Join-Path $installRoot 'continued.txt'))
+            )
+            # Only the stub may be found, and pwsh for the helper.
+            $oldPath = $env:PATH
+            try {
+                $env:PATH = $stubDir + ';' + (Split-Path -Parent (Get-PwshPath))
+                $result = Invoke-WindowsSignalCase -InstallRoot $installRoot -SignalType CtrlC -ReadyPath $readyPath -BootstrapArguments '--only pipx'
+            } finally {
+                $env:PATH = $oldPath
+            }
+            Assert-Equal -Expected 'ok' -Actual $result.status -Message ('Ctrl+C should end the run: {0}' -f $result.message)
+            Assert-Equal -Expected 130 -Actual $result.child_exit -Message 'the run should exit 130'
+            $left = @(Get-CimInstance -ClassName Win32_Process -Filter "Name = 'cmd.exe'" | Where-Object { $_.CommandLine -and $_.CommandLine.Contains($stubDir) })
+            Assert-Equal -Expected 0 -Actual $left.Count -Message 'no cmd.exe should wait at a hidden question'
+            Assert-True -Condition (-not (Test-Path -LiteralPath (Join-Path $installRoot 'continued.txt'))) -Message 'the batch file should not carry on'
+        }
+    }
+}
+
+if (Should-RunTest 'native payload ends a batch-file tool when it is killed') {
+    Invoke-TestCase 'native payload ends a batch-file tool when it is killed' {
+        # PowerShell kills a program whose output it captures on Ctrl+C.
+        Invoke-WithTempInstall {
+            param($installRoot)
+
+            Install-RepoWindowsRuntime -RepoRoot $repoRoot -InstallRoot $installRoot
+            $stubDir = Join-Path $installRoot 'stubs'
+            $null = New-Item -ItemType Directory -Path $stubDir -Force
+            $readyPath = Join-Path $installRoot 'batch-ready.txt'
+            Write-CmdStub -Path (Join-Path $stubDir 'pipx.cmd') -Lines @(
+                'if not "%~1"=="upgrade-all" exit /b 0',
+                ('echo x>"{0}"' -f $readyPath),
+                '%SystemRoot%\System32\ping.exe -n 60 127.0.0.1 >nul'
+            )
+            $process = Start-BootstrapProcess -InstallRoot $installRoot -ArgumentList @('--no-self-update', '--only', 'pipx', '--no-color', '--no-emoji') -Environment @{ PATH = $stubDir; HOME = $installRoot }
+            try {
+                Wait-ForCondition -Predicate { Test-Path -LiteralPath $readyPath } -TimeoutMs 30000
+            } finally {
+                $process.Kill()
+            }
+            $isRunning = { @(Get-CimInstance -ClassName Win32_Process -Filter "Name = 'cmd.exe'" | Where-Object { $_.CommandLine -and $_.CommandLine.Contains($stubDir) }).Count -gt 0 }
+            Wait-ForCondition -Predicate { -not (& $isRunning) } -TimeoutMs 5000 -FailureMessage 'the batch file outlived updates'
+        }
+    }
+}
+
+if (Should-RunTest 'updates.ps1 leaves nothing behind in a PowerShell session') {
+    Invoke-TestCase 'updates.ps1 leaves nothing behind in a PowerShell session' {
+        Invoke-WithTempInstall {
+            param($installRoot)
+
+            Install-RepoWindowsRuntime -RepoRoot $repoRoot -InstallRoot $installRoot
+            $stubDir = Join-Path $installRoot 'stubs'
+            $null = New-Item -ItemType Directory -Path $stubDir -Force
+            Write-CmdStub -Path (Join-Path $stubDir 'pipx.cmd') -Lines @('exit /b 0')
+            Write-CmdStub -Path (Join-Path $stubDir 'rustup.cmd') -Lines @('exit /b 0')
+            $environment = @{ PATH = $stubDir; HOME = $installRoot; UPDATES_RUN_LOCK_PID = $null }
+            $run = "-NoProfile -File '{0}' --no-self-update --only pipx --no-color --no-emoji" -f (Join-Path $installRoot 'updates.ps1')
+            $payload = Join-Path $installRoot (Join-Path 'versions' (Join-Path $currentReleaseVersion 'updates-main.ps1'))
+            # The payload alone, because older bootstraps start it in the session.
+            $script = @(
+                "& '$(Join-Path $installRoot 'updates.ps1')' --no-self-update --only pipx --no-color -- | Out-Null",
+                '"usage=$LASTEXITCODE"',
+                "& '$(Join-Path $installRoot 'updates.ps1')' --dry-run --only pipx,rustup --no-color | Select-String 'START' -NoEmphasis",
+                '"list=$LASTEXITCODE"',
+                "& '$payload' -CliArgs @('--no-self-update', '--only', 'pipx', '--no-color', '--no-emoji')",
+                '"first=$LASTEXITCODE lock=$env:UPDATES_RUN_LOCK_PID own=$env:UPDATES_OWN_PROCESS"',
+                '$env:UPDATES_RUN_LOCK_PID = $null',
+                "& '$(Get-PwshPath)' $run",
+                '"second=$LASTEXITCODE types=$(@(''UpdatesBootstrapConsoleSignals'' -as [type]).Where({ $_ }).Count)"'
+            ) -join '; '
+            $result = Invoke-ProcessCapture -FilePath (Get-PwshPath) -ArgumentList @('-NoLogo', '-NoProfile', '-Command', $script) -WorkingDirectory $installRoot -Environment $environment
+            Assert-Match -Text $result.Stdout -Pattern '(?m)^usage=0\r?$' -Message "a run from a session should work`n$($result.Output)"
+            Assert-Match -Text $result.Stdout -Pattern '(?ms)^==> pipx START.*^==> rustup START.*^list=0\r?$' -Message "a list typed without quotes should work`n$($result.Output)"
+            Assert-Match -Text $result.Stdout -Pattern '(?m)^first=0 lock= own=\r?$' -Message "the session should not keep the lock`n$($result.Output)"
+            Assert-Match -Text $result.Stdout -Pattern '(?m)^second=0 types=0\r?$' -Message "another run should start, and no Ctrl+C handler should remain`n$($result.Output)"
         }
     }
 }
@@ -1203,7 +1296,7 @@ if (Should-RunTest 'native payload treats empty Bun globals as up to date') {
             $environment.BUN_STUB_ERROR = 'error: registry unreachable'
             $result = Invoke-Bootstrap -InstallRoot $installRoot -ArgumentList @('--no-self-update', '--only', 'bun', '--no-color', '--no-emoji') -Environment $environment
             Assert-Equal -Expected 1 -Actual $result.ExitCode -Message 'other bun update errors should still fail'
-            Assert-Match -Text $result.Stdout -Pattern 'bun: global upgrade failed' -Message 'other bun update errors should be explicit'
+            Assert-Match -Text $result.Stderr -Pattern '(?m)^ERROR: bun: global upgrade failed\r?$' -Message 'other bun update errors should be explicit, on stderr'
         }
     }
 }
@@ -2700,6 +2793,363 @@ if (Should-RunTest 'native modules continue after one part fails') {
             $script:Reply = { param($Command) 0 }
             Assert-Equal -Expected 0 -Actual (Invoke-ModuleClaude) -Message 'claude should succeed'
             Assert-Equal -Expected 'claude install stable' -Actual ($script:Calls -join '|') -Message 'CLAUDE_CHANNEL should choose the channel'
+        }
+    }
+}
+
+if (Should-RunTest 'native go module detects and updates installed binaries') {
+    Invoke-TestCase 'native go module detects and updates installed binaries' {
+        & {
+            . (Resolve-RepoWindowsPayloadSource -RepoRoot $repoRoot)
+            $script:LogLevelNum = 0
+            $script:Calls = New-Object System.Collections.Generic.List[string]
+            $script:Latest = "example.com/tools v1.10.0`r`nexample.com/current v2.0.0`r`nexample.com/tagged v0.2.0`r`nexample.com/ahead v2.9.0`r`nexample.com/major/v2 v2.0.0`r`n"
+            function New-GoInfo {
+                param([string]$File, [string]$Package, [string]$Module, [string]$Version, [string]$Sum, [string]$Extra = '')
+                return ("{0}: go1.25.7`r`n`tpath`t{1}`r`n`tmod`t{2}`t{3}`t{4}`r`n`tbuild`t-compiler=gc`r`n{5}" -f $File, $Package, $Module, $Version, $Sum, $Extra)
+            }
+            function Resolve-ApplicationCommand { return 'go' }
+            function Test-Path { return $true }
+            function Invoke-CapturedProcess {
+                param([string]$FilePath, [string[]]$ArgumentList)
+                $stdout = switch ($ArgumentList[0]) {
+                    'env' { if ($ArgumentList[1] -eq 'GOPATH') { 'C:\go' } else { '' } }
+                    'version' {
+                        (New-GoInfo 'C:\go\bin\old.exe' 'example.com/tools/old' 'example.com/tools' 'v1.9.0' 'h1:x=') +
+                        (New-GoInfo 'C:\go\bin\current.exe' 'example.com/current' 'example.com/current' 'v2.0.0' 'h1:x=') +
+                        (New-GoInfo 'C:\go\bin\tagged.exe' 'example.com/tagged' 'example.com/tagged' 'v0.1.0' 'h1:x=' "`tbuild`t-tags=extended,fast`r`n") +
+                        (New-GoInfo 'C:\go\bin\local.exe' 'example.com/local' 'example.com/local' 'v1.0.0' '') +
+                        (New-GoInfo 'C:\go\bin\devel.exe' 'example.com/devel' 'example.com/devel' '(devel)' '') +
+                        (New-GoInfo 'C:\go\bin\commit.exe' 'example.com/commit' 'example.com/commit' 'v1.0.1-0.20250101000000-abcdefabcdef' 'h1:x=') +
+                        (New-GoInfo 'C:\go\bin\ahead.exe' 'example.com/ahead' 'example.com/ahead' 'v3.0.0' 'h1:x=') +
+                        (New-GoInfo 'C:\go\bin\major.exe' 'example.com/major/v2' 'example.com/major/v2' 'v2.0.0' 'h1:x=')
+                    }
+                    'list' { $script:Latest }
+                }
+                return [pscustomobject]@{ ExitCode = 0; Stdout = [string]$stdout; Stderr = ''; Output = '' }
+            }
+            function Invoke-LoggedProcess {
+                param([string]$FilePath, [string[]]$ArgumentList = @(), [string]$WorkingDirectory, [switch]$Capture)
+                $script:Calls.Add((@($FilePath) + $ArgumentList) -join ' ')
+                return [pscustomobject]@{ ExitCode = 0; Stdout = ''; Stderr = ''; Output = '' }
+            }
+
+            Assert-Equal -Expected 0 -Actual (Invoke-ModuleGo) -Message 'go should succeed'
+            Assert-Equal -Expected 'go install example.com/tools/old@latest|go install -tags=extended,fast example.com/tagged@latest' -Actual ($script:Calls -join '|') -Message 'only outdated binaries from go install should be updated'
+
+            $script:Calls.Clear()
+            $script:DryRun = $true
+            Assert-Equal -Expected 0 -Actual (Invoke-ModuleGo) -Message 'a go dry run should succeed'
+            Assert-Equal -Expected 0 -Actual $script:Calls.Count -Message 'a go dry run should install nothing'
+            $script:DryRun = $false
+
+            $script:LogLevelNum = 2
+            Assert-Equal -Expected 'old current tagged ahead major' -Actual ((Get-ModuleInventory -ModuleName 'go').Keys -join ' ') -Message 'binaries are listed by file name'
+            $script:LogLevelNum = 0
+
+            $script:Latest = $script:Latest.Replace('example.com/ahead v2.9.0', 'example.com/ahead ')
+            Assert-Equal -Expected 1 -Actual (Invoke-ModuleGo) -Message 'an unknown newest version should be an error'
+        }
+    }
+}
+
+if (Should-RunTest 'native payload updates gh extensions and standalone AI CLIs') {
+    Invoke-TestCase 'native payload updates gh extensions and standalone AI CLIs' {
+        Invoke-WithTempInstall {
+            param($installRoot)
+            Install-RepoWindowsRuntime -RepoRoot $repoRoot -InstallRoot $installRoot
+            $stubDir = Join-Path $installRoot 'stubs'
+            $npmDir = Join-Path $installRoot 'node-runtime'
+            $log = Join-Path $installRoot 'ai.log'
+            $null = New-Item -ItemType Directory -Path $stubDir -Force
+            $null = New-Item -ItemType Directory -Path (Join-Path $npmDir 'node_modules') -Force
+            Write-CmdStub -Path (Join-Path $stubDir 'gh.cmd') -Lines @(
+                ('echo gh %*>>"{0}"' -f $log),
+                'if "%~2"=="list" echo gh stack'
+            )
+            foreach ($name in @('codex', 'opencode', 'cursor-agent')) {
+                Write-CmdStub -Path (Join-Path $stubDir ($name + '.cmd')) -Lines @(('echo {0} %*>>"{1}"' -f $name, $log))
+            }
+            $arguments = @('--no-self-update', '--only', 'gh,codex,opencode,cursor', '--no-color', '--no-emoji')
+            $result = Invoke-Bootstrap -InstallRoot $installRoot -ArgumentList $arguments -Environment @{ PATH = $stubDir; HOME = $installRoot }
+            Assert-Equal -Expected 0 -Actual $result.ExitCode -Message "the modules should succeed`n$($result.Output)"
+            # Listing installed versions before and after is not what this checks.
+            $calls = @(Get-Content -LiteralPath $log | ForEach-Object { $_.Trim() } | Where-Object { $_ -notmatch ' (?:list|--version)$' })
+            Assert-Equal -Expected 'gh extension upgrade --all|codex update|opencode upgrade|cursor-agent update' -Actual ($calls -join '|') -Message 'each tool should run its own updater'
+
+            Move-Item -LiteralPath (Join-Path $stubDir 'codex.cmd') -Destination (Join-Path $npmDir 'codex.cmd')
+            Remove-Item -LiteralPath $log -Force
+            $managed = Invoke-Bootstrap -InstallRoot $installRoot -ArgumentList @('--no-self-update', '--only', 'codex', '--no-color', '--no-emoji') -Environment @{ PATH = $npmDir; HOME = $installRoot }
+            Assert-Equal -Expected 0 -Actual $managed.ExitCode -Message 'a copy npm owns should be skipped'
+            Assert-Match -Text $managed.Output -Pattern 'Skipping codex: installed by npm, which updates it\.' -Message 'the skip should name npm'
+            Assert-NotMatch -Text ((Get-Content -LiteralPath $log -ErrorAction SilentlyContinue) -join '|') -Pattern 'codex update' -Message 'codex should not update a copy npm owns'
+
+            Write-Utf8NoBom -Path (Join-Path $stubDir 'codex.cmd') -Content "@echo off`r`necho Error: Could not detect the Codex installation method. 1>&2`r`nexit /b 1`r`n"
+            $unknown = Invoke-Bootstrap -InstallRoot $installRoot -ArgumentList @('--no-self-update', '--only', 'codex', '--no-color', '--no-emoji') -Environment @{ PATH = $stubDir; HOME = $installRoot }
+            Assert-Equal -Expected 0 -Actual $unknown.ExitCode -Message "an unknown Codex install should be skipped`n$($unknown.Output)"
+            Assert-Match -Text $unknown.Output -Pattern '(?m)^==> codex END \(SKIP\)' -Message 'the skip should be visible'
+        }
+    }
+}
+
+if (Should-RunTest 'native check reads what each tool prints') {
+    Invoke-TestCase 'native check reads what each tool prints' {
+        & {
+            . (Resolve-RepoWindowsPayloadSource -RepoRoot $repoRoot)
+            $script:LogLevelNum = 0
+            $script:Replies = @{
+                'winget upgrade --accept-source-agreements' = @(0, "`r   - `r                     `rName           Id          Version   Available  Source`r`n-----------------------------------------------------`r`nFoo Bar        Foo.Bar     1.0       1.1        winget`r`nQuite Long N.. Long.Name   2.0-beta  2.0        winget`r`n3 upgrades available.`r`n`r`nThe following packages have an upgrade available, but require explicit targeting for upgrade:`r`nName   Id     Version Available Source`r`n--------------------------------------`r`nPinned Pin.Me 1.0     2.0       winget`r`n", '')
+                'npm ls -g --depth=0 --parseable --long' = @(0, "C:\npm:`r`nC:\npm\node_modules\@scope\tool:@scope/tool@1.0.0`r`nC:\npm\node_modules\plain:plain@1.0.0`r`n", '')
+                'ncu -g --enginesNode --jsonUpgraded' = @(0, '{"@scope/tool":"2.0.0","plain":"1.1.0"}', '')
+                'bun outdated -g' = @(0, "bun outdated v1.4.5`n| Package | Current | Update | Latest |`n|---|---|---|---|`n$([char]0x2502) @s/a (dev) $([char]0x2502) 1.0.0 $([char]0x2502) 1.1.0 $([char]0x2502) 2.0.0 $([char]0x2502)`n| same | 1.0.0 | 1.0.0 | 2.0.0 |`n", '')
+                'uv tool list --outdated' = @(0, "ruff v0.1.0 [latest: 0.2.0]`n- ruff`n", '')
+                'uv self update --dry-run' = @(0, '', "info: Checking`nWould update uv from v0.13.0 to v0.14.0`n")
+                'pipx list --outdated' = @(0, "pycowsay: 0.0.0.1 -> 0.0.0.2`n", '')
+                'rustup check' = @(100, "stable-x - Update available : 1.99.0 (aaa 2026-01-01) -> 1.100.1 (bbb 2026-02-02)`nnightly-x - Up to date : 1.102.0 (c)`nrustup - update available : 1.29.3 -> 1.29.4`n", '')
+                'gh extension list' = @(0, "gh stack`tgithub/gh-stack`tv0.1.1`n", '')
+                'gh extension upgrade --all --dry-run' = @(0, "[stack]: would have upgraded from v0.1.1 to v0.3.0`n", '')
+                'python -m pip --disable-pip-version-check list --outdated --format=json --no-input' = @(0, '[{"name":"idna","version":"3.1","latest_version":"3.2"}]', '')
+            }
+            # This machine's own Volta settings must not matter here.
+            $script:VoltaFound = $false
+            function Resolve-ApplicationCommand {
+                param([string[]]$Candidates)
+                if ($Candidates[-1] -eq 'volta' -and -not $script:VoltaFound) { return $null }
+                return $Candidates[-1]
+            }
+            function Resolve-NcuRunner { return [pscustomobject]@{ FilePath = 'ncu'; Prefix = @('-g', '--enginesNode', '--jsonUpgraded') } }
+            function Resolve-PythonTarget { $script:PythonTarget = [pscustomobject]@{ FilePath = 'python'; Prefix = @() }; $script:PythonUseUser = $false; return 0 }
+            function Test-UvStandaloneInstall { return $true }
+            function Get-CommandManager { return '' }
+            function Invoke-CapturedProcess {
+                param([string]$FilePath, [string[]]$ArgumentList)
+                $command = (@($FilePath) + $ArgumentList) -join ' '
+                if (-not $script:Replies.ContainsKey($command)) { throw "unexpected command: $command" }
+                $reply = $script:Replies[$command]
+                return [pscustomobject]@{ ExitCode = $reply[0]; Stdout = $reply[1]; Stderr = $reply[2]; Output = $reply[1] + $reply[2] }
+            }
+            $expected = [ordered]@{
+                winget = 'Foo.Bar 1.0>1.1|Long.Name 2.0-beta>2.0'
+                node   = '@scope/tool 1.0.0>2.0.0|plain 1.0.0>1.1.0'
+                bun    = '@s/a 1.0.0>1.1.0'
+                python = 'idna 3.1>3.2'
+                uv     = 'ruff 0.1.0>0.2.0|uv 0.13.0>0.14.0'
+                pipx   = 'pycowsay 0.0.0.1>0.0.0.2'
+                rustup = 'stable-x 1.99.0>1.100.1|rustup 1.29.3>1.29.4'
+                gh     = 'stack v0.1.1>v0.3.0'
+            }
+            foreach ($moduleName in $expected.Keys) {
+                $script:CheckRows.Clear()
+                $script:CheckNote = ''
+                Assert-Equal -Expected 0 -Actual (Invoke-ModuleCheck -ModuleName $moduleName) -Message ('{0} check should succeed: {1}' -f $moduleName, $script:CheckNote)
+                $rows = @($script:CheckRows | ForEach-Object { '{0} {1}>{2}' -f $_.Package, $_.From, $_.To } | Sort-Object) -join '|'
+                Assert-Equal -Expected (@($expected[$moduleName] -split '\|' | Sort-Object) -join '|') -Actual $rows -Message ('{0} rows' -f $moduleName)
+            }
+            Assert-Equal -Expected 3 -Actual (Invoke-ModuleCheck -ModuleName 'claude') -Message 'claude cannot tell'
+
+            $script:Replies['uv self update --dry-run'] = @(2, '', "error: uv was installed through an external package manager and cannot update itself.`n")
+            Assert-Equal -Expected 0 -Actual (Invoke-ModuleCheck -ModuleName 'uv') -Message 'a uv that a package manager owns is not a failure'
+            $script:Replies['uv self update --dry-run'] = @(2, '', "error: no network`n")
+            Assert-Equal -Expected 1 -Actual (Invoke-ModuleCheck -ModuleName 'uv') -Message 'a failed uv self-check should fail'
+            Assert-Equal -Expected 'error: no network' -Actual $script:CheckNote -Message 'the uv failure should be explained'
+
+            function Resolve-ApplicationCommand { param([string[]]$Candidates) if ($Candidates -contains 'npx') { return 'npx' } }
+            Assert-Equal -Expected 2 -Actual (Invoke-ModuleCheck -ModuleName 'skills') -Message 'skills through npx needs SKILLS_NPX'
+            $script:SkillsNpx = $true
+            Assert-Equal -Expected 3 -Actual (Invoke-ModuleCheck -ModuleName 'skills') -Message 'skills through npx cannot tell'
+            function Resolve-ApplicationCommand {
+                param([string[]]$Candidates)
+                if ($Candidates[-1] -eq 'volta' -and -not $script:VoltaFound) { return $null }
+                return $Candidates[-1]
+            }
+
+            function Resolve-NcuRunner { return $null }
+            Assert-Equal -Expected 2 -Actual (Invoke-ModuleCheck -ModuleName 'node') -Message 'a missing ncu skips node'
+            $null = $script:OnlyModules.Add('node')
+            Assert-Equal -Expected 1 -Actual (Invoke-ModuleCheck -ModuleName 'node') -Message 'a missing ncu fails a node check that --only asked for'
+
+            $script:Replies['winget upgrade --accept-source-agreements'] = @(-1978335189, 'No applicable update found.', '')
+            $script:CheckRows.Clear()
+            Assert-Equal -Expected 0 -Actual (Invoke-ModuleCheck -ModuleName 'winget') -Message 'nothing to upgrade is not a failure'
+            # Names in Chinese or Japanese take two columns per character, and a
+            # table that cannot be read must not look like "up to date".
+            function Format-WingetTable {
+                param([object[]]$Rows, [string]$After = '', [string]$Before = '')
+                $lines = foreach ($cells in $Rows) {
+                    $line = ''
+                    for ($i = 0; $i -lt $cells.Count; $i++) {
+                        $width = $cells[$i].Length + [regex]::Matches($cells[$i], '[\u3041-\u9FFF]').Count
+                        $line += $cells[$i] + (' ' * ((@(16, 14, 12, 12, 8)[$i]) - $width))
+                    }
+                    $line.TrimEnd()
+                }
+                $table = @($lines[0], ('-' * 62)) + @($lines | Select-Object -Skip 1)
+                # winget puts a blank line and a sentence before its second table.
+                if ($Before) { $table = @('', $Before) + $table }
+                return (($table + @($After)) -join "`r`n") + "`r`n"
+            }
+            $header = @('Name', 'Id', 'Version', 'Available', 'Source')
+            $wechat = @("$([char]0x5FAE)$([char]0x4FE1)", 'Tencent.WeChat', '3.9', '4.0', 'winget')
+            $git = @('Git', 'Git.Git', '2.1', '2.2', 'winget')
+            $jq = @('jq', 'jqlang.jq', '1.7', '1.8', 'winget')
+            $japanese = @("$([char]0x540D)$([char]0x524D)", 'ID', "$([char]0x30D0)$([char]0x30FC)$([char]0x30B8)", "$([char]0x5229)$([char]0x7528)", "$([char]0x30BD)")
+            $explicit = 'The following packages have an upgrade available, but require explicit targeting for upgrade:'
+            foreach ($case in @(
+                    @{ Name = 'a wide name between others'; Text = (Format-WingetTable @($header, $git, $wechat, $jq) '3 upgrades available.'); Result = 0; Rows = 'Git.Git|Tencent.WeChat|jqlang.jq' },
+                    @{ Name = 'only a wide name'; Text = (Format-WingetTable @($header, $wechat) '1 upgrades available.'); Result = 0; Rows = 'Tencent.WeChat' },
+                    @{ Name = 'wide column names'; Text = (Format-WingetTable @($japanese, $wechat, $git) "2 $([char]0x5229)$([char]0x7528)"); Result = 0; Rows = 'Tencent.WeChat|Git.Git' },
+                    @{ Name = 'only packages that need explicit targeting'; Text = (Format-WingetTable @($header, $git) '' $explicit); Result = 0; Rows = '' },
+                    @{ Name = 'only explicit targeting and a note with the same number'; Text = (Format-WingetTable @($header, $git) '1 package(s) have version numbers that cannot be determined. Use --include-unknown to see all results.' $explicit); Result = 0; Rows = '' },
+                    @{ Name = 'some that need explicit targeting, which winget counts too'; Text = (Format-WingetTable @($header, $wechat, $jq) '3 upgrades available.') + (Format-WingetTable @($header, $git) '' $explicit); Result = 0; Rows = 'Tencent.WeChat|jqlang.jq' },
+                    @{ Name = 'two tables that do not add up'; Text = (Format-WingetTable @($header, $wechat, $jq) '4 upgrades available.') + (Format-WingetTable @($header, $git) '' $explicit); Result = 3; Rows = '' },
+                    @{ Name = 'a row count that does not match'; Text = (Format-WingetTable @($header, $git) '2 upgrades available.'); Result = 3; Rows = '' }
+                )) {
+                $script:Replies['winget upgrade --accept-source-agreements'] = @(0, $case.Text, '')
+                $script:CheckRows.Clear()
+                Assert-Equal -Expected $case.Result -Actual (Invoke-ModuleCheck -ModuleName 'winget') -Message ('winget table with {0}' -f $case.Name)
+                Assert-Equal -Expected $case.Rows -Actual (@($script:CheckRows | ForEach-Object { $_.Package }) -join '|') -Message ('winget rows with {0}' -f $case.Name)
+            }
+
+            # npm lists every package before it exits 1 for a problem in one.
+            $script:Replies['npm ls -g --depth=0 --parseable --long'] = @(1, "C:\npm:`r`nC:\npm\node_modules\@scope\tool:@scope/tool@1.0.0:C:\src\tool`r`nC:\npm\node_modules\plain:plain@1.0.0:INVALID`r`n", "npm error code ELSPROBLEMS`n")
+            Assert-Equal -Expected '@scope/tool 1.0.0|plain 1.0.0' -Actual (@((Get-InventoryNode).GetEnumerator() | ForEach-Object { '{0} {1}' -f $_.Key, $_.Value }) -join '|') -Message 'linked and invalid npm packages are listed'
+            $script:OnlyModules.Clear()
+            # npm-check-updates refuses to run when it finds Volta's settings.
+            $savedVoltaHome = $env:VOLTA_HOME
+            try {
+                $env:VOLTA_HOME = 'C:\volta'
+                $script:VoltaFound = $true
+                Assert-Equal -Expected 2 -Actual (Invoke-ModuleCheck -ModuleName 'node') -Message 'packages that Volta manages are skipped'
+                $script:VoltaFound = $false
+                Assert-True -Condition (Invoke-WithoutVolta { -not $env:VOLTA_HOME }) -Message 'npm-check-updates should not see what an uninstalled Volta left'
+                Assert-Equal -Expected 'C:\volta' -Actual $env:VOLTA_HOME -Message 'the setting should come back'
+            } finally {
+                $env:VOLTA_HOME = $savedVoltaHome
+            }
+            $script:Replies['gh extension list'] = @(4, '', "To get started with GitHub CLI, please run:  gh auth login`n")
+            Assert-Equal -Expected 2 -Actual (Invoke-ModuleCheck -ModuleName 'gh') -Message 'gh without a login is skipped'
+
+            $script:Replies['pipx list --outdated'] = @(2, '', "usage: pipx`npipx: error: unrecognized arguments: --outdated`n")
+            Assert-Equal -Expected 3 -Actual (Invoke-ModuleCheck -ModuleName 'pipx') -Message 'an old pipx cannot tell'
+            $script:Replies['rustup check'] = @(1, '', "error: no network`n")
+            Assert-Equal -Expected 1 -Actual (Invoke-ModuleCheck -ModuleName 'rustup') -Message 'a failed query should fail'
+            Assert-Equal -Expected 'error: no network' -Actual $script:CheckNote -Message 'the failure should be explained'
+        }
+    }
+}
+
+if (Should-RunTest 'native payload --check reports without updating and a run lists its changes') {
+    Invoke-TestCase 'native payload --check reports without updating and a run lists its changes' {
+        Invoke-WithTempInstall {
+            param($installRoot)
+            Install-RepoWindowsRuntime -RepoRoot $repoRoot -InstallRoot $installRoot
+            $stubDir = Join-Path $installRoot 'stubs'
+            $null = New-Item -ItemType Directory -Path $stubDir -Force
+            $log = Join-Path $installRoot 'pipx.log'
+            $state = Join-Path $installRoot 'upgraded'
+            Write-CmdStub -Path (Join-Path $stubDir 'pipx.cmd') -Lines @(
+                ('echo %*>>"{0}"' -f $log),
+                'if "%~2"=="--outdated" echo cowsay: 1.0 -^> 2.0',
+                ('if "%~2"=="--short" if exist "{0}" (echo cowsay 2.0) else (echo cowsay 1.0)' -f $state),
+                ('if "%~1"=="upgrade-all" echo x>"{0}"' -f $state)
+            )
+            Write-CmdStub -Path (Join-Path $stubDir 'claude.cmd') -Lines @(('echo claude %*>>"{0}"' -f $log), 'if "%~1"=="--version" echo 2.1.0 (Claude Code)')
+            $environment = @{ PATH = $stubDir; HOME = $installRoot }
+            $common = @('--only', 'pipx,claude', '--no-color', '--no-emoji')
+
+            $check = Invoke-Bootstrap -InstallRoot $installRoot -ArgumentList ($common + '--check') -Environment $environment
+            Assert-Equal -Expected 3 -Actual $check.ExitCode -Message "outdated packages should exit 3`n$($check.Output)"
+            Assert-Match -Text $check.Stdout -Pattern '(?m)^  pipx      1 outdated\r?$' -Message 'the module should be counted'
+            Assert-Match -Text $check.Stdout -Pattern '(?m)^              cowsay 1\.0 -> 2\.0\r?$' -Message 'the package should be listed'
+            Assert-Match -Text $check.Stdout -Pattern "(?m)^  claude    can't tell \(claude has no command that only checks\)\r?$" -Message 'claude cannot tell'
+            Assert-Match -Text $check.Stdout -Pattern '(?m)^==> CHECK packages=1 outdated=1 current=0 unknown=1 skip=0 fail=0\r?$' -Message 'the check should be summarized'
+            Assert-Equal -Expected 'list --outdated' -Actual ((Get-Content -LiteralPath $log -Raw).Trim()) -Message '--check should run only the query'
+
+            $json = Invoke-Bootstrap -InstallRoot $installRoot -ArgumentList ($common + @('--check', '--json')) -Environment $environment
+            $events = @($json.Stdout -split "`r?`n" | Where-Object { $_ } | ForEach-Object { $_ | ConvertFrom-Json })
+            $outdated = @($events | Where-Object event -EQ 'outdated')
+            Assert-Equal -Expected 'pipx cowsay 1.0 2.0' -Actual ('{0} {1} {2} {3}' -f $outdated[0].module, $outdated[0].package, $outdated[0].from, $outdated[0].to) -Message 'JSON should carry the package'
+            Assert-Equal -Expected 1 -Actual @($events | Where-Object event -EQ 'check_summary')[0].packages -Message 'JSON should carry the summary'
+
+            $both = Invoke-Bootstrap -InstallRoot $installRoot -ArgumentList ($common + @('--check', '--dry-run')) -Environment $environment
+            Assert-Equal -Expected 2 -Actual $both.ExitCode -Message '--check and --dry-run contradict each other'
+
+            $run = Invoke-Bootstrap -InstallRoot $installRoot -ArgumentList ($common + @('--no-self-update', '--json')) -Environment $environment
+            Assert-Equal -Expected 0 -Actual $run.ExitCode -Message "the run should succeed`n$($run.Output)"
+            Assert-Match -Text $run.Stderr -Pattern '(?m)^Changed \(1\)\r?$' -Message 'the recap should count the changes'
+            Assert-Match -Text $run.Stderr -Pattern '(?m)^  pipx: cowsay 1\.0 -> 2\.0\r?$' -Message 'the recap should list the change'
+            $upgrades = @($run.Stdout -split "`r?`n" | Where-Object { $_ } | ForEach-Object { $_ | ConvertFrom-Json } | Where-Object event -EQ 'upgrade')
+            Assert-Equal -Expected 1 -Actual $upgrades.Count -Message 'only real changes should emit upgrade events'
+
+            $dry = Invoke-Bootstrap -InstallRoot $installRoot -ArgumentList ($common + @('--no-self-update', '--dry-run')) -Environment $environment
+            Assert-NotMatch -Text $dry.Output -Pattern '(?m)^Changed' -Message 'a dry run changes nothing'
+        }
+    }
+}
+
+if (Should-RunTest 'native payload lets only one run change things at a time') {
+    Invoke-TestCase 'native payload lets only one run change things at a time' {
+        Invoke-WithTempInstall {
+            param($installRoot)
+            Install-RepoWindowsRuntime -RepoRoot $repoRoot -InstallRoot $installRoot
+            $stubDir = Join-Path $installRoot 'stubs'
+            $null = New-Item -ItemType Directory -Path $stubDir -Force
+            $ready = Join-Path $installRoot 'ready'
+            $go = Join-Path $installRoot 'go'
+            Write-CmdStub -Path (Join-Path $stubDir 'pipx.cmd') -Lines @(
+                'if not "%~1"=="upgrade-all" exit /b 0',
+                ('echo x>"{0}"' -f $ready),
+                ':wait',
+                ('if exist "{0}" exit /b 0' -f $go),
+                '%SystemRoot%\System32\ping.exe -n 2 127.0.0.1 >nul',
+                'goto wait'
+            )
+            $environment = @{ PATH = $stubDir; HOME = $installRoot; UPDATES_RUN_LOCK_PID = $null }
+            $arguments = @('--no-self-update', '--only', 'pipx', '--no-color', '--no-emoji')
+            $holder = Start-BootstrapProcess -InstallRoot $installRoot -ArgumentList $arguments -Environment $environment
+            try {
+                Wait-ForCondition -Predicate { Test-Path -LiteralPath $ready } -TimeoutMs 30000
+                $second = Invoke-Bootstrap -InstallRoot $installRoot -ArgumentList $arguments -Environment $environment
+                Assert-Equal -Expected 1 -Actual $second.ExitCode -Message "a second run should refuse to start`n$($second.Output)"
+                Assert-Match -Text $second.Output -Pattern 'ERROR: another updates run is in progress; try again when it finishes' -Message 'the refusal should be explained'
+                $dry = Invoke-Bootstrap -InstallRoot $installRoot -ArgumentList ($arguments + '--dry-run') -Environment $environment
+                Assert-Equal -Expected 0 -Actual $dry.ExitCode -Message 'a dry run should not need the lock'
+            } finally {
+                Set-Content -LiteralPath $go -Value 'x'
+                $null = $holder.WaitForExit(30000)
+            }
+            $third = Invoke-Bootstrap -InstallRoot $installRoot -ArgumentList $arguments -Environment $environment
+            Assert-Equal -Expected 0 -Actual $third.ExitCode -Message "the lock should be released`n$($third.Output)"
+        }
+    }
+}
+
+if (Should-RunTest 'native payload --require fails a run whose module is skipped') {
+    Invoke-TestCase 'native payload --require fails a run whose module is skipped' {
+        Invoke-WithTempInstall {
+            param($installRoot)
+            Install-RepoWindowsRuntime -RepoRoot $repoRoot -InstallRoot $installRoot
+            $stubDir = Join-Path $installRoot 'stubs'
+            $null = New-Item -ItemType Directory -Path $stubDir -Force
+            Write-CmdStub -Path (Join-Path $stubDir 'rustup.cmd') -Lines @()
+            $environment = @{ PATH = $stubDir; HOME = $installRoot }
+            $common = @('--no-self-update', '--no-color', '--no-emoji')
+            $ok = Invoke-Bootstrap -InstallRoot $installRoot -ArgumentList ($common + @('--require', 'RUSTUP')) -Environment $environment
+            Assert-Equal -Expected 0 -Actual $ok.ExitCode -Message "a required module that ran is fine`n$($ok.Output)"
+            $missing = Invoke-Bootstrap -InstallRoot $installRoot -ArgumentList ($common + @('--require', 'pipx,rustup')) -Environment $environment
+            Assert-Equal -Expected 1 -Actual $missing.ExitCode -Message 'a skipped required module should fail the run'
+            Assert-Match -Text $missing.Output -Pattern 'ERROR: pipx: required, but skipped: pipx not found' -Message 'the failure should say why'
+            $check = Invoke-Bootstrap -InstallRoot $installRoot -ArgumentList ($common + @('--check', '--require', 'pipx')) -Environment $environment
+            Assert-Equal -Expected 1 -Actual $check.ExitCode -Message '--check should honor --require'
+            foreach ($bad in @(@('--require', 'nope'), @('--require', 'mas'), @('--require', 'pipx', '--skip', 'pipx'), @('--require'))) {
+                $result = Invoke-Bootstrap -InstallRoot $installRoot -ArgumentList ($common + $bad) -Environment $environment
+                Assert-Equal -Expected 2 -Actual $result.ExitCode -Message ('{0} should be a usage error' -f ($bad -join ' '))
+            }
+            Write-Utf8NoBom -Path (Join-Path $installRoot '.updatesrc') -Content "REQUIRE_MODULES=Pipx`n"
+            $config = Invoke-Bootstrap -InstallRoot $installRoot -ArgumentList $common -Environment $environment
+            Assert-Equal -Expected 1 -Actual $config.ExitCode -Message 'REQUIRE_MODULES should apply to a full run'
+            $only = Invoke-Bootstrap -InstallRoot $installRoot -ArgumentList ($common + @('--only', 'rustup')) -Environment $environment
+            Assert-Equal -Expected 0 -Actual $only.ExitCode -Message 'REQUIRE_MODULES should ignore modules the run did not select'
         }
     }
 }

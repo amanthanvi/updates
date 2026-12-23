@@ -7,7 +7,8 @@ param(
     [Parameter(Mandatory = $true)]
     [string]$ReadyPath,
     [Parameter(Mandatory = $true)]
-    [string]$ResultPath
+    [string]$ResultPath,
+    [string]$BootstrapArguments = '--no-emoji'
 )
 
 Set-StrictMode -Version Latest
@@ -15,6 +16,7 @@ $ErrorActionPreference = 'Stop'
 
 . (Join-Path $PSScriptRoot 'windows_test_lib.ps1')
 
+$bootstrapArgs = @('--no-self-update', '--no-color') + $BootstrapArguments.Split(' ')
 $process = $null
 $nativeProcess = $null
 $result = [ordered]@{
@@ -27,9 +29,9 @@ $result = [ordered]@{
 
 try {
     if ($SignalType -eq 'CtrlBreak') {
-        $nativeProcess = Start-BootstrapProcessInNewGroup -InstallRoot $InstallRoot -ArgumentList @('--no-self-update', '--no-color', '--no-emoji')
+        $nativeProcess = Start-BootstrapProcessInNewGroup -InstallRoot $InstallRoot -ArgumentList $bootstrapArgs
     } else {
-        $process = Start-BootstrapProcess -InstallRoot $InstallRoot -ArgumentList @('--no-self-update', '--no-color', '--no-emoji')
+        $process = Start-BootstrapProcess -InstallRoot $InstallRoot -ArgumentList $bootstrapArgs
     }
 
     Wait-ForCondition -Predicate {

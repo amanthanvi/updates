@@ -1,3 +1,22 @@
+# Release preparation: v2.4.0
+
+- [x] Include `--check`, the `Changed` list, the new modules, and the changes for scheduled runs from #31.
+- [x] Align Unix/Windows versions, installer defaults, self-update test fixtures, README, SPEC, and the dated changelog for v2.4.0.
+- Release gates: `./scripts/release.sh 2.4.0`, green cross-platform CI, and the existing GitHub release workflow's artifact and attestation verification.
+
+---
+
+# Feature: v2.4.0 check, changes, new modules, and scheduled runs
+
+- [x] `--check` on Bash and native Windows, with exit `3`, a "can't tell" state, and JSONL events.
+- [x] `Changed` recap and `upgrade` events from comparing installed versions before and after each module.
+- [x] Modules `gh`, `codex`, `opencode`, and `cursor`; Go binary detection; `REPOS_PATTERNS` and `REPOS_RUN_SCRIPTS`.
+- [x] One run at a time, `--require` and `REQUIRE_MODULES`, and scheduling recipes in the README.
+- [x] Checked against real tools: `--check` on macOS, and check, upgrade, check again in Debian, Alpine, Fedora, and openSUSE containers (`--check` only on Arch).
+- [x] Findings from review and a real Windows machine: wide names in winget tables, a lock left by runs inside PowerShell, batch files and dialogs that outlive Ctrl+C, leftover-lock races, and `--check` agreeing with what a run would do.
+
+---
+
 # Release preparation: v2.3.2
 
 - [x] Include the cancellation and pipeline fixes from #32.

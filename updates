@@ -9,7 +9,7 @@ unset CDPATH
 # SECTION: globals — version, state variables, module registry
 ###############################################################################
 
-UPDATES_VERSION="2.3.2"
+UPDATES_VERSION="2.4.0"
 
 SCRIPT_NAME="$(basename "$0")"
 
@@ -26,8 +26,11 @@ SELF_UPDATE_FORCE_REFRESH=0
 NO_CONFIG=0
 JSON=0
 DOCTOR=0
+CHECK=0
 GO_BINARIES=""
 REPOS_DIR=""
+REPOS_PATTERNS=""
+REPOS_RUN_SCRIPTS=""
 CLAUDE_CHANNEL=""
 SKILLS_PROJECT=0
 SKILLS_NPX=0
@@ -48,6 +51,8 @@ MACOS_UPDATES=0
 only_modules=()
 skip_modules=()
 config_skip_modules=()
+required_modules=()
+config_required_modules=()
 successes=()
 skipped=()
 failures=()
@@ -89,9 +94,12 @@ C_GREEN=""
 C_YELLOW=""
 C_BLUE=""
 
+# Our lock directory while this run holds it.
+RUN_LOCK=""
+
 MODULE_REGISTRY='brew|module_brew|macos,linux|0|Update Homebrew formulae (+ optional casks)
 shell|module_shell|macos,linux|0|Update Oh My Zsh and custom git plugins/themes
-repos|module_repos|macos,linux|0|Update aman dev repos under ~/GitRepos
+repos|module_repos|macos,linux|0|Update Git repos under ~/GitRepos (aman-*-setup by default)
 linux|module_linux|linux|0|Upgrade Linux system packages
 winget|module_winget|windows|0|Upgrade Windows packages via winget
 node|module_node|macos,linux|0|Upgrade global npm packages via npm-check-updates
@@ -101,11 +109,15 @@ uv|module_uv|macos,linux|0|Update uv and uv-managed tools
 mas|module_mas|macos|1|Upgrade Mac App Store apps via mas (opt-in)
 pipx|module_pipx|macos,linux|0|Upgrade pipx-managed apps via pipx
 rustup|module_rustup|macos,linux|0|Update Rust toolchains via rustup
+gh|module_gh|macos,linux|0|Upgrade GitHub CLI extensions
 claude|module_claude|macos,linux|0|Update Claude Code CLI
+codex|module_codex|macos,linux|0|Update Codex CLI
+opencode|module_opencode|macos,linux|0|Update OpenCode CLI
+cursor|module_cursor|macos,linux|0|Update Cursor CLI (cursor-agent)
 pi|module_pi|macos,linux|0|Update pi AI CLI and extensions via pi update --all
 skills|module_skills|macos,linux|0|Update global agent skills via the skills CLI
 mise|module_mise|macos,linux|0|Update mise and upgrade installed tools
-go|module_go|macos,linux|0|Update Go binaries from GO_BINARIES config
+go|module_go|macos,linux|0|Update binaries installed with go install (or listed in GO_BINARIES)
 macos|module_macos|macos|1|List available macOS software updates (opt-in)'
 
 MODULE_LOOKUP_HANDLER=""
@@ -149,6 +161,18 @@ COMMAND_OUTCOME_STATUS=""
 COMMAND_OUTCOME_REASON=""
 COMMAND_OUTCOME_MESSAGE=""
 COMMAND_OUTCOME_RETRY_ARG=""
+COMMAND_STDERR=""
+# 1 hides the line that names each command; "still running" messages remain.
+COMMAND_QUIET=0
+GIT_REPOS=()
+PYTHON_USE_USER=0
+# Filled by check_<module>: "<package>\t<installed>\t<newest>" rows, a remark.
+CHECK_ROWS=()
+CHECK_NOTE=""
+# Filled by inventory_<module>: "<package>\t<version>" lines.
+INVENTORY=""
+# "<module>\t<package>\t<from>\t<to>" rows for the closing recap.
+CHANGES=()
 
 ###############################################################################
 # SECTION: output — print, log, warn, err, emoji, JSON emission
@@ -335,6 +359,20 @@ json_emit_summary() {
 		"$total_seconds" \
 		"$failures_json" \
 		"$ts"
+}
+
+# json_emit_package <event> <module> <package> <from> <to>
+json_emit_package() {
+	json_enabled || return 0
+	printf '{"event":"%s","module":"%s","package":"%s","from":"%s","to":"%s","timestamp":"%s"}\n' \
+		"$1" "$2" "$(json_escape "$3")" "$(json_escape "$4")" "$(json_escape "$5")" "$(json_timestamp)"
+}
+
+json_emit_check_result() {
+	local module="$1" status="$2" count="$3" message="$4"
+	json_enabled || return 0
+	printf '{"event":"check_result","module":"%s","status":"%s","count":%s,"message":"%s","timestamp":"%s"}\n' \
+		"$module" "$status" "$count" "$(json_escape "$message")" "$(json_timestamp)"
 }
 
 json_emit_doctor_check() {
@@ -899,7 +937,7 @@ exec_interruptible() {
 command_execute() {
 	local label="$1" child
 	shift
-	command_progress "$label"
+	[ "$COMMAND_QUIET" -eq 1 ] || command_progress "$label"
 	# Explicit stdin redirection prevents Bash from substituting /dev/null
 	# for an asynchronous command. Leave job control off to retain the TTY.
 	# Close our private descriptors: a tool's background process that kept
@@ -981,6 +1019,25 @@ run() {
 		command_execute "$CURRENT_MODULE: $*" "$@" || status=$?
 	fi
 	[ "$status" -eq 0 ] || MODULE_LAST_FAILED_COMMAND="$* exited ${status}"
+	return "$status"
+}
+
+# Like run, but keep a copy of stderr in COMMAND_STDERR to explain a failure.
+run_keeping_stderr() {
+	local log_dir="" status=0 COMMAND_PROGRESS_STYLE='command'
+	COMMAND_STDERR=""
+	debug "+ $*"
+	command_temp_dir log_dir || return 1
+	if [ "$JSON" -eq 1 ]; then
+		command_logged "$CURRENT_MODULE: $*" "$log_dir/stderr" stderr "$@" 1>&2 || status=$?
+	else
+		command_logged "$CURRENT_MODULE: $*" "$log_dir/stderr" stderr "$@" || status=$?
+	fi
+	if [ "$status" -ne 0 ]; then
+		COMMAND_STDERR="$(cat "$log_dir/stderr")"
+		MODULE_LAST_FAILED_COMMAND="$* exited ${status}"
+	fi
+	command_remove_temp "$log_dir"
 	return "$status"
 }
 
@@ -1473,8 +1530,8 @@ self_update_enabled() {
 	if [ "${UPDATES_SELF_UPDATED:-0}" = "1" ]; then
 		return 1
 	fi
-	# Do not self-update in dry-run mode.
-	if [ "$DRY_RUN" -eq 1 ]; then
+	# Do not self-update in modes that change nothing.
+	if [ "$DRY_RUN" -eq 1 ] || [ "$CHECK" -eq 1 ]; then
 		return 1
 	fi
 	return 0
@@ -2421,11 +2478,13 @@ Run:
       --dry-run            Print what would run; make no changes
       --only <list>        Run only these modules (CSV or quoted list; the last --only wins)
       --skip <list>        Skip these modules (CSV; or quote a space-separated list)
+      --require <list>     Fail if one of these modules is skipped, e.g. a missing tool
       --full               Enable everything (brew greedy + mas + macos + all detected modules)
       --strict             Stop on first failure
   -n, --non-interactive    Avoid interactive prompts when possible
 
 Inspect:
+      --check              List available updates; install nothing (exit 3 if there are any)
       --list-modules       List available modules
       --doctor             Check local installation integrity; make no changes
       --version            Print version
@@ -2485,17 +2544,21 @@ pre_scan_no_config() {
 	return 0
 }
 
+# config_parse_module_list <key> <list>: add known modules to that key's list
 config_parse_module_list() {
-	local list="$1"
-	local m
-	for m in $(normalize_module_list "$list"); do
-		[ -n "$m" ] || continue
+	local key="$1" m
+	for m in $(normalize_module_list "$2"); do
 		if ! is_module_known "$m"; then
-			warn "config: unknown module in SKIP_MODULES: $m"
+			warn "config: unknown module in ${key}: $m"
 			continue
 		fi
-		config_skip_modules+=("$m")
-		config_skip_modules_count=$((config_skip_modules_count + 1))
+		case "$key" in
+		SKIP_MODULES)
+			config_skip_modules+=("$m")
+			config_skip_modules_count=$((config_skip_modules_count + 1))
+			;;
+		REQUIRE_MODULES) config_required_modules+=("$m") ;;
+		esac
 	done
 }
 
@@ -2572,7 +2635,11 @@ read_config() {
 		SKIP_MODULES)
 			config_skip_modules=()
 			config_skip_modules_count=0
-			config_parse_module_list "$val"
+			config_parse_module_list SKIP_MODULES "$val"
+			;;
+		REQUIRE_MODULES)
+			config_required_modules=()
+			config_parse_module_list REQUIRE_MODULES "$val"
 			;;
 		BREW_MODE)
 			set_brew_mode "$val" config || true
@@ -2624,6 +2691,12 @@ read_config() {
 		REPOS_DIR)
 			REPOS_DIR="$val"
 			;;
+		REPOS_PATTERNS)
+			REPOS_PATTERNS="$val"
+			;;
+		REPOS_RUN_SCRIPTS)
+			config_set_bool REPOS_RUN_SCRIPTS "$val" REPOS_RUN_SCRIPTS
+			;;
 		NODE_NPM_INSTALL_FLAGS)
 			NODE_NPM_INSTALL_FLAGS="$val"
 			;;
@@ -2667,6 +2740,9 @@ parse_args() {
 			;;
 		--dry-run)
 			DRY_RUN=1
+			;;
+		--check)
+			CHECK=1
 			;;
 		--strict)
 			STRICT=1
@@ -2755,6 +2831,17 @@ parse_args() {
 			done
 			[ "$skip_modules_count" -gt "$skipped_before" ] || die "--skip requires a module list"
 			;;
+		--require)
+			shift
+			[ $# -gt 0 ] || die "--require requires a module list"
+			local list m required_before="${#required_modules[@]}"
+			list="$(normalize_module_list "$1")"
+			for m in $list; do
+				is_module_known "$m" || die "Unknown module in --require: $m"
+				required_modules+=("$m")
+			done
+			[ "${#required_modules[@]}" -gt "$required_before" ] || die "--require requires a module list"
+			;;
 		--brew-mode)
 			shift
 			[ $# -gt 0 ] || die "--brew-mode requires a value"
@@ -2793,6 +2880,9 @@ parse_args() {
 		esac
 		shift
 	done
+	if [ "$CHECK" -eq 1 ] && [ "$((DRY_RUN + DOCTOR))" -gt 0 ]; then
+		die "--check cannot be combined with --dry-run or --doctor"
+	fi
 }
 
 ###############################################################################
@@ -2822,6 +2912,20 @@ module_selected() {
 	module_supported "$name"
 }
 
+# A required module must run: --require asks for this run, REQUIRE_MODULES for
+# every run that selects the module.
+module_required() {
+	contains_word "$1" ${required_modules[@]+"${required_modules[@]}"} ${config_required_modules[@]+"${config_required_modules[@]}"}
+}
+
+validate_required_modules() {
+	local m
+	for m in ${required_modules[@]+"${required_modules[@]}"}; do
+		module_supported "$m" || die "$m: module is not supported on this platform"
+		module_selected "$m" || die "--require names a module that this run does not select: $m"
+	done
+}
+
 missing_dependency_is_error() {
 	# In --only mode, missing deps should be treated as an error.
 	if [ "$only_modules_count" -gt 0 ]; then
@@ -2834,7 +2938,17 @@ missing_dependency_is_error() {
 module_skip_note() {
 	local module="$1" reason="$2"
 	MODULE_SKIP_REASON="$reason"
-	log "Skipping ${module}: ${reason}."
+	[ "$CHECK" -eq 1 ] || log "Skipping ${module}: ${reason}."
+}
+
+# Skip a module that cannot run here, or fail when --only asked for it.
+module_unavailable() {
+	if missing_dependency_is_error; then
+		err "$1: $2"
+		return 1
+	fi
+	module_skip_note "$1" "$2"
+	return 2
 }
 
 ensure_cmd_or_skip() {
@@ -2869,7 +2983,8 @@ json_pairs() {
 
 ###############################################################################
 # SECTION: modules — brew, shell, linux, node, python, uv, mas, pipx,
-#                     rustup, claude, pi, skills, mise, go, macos
+#                     rustup, gh, claude, codex, opencode, cursor, pi, skills,
+#                     mise, go, macos
 ###############################################################################
 
 python_externally_managed() {
@@ -3308,6 +3423,12 @@ run_git_post_pull() {
 	return "$status"
 }
 
+no_eligible_repos() {
+	local reason="no eligible Git repos"
+	[ "$1" -ne 1 ] || reason="Git repo not eligible"
+	module_skip_note "$CURRENT_MODULE" "$reason"
+}
+
 git_sync_repositories() {
 	local run_post_pull="$1"
 	shift
@@ -3339,12 +3460,16 @@ git_sync_repositories() {
 		fi
 
 		log "Updating: ${repo}"
+		local before="" after=""
+		query before git -C "$repo" rev-parse --short HEAD || before=""
 		if ! run_git_pull "$repo"; then
 			command_outcome_set fail pull-failed "git: ${repo}: pull --ff-only failed"
 			err "$COMMAND_OUTCOME_MESSAGE"
 			failed=1
 			continue
 		fi
+		query after git -C "$repo" rev-parse --short HEAD || after=""
+		[ -z "$before" ] || [ -z "$after" ] || [ "$before" = "$after" ] || record_change "${repo##*/}" "$before" "$after"
 
 		if [ "$run_post_pull" -eq 1 ] && [ -x "${repo}/scripts/update.sh" ]; then
 			log "Running post-pull: ./scripts/update.sh"
@@ -3360,16 +3485,15 @@ git_sync_repositories() {
 		return 1
 	fi
 	if [ "$eligible" -eq 0 ]; then
-		local reason="no eligible Git repos"
-		[ "$#" -ne 1 ] || reason="Git repo not eligible"
-		module_skip_note "$CURRENT_MODULE" "$reason"
+		no_eligible_repos "$#"
 		return 2
 	fi
 	return 0
 }
 
-module_shell() {
-	log "Shell customization $(emoji "🐚")"
+# Put the Oh My Zsh repos in GIT_REPOS.
+find_shell_repos() {
+	GIT_REPOS=()
 	ensure_cmd_or_skip git shell || return $?
 
 	local omz_dir=""
@@ -3410,12 +3534,18 @@ module_shell() {
 		module_skip_note shell "no git repos detected"
 		return 2
 	fi
-
-	git_sync_repositories 0 "${repos[@]}"
+	GIT_REPOS=("${repos[@]}")
 }
 
-module_repos() {
-	log "Development repos $(emoji "📦")"
+module_shell() {
+	log "Shell customization $(emoji "🐚")"
+	find_shell_repos || return $?
+	git_sync_repositories 0 "${GIT_REPOS[@]}"
+}
+
+# Put the repos that match REPOS_PATTERNS in GIT_REPOS.
+find_dev_repos() {
+	GIT_REPOS=()
 	ensure_cmd_or_skip git repos || return $?
 
 	local home_dir=""
@@ -3430,22 +3560,57 @@ module_repos() {
 		return 2
 	fi
 
-	local -a repos=()
-	local dir
-	for dir in "${base_dir}"/aman-*-setup; do
-		[ -e "$dir" ] || continue
-		[ -d "$dir" ] || continue
-		if shell_git_is_repo "$dir"; then
-			repos+=("$dir")
-		fi
+	local patterns="${REPOS_PATTERNS:-aman-*-setup}"
+	local -a repos=() globs=() matches=()
+	local dir pattern
+	IFS=, read -r -a globs <<<"$patterns"
+	for pattern in "${globs[@]}"; do
+		pattern="${pattern#"${pattern%%[![:space:]]*}"}"
+		pattern="${pattern%"${pattern##*[![:space:]]}"}"
+		[ -n "$pattern" ] || continue
+		# Expand the pattern without splitting names that contain spaces.
+		local IFS=
+		# shellcheck disable=SC2206
+		matches=("${base_dir}"/$pattern)
+		unset IFS
+		for dir in "${matches[@]}"; do
+			dir="${dir%"${dir##*[!/]}"}"
+			[ -d "$dir" ] || continue
+			if shell_git_is_repo "$dir" && ! contains_word "$dir" ${repos[@]+"${repos[@]}"}; then
+				repos+=("$dir")
+			fi
+		done
 	done
 
 	if [ "${#repos[@]}" -eq 0 ]; then
-		module_skip_note repos "no aman-*-setup repos found in ${base_dir}"
+		module_skip_note repos "no ${patterns} repos found in ${base_dir}"
 		return 2
 	fi
+	GIT_REPOS=("${repos[@]}")
+}
 
-	git_sync_repositories 1 "${repos[@]}"
+module_repos() {
+	log "Development repos $(emoji "📦")"
+	find_dev_repos || return $?
+
+	# Running a script from every matched repo is a separate choice once the
+	# patterns are the user's own.
+	local run_scripts="$REPOS_RUN_SCRIPTS"
+	if [ -z "$run_scripts" ]; then
+		run_scripts=0
+		[ -n "$REPOS_PATTERNS" ] || run_scripts=1
+	fi
+	git_sync_repositories "$run_scripts" "${GIT_REPOS[@]}"
+}
+
+linux_package_manager() {
+	local pm
+	for pm in apt-get dnf yum pacman zypper apk; do
+		if cmd_exists "$pm"; then
+			stdout_print "$pm"
+			return 0
+		fi
+	done
 }
 
 # zypper reports some successful runs with exit codes above 100.
@@ -3470,19 +3635,8 @@ module_linux() {
 	log "Linux system packages $(emoji "🐧")"
 
 	local pm=""
-	if cmd_exists apt-get; then
-		pm="apt-get"
-	elif cmd_exists dnf; then
-		pm="dnf"
-	elif cmd_exists yum; then
-		pm="yum"
-	elif cmd_exists pacman; then
-		pm="pacman"
-	elif cmd_exists zypper; then
-		pm="zypper"
-	elif cmd_exists apk; then
-		pm="apk"
-	else
+	pm="$(linux_package_manager)"
+	if [ -z "$pm" ]; then
 		if missing_dependency_is_error; then
 			err "linux: no supported package manager found (apt-get/dnf/yum/pacman/zypper/apk)"
 			return 1
@@ -3611,20 +3765,29 @@ module_winget() {
 	return 2
 }
 
+node_require_ncu() {
+	# npm-check-updates exits without a word when it finds Volta's setting.
+	if [ -n "${VOLTA_HOME:-}" ] && cmd_exists volta; then
+		module_unavailable node "Volta manages global npm packages; update them with volta install"
+		return $?
+	fi
+	unset VOLTA_HOME # An uninstalled Volta can leave it behind.
+	resolve_ncu_runner && return 0
+	local detail="npm-check-updates not available (need ncu or npx)"
+	if [ "$NCU_RESOLUTION_REASON" = "incompatible" ]; then
+		detail="no npm-check-updates adapter supports --enginesNode; upgrade ncu or install npx"
+	fi
+	if [ "$CHECK" -eq 1 ] || missing_dependency_is_error; then
+		module_unavailable node "$detail"
+		return $?
+	fi
+	warn "node: ${detail}; skipping"
+	return 2
+}
+
 module_node() {
 	log "npm globals $(emoji "📦")"
-	if ! resolve_ncu_runner; then
-		local detail="npm-check-updates not available (need ncu or npx)"
-		if [ "$NCU_RESOLUTION_REASON" = "incompatible" ]; then
-			detail="no npm-check-updates adapter supports --enginesNode; upgrade ncu or install npx"
-		fi
-		if missing_dependency_is_error; then
-			err "node: ${detail}"
-			return 1
-		fi
-		warn "node: ${detail}; skipping"
-		return 2
-	fi
+	node_require_ncu || return $?
 	ensure_cmd_or_skip npm node || return $?
 
 	if [ "$DRY_RUN" -eq 1 ]; then
@@ -3676,21 +3839,9 @@ module_node() {
 # `bun update -g` exits 1 with "No package.json, so nothing to update" when no
 # global packages were ever installed; that is an up-to-date state, not a failure.
 run_bun_global_update() {
-	local log_dir="" status=0 COMMAND_PROGRESS_STYLE='command'
-	debug "+ bun update -g"
-	command_temp_dir log_dir || return 1
-	if [ "$JSON" -eq 1 ]; then
-		command_logged "bun: bun update -g" "$log_dir/stderr" stderr bun update -g 1>&2 || status=$?
-	else
-		command_logged "bun: bun update -g" "$log_dir/stderr" stderr bun update -g || status=$?
-	fi
-	if [ "$status" -ne 0 ] && grep -q 'No package.json, so nothing to update' "$log_dir/stderr"; then
-		log "bun: no Bun global packages installed; nothing to update."
-		status=0
-	fi
-	[ "$status" -eq 0 ] || MODULE_LAST_FAILED_COMMAND="bun update -g exited ${status}"
-	command_remove_temp "$log_dir"
-	return "$status"
+	run_keeping_stderr bun update -g && return 0
+	[[ "$COMMAND_STDERR" = *'No package.json, so nothing to update'* ]] || return 1
+	log "bun: no Bun global packages installed; nothing to update."
 }
 
 module_bun() {
@@ -3716,8 +3867,10 @@ module_bun() {
 	return 0
 }
 
-module_python() {
-	log "Python globals $(emoji "🐍")"
+# Find the interpreter whose global packages to manage, and decide whether that
+# means its user site (PYTHON_USE_USER).
+python_prepare() {
+	PYTHON_USE_USER=0
 	if ! python_launcher_resolve; then
 		if missing_dependency_is_error; then
 			err "python: required command not found: py, python, or python3"
@@ -3748,12 +3901,17 @@ module_python() {
 		return 2
 	fi
 
-	local use_user=0
-	local break_system=0
-	if [ "$PYTHON_BREAK_SYSTEM_PACKAGES" -eq 1 ]; then
-		break_system=1
-	elif python_externally_managed; then
-		use_user=1
+	if [ "$PYTHON_BREAK_SYSTEM_PACKAGES" -eq 0 ] && python_externally_managed; then
+		PYTHON_USE_USER=1
+	fi
+}
+
+module_python() {
+	log "Python globals $(emoji "🐍")"
+	python_prepare || return $?
+
+	local use_user="$PYTHON_USE_USER" break_system="$PYTHON_BREAK_SYSTEM_PACKAGES"
+	if [ "$use_user" -eq 1 ]; then
 		log "python: externally-managed environment detected; upgrading user-site packages."
 		log "python: use --pip-force to override (dangerous)."
 	fi
@@ -4043,27 +4201,23 @@ module_python() {
 	return 0
 }
 
+uv_refused_self_update() {
+	case "$COMMAND_STDERR" in
+	*'Self-update is only available for uv binaries installed via the standalone'* | *'installed through an external package manager'*) return 0 ;;
+	esac
+	return 1
+}
+
 # A uv that came from a package manager refuses to update itself; that manager
 # updates it, so the refusal is not a failure.
 run_uv_self_update() {
-	local log_dir="" status=0 COMMAND_PROGRESS_STYLE='command'
-	debug "+ uv self update"
-	command_temp_dir log_dir || return 1
-	if [ "$JSON" -eq 1 ]; then
-		command_logged "uv: uv self update" "$log_dir/stderr" stderr uv self update 1>&2 || status=$?
-	else
-		command_logged "uv: uv self update" "$log_dir/stderr" stderr uv self update || status=$?
-	fi
-	if [ "$status" -ne 0 ] && grep -qE 'Self-update is only available for uv binaries installed via the standalone|installed through an external package manager' "$log_dir/stderr"; then
+	run_keeping_stderr uv self update && return 0
+	if uv_refused_self_update; then
 		log "uv: installed by a package manager; skipping uv self update"
-		status=0
+		return 0
 	fi
-	command_remove_temp "$log_dir"
-	if [ "$status" -ne 0 ]; then
-		MODULE_LAST_FAILED_COMMAND="uv self update exited ${status}"
-		err "uv: self update failed; still upgrading uv tools"
-	fi
-	return "$status"
+	err "uv: self update failed; still upgrading uv tools"
+	return 1
 }
 
 module_uv() {
@@ -4143,6 +4297,87 @@ module_rustup() {
 	return 0
 }
 
+gh_extensions_unavailable() {
+	module_unavailable gh "could not list extensions (gh auth status may explain why)"
+}
+
+module_gh() {
+	log "GitHub CLI extensions $(emoji "🐙")"
+	ensure_cmd_or_skip gh gh || return $?
+
+	local extensions=""
+	if ! command_capture extensions "gh: listing extensions" gh extension list 2>/dev/null; then
+		gh_extensions_unavailable
+		return $?
+	fi
+	if [ -z "$extensions" ]; then
+		module_skip_note gh "no gh extensions installed"
+		return 2
+	fi
+
+	if [ "$DRY_RUN" -eq 1 ]; then
+		log "DRY RUN: gh extension upgrade --all"
+		return 0
+	fi
+
+	run gh extension upgrade --all || return 1
+	return 0
+}
+
+# Name the package manager that owns a command, judged by its real path, or
+# print nothing. That manager updates it, so its own updater must not.
+command_manager() {
+	local path="" real=""
+	path="$(command -v "$1" 2>/dev/null)" || return 0
+	real="$(readlink -f "$path" 2>/dev/null)" || real="$path"
+	case "$real" in
+	*/.bun/*) stdout_print Bun ;;
+	*/pnpm/*) stdout_print pnpm ;;
+	*/node_modules/*) stdout_print npm ;;
+	*/Cellar/* | */Caskroom/*) stdout_print Homebrew ;;
+	*/mise/*) stdout_print mise ;;
+	/usr/bin/* | /nix/store/* | /snap/*) stdout_print "the system package manager" ;;
+	esac
+}
+
+# update_standalone_cli <module> <title> <command> [args...]
+update_standalone_cli() {
+	local module="$1" manager=""
+	log "$2 $(emoji "🤖")"
+	shift 2
+	ensure_cmd_or_skip "$1" "$module" || return $?
+
+	manager="$(command_manager "$1")"
+	if [ -n "$manager" ]; then
+		module_skip_note "$module" "installed by ${manager}, which updates it"
+		return 2
+	fi
+
+	if [ "$DRY_RUN" -eq 1 ]; then
+		log "DRY RUN: $*"
+		return 0
+	fi
+	run_keeping_stderr "$@" || return 1
+}
+
+module_codex() {
+	local status=0
+	update_standalone_cli codex "Codex" codex update || status=$?
+	if [ "$status" -eq 1 ] && [[ "$COMMAND_STDERR" = *'Could not detect the Codex installation method'* ]]; then
+		module_skip_note codex "Codex cannot tell how it was installed; update it the same way"
+		return 2
+	fi
+	return "$status"
+}
+
+module_opencode() {
+	update_standalone_cli opencode "OpenCode" opencode upgrade
+}
+
+module_cursor() {
+	update_standalone_cli cursor "Cursor CLI" cursor-agent update
+}
+
 module_claude() {
 	log "Claude Code $(emoji "🤖")"
 	ensure_cmd_or_skip claude claude || return $?
@@ -4185,12 +4420,8 @@ module_skills() {
 	else
 		local detail="skills not found (set SKILLS_NPX=1 in ~/.updatesrc to run it through npx)"
 		[ "$SKILLS_NPX" -eq 0 ] || detail="neither skills nor npx found"
-		if missing_dependency_is_error; then
-			err "skills: ${detail}"
-			return 1
-		fi
-		module_skip_note skills "$detail"
-		return 2
+		module_unavailable skills "$detail"
+		return $?
 	fi
 
 	argv+=(update)
@@ -4239,63 +4470,138 @@ module_mise() {
 	return "$failed"
 }
 
+# Print "<package> <module> <version> <tags>" for each binary in the Go bin
+# directory that go install fetched. A checksum marks those; without one, the
+# binary was built from local source. A version with a "-" is one chosen commit
+# or prerelease, which @latest could downgrade.
+go_installed_binaries() {
+	local bin_dir="" info=""
+	bin_dir="$(go env GOBIN 2>/dev/null)"
+	if [ -z "$bin_dir" ]; then
+		bin_dir="$(go env GOPATH 2>/dev/null)"
+		[ -n "$bin_dir" ] || return 0
+		bin_dir="${bin_dir%%:*}/bin"
+	fi
+	[ -d "$bin_dir" ] || return 0
+	info="$(go version -m "$bin_dir"/* 2>/dev/null)" || :
+	awk '
+		function flush() {
+			if (path != "" && sum ~ /^h1:/ && version !~ /-/) print name, path, module, version, tags
+			path = module = version = sum = tags = ""
+		}
+		# "/home/me/go/bin/tool: go1.25.7"
+		/^[^\t]/ {
+			flush()
+			name = $0
+			sub(/: [^:]*$/, "", name)
+			sub(/.*\//, "", name)
+			gsub(/ /, "_", name)
+		}
+		$1 == "path" { path = $2 }
+		$1 == "mod" { module = $2; version = $3; sum = $4 }
+		$1 == "build" && $2 ~ /^-tags=/ { tags = substr($2, 7) }
+		END { flush() }
+	' <<<"$info"
+}
+
+# Store "<module> <newest version>" lines in <destination>; the version is
+# missing when it cannot be found.
+go_latest_versions() {
+	local destination="$1" module
+	local -a queries=()
+	shift
+	for module in "$@"; do
+		queries+=("${module}@latest")
+	done
+	# From /, so a go.mod in the current directory cannot affect the answer.
+	command_capture "$destination" "go: checking ${#queries[@]} installed binaries for updates" \
+		sh -c 'cd / && GOWORK=off exec go list -m -e -f "{{.Path}} {{.Version}}" "$@"' sh "${queries[@]}"
+}
+
+# go_version_is_newer <installed> <latest>
+go_version_is_newer() {
+	local installed="${1#v}" latest="${2#v}"
+	installed="${installed%+incompatible}"
+	latest="${latest%+incompatible}"
+	semver_lt "$installed" "$latest"
+}
+
 module_go() {
 	log "Go binaries $(emoji "🐹")"
 	ensure_cmd_or_skip go go || return $?
 
-	if [ -z "${GO_BINARIES}" ]; then
-		if missing_dependency_is_error; then
-			err "go: GO_BINARIES is not configured (set GO_BINARIES=... in ~/.updatesrc)"
-			return 1
-		fi
-		module_skip_note go "GO_BINARIES not configured"
-		return 2
-	fi
-
-	local list
-	list="$(normalize_module_list "$GO_BINARIES")"
-
 	local -a specs=()
-	local entry
-	for entry in $list; do
-		[ -n "$entry" ] || continue
-		if [[ "$entry" == *@* ]]; then
-			specs+=("$entry")
-		else
-			specs+=("${entry}@latest")
-		fi
-	done
+	# shellcheck disable=SC2034 # name is for the inventory and --check
+	local entry name package module version tags
+	local -a packages=() modules=() versions=() all_tags=()
+	if [ -n "$GO_BINARIES" ]; then
+		for entry in $(normalize_module_list "$GO_BINARIES"); do
+			case "$entry" in
+			*@*) specs+=("$entry") ;;
+			*) specs+=("${entry}@latest") ;;
+			esac
+		done
+	else
+		while read -r name package module version tags; do
+			[ -n "$package" ] || continue
+			packages+=("$package")
+			modules+=("$module")
+			versions+=("$version")
+			all_tags+=("$tags")
+		done <<<"$(go_installed_binaries)"
+	fi
 
-	if [ "${#specs[@]}" -eq 0 ]; then
+	if [ "${#specs[@]}" -eq 0 ] && [ "${#packages[@]}" -eq 0 ]; then
+		local detail="no binaries installed with go install found"
+		[ -z "$GO_BINARIES" ] || detail="GO_BINARIES is empty"
 		if missing_dependency_is_error; then
-			err "go: GO_BINARIES is empty (set GO_BINARIES=... in ~/.updatesrc)"
+			err "go: ${detail} (GO_BINARIES in ~/.updatesrc can list them)"
 			return 1
 		fi
-		module_skip_note go "GO_BINARIES is empty"
+		module_skip_note go "$detail"
 		return 2
 	fi
 
-	if [ "$DRY_RUN" -eq 1 ]; then
-		local spec
-		for spec in "${specs[@]}"; do
+	local failed=0 spec i=0 latest
+	for spec in ${specs[@]+"${specs[@]}"}; do
+		if [ "$DRY_RUN" -eq 1 ]; then
 			log "DRY RUN: go install ${spec}"
-		done
-		return 0
-	fi
-
-	local failed=0
-	local spec
-	for spec in "${specs[@]}"; do
-		if ! run go install "${spec}"; then
+		elif ! run go install "${spec}"; then
 			err "go: install failed: ${spec}"
 			failed=1
 		fi
 	done
+	if [ "$DRY_RUN" -eq 1 ]; then
+		for package in ${packages[@]+"${packages[@]}"}; do
+			log "DRY RUN: go install ${package}@latest (if newer than ${versions[i]})"
+			i=$((i + 1))
+		done
+		return 0
+	fi
+	[ "${#packages[@]}" -gt 0 ] || return "$failed"
 
-	if [ "$failed" -ne 0 ]; then
+	local newest=""
+	if ! go_latest_versions newest "${modules[@]}"; then
+		err "go: could not check for newer versions"
 		return 1
 	fi
-	return 0
+	local -a install=()
+	for package in "${packages[@]}"; do
+		latest="$(awk -v module="${modules[i]}" '$1 == module { print $2; exit }' <<<"$newest")"
+		if [ -z "$latest" ]; then
+			err "go: could not find the latest version of ${modules[i]}"
+			failed=1
+		elif go_version_is_newer "${versions[i]}" "$latest"; then
+			install=(go install)
+			[ -z "${all_tags[i]}" ] || install+=("-tags=${all_tags[i]}")
+			if ! run "${install[@]}" "${package}@latest"; then
+				err "go: install failed: ${package}@latest"
+				failed=1
+			fi
+		fi
+		i=$((i + 1))
+	done
+	return "$failed"
 }
 
 module_macos() {
@@ -4309,6 +4615,666 @@ module_macos() {
 
 	run softwareupdate -l || return 1
 	return 0
+}
+
+###############################################################################
+# SECTION: versions — available updates (--check) and what a run changed
+###############################################################################
+
+# query <destination> <command...>: run a read-only command without prompts.
+# Its output goes to <destination> and its stderr to COMMAND_STDERR.
+query() {
+	local query_result="$1" query_dir="" query_status=0
+	shift
+	COMMAND_STDERR=""
+	command_temp_dir query_dir || return 1
+	local COMMAND_QUIET=1
+	command_capture "$query_result" "$CURRENT_MODULE: $*" "$@" </dev/null 2>"$query_dir/stderr" || query_status=$?
+	COMMAND_STDERR="$(cat "$query_dir/stderr")"
+	command_remove_temp "$query_dir"
+	# Some tools explain a failure on stdout.
+	[ "$query_status" -eq 0 ] || [ -n "$COMMAND_STDERR" ] || COMMAND_STDERR="${!query_result}"
+	return "$query_status"
+}
+
+# Explain a failed query with one line of its error output, by default the last.
+check_failed() {
+	# The last line usually says what went wrong; git ends with advice instead.
+	CHECK_NOTE="$(sed -e $'s/\033\\[[0-9;]*m//g' -e '/^[[:space:]]*$/d' <<<"$COMMAND_STDERR" | sed -n "${1:-\$}p")"
+	CHECK_NOTE="$(utf8_head_bytes 200 "$CHECK_NOTE")"
+	[ -n "$CHECK_NOTE" ] || CHECK_NOTE="the query failed without an error message"
+	return 1
+}
+
+# Add "<package>\t<installed>\t<newest>" lines to CHECK_ROWS.
+check_add() {
+	local line
+	while IFS= read -r line; do
+		[ -z "$line" ] || CHECK_ROWS+=("$line")
+	done <<<"$1"
+}
+
+# Each check_<module> fills CHECK_ROWS and returns 0, or 1 when the query
+# failed, 2 to skip, or 3 when the tool cannot tell. CHECK_NOTE explains.
+
+check_brew() {
+	ensure_cmd_or_skip brew brew || return $?
+	local raw="" scope="--formula"
+	if [ "$BREW_CASKS" -eq 1 ]; then
+		scope=""
+		[ "$BREW_GREEDY" -eq 0 ] || scope="--greedy"
+	fi
+	query raw brew outdated --verbose ${scope:+"$scope"} || check_failed || return 1
+	# "jq (1.7, 1.7.1) < 1.8"; brew upgrade leaves pinned formulae alone.
+	check_add "$(awk '
+		/\[pinned/ || !/\(.*\)/ { next }
+		{
+			installed = $0
+			sub(/^[^(]*\(/, "", installed)
+			sub(/\).*/, "", installed)
+			sub(/.*, /, "", installed)
+			print $1 "\t" installed "\t" $NF
+		}
+	' <<<"$raw")"
+}
+
+# Fetch without asking for a password or an SSH passphrase. A custom SSH
+# command is left alone, because it may not accept the option.
+git_fetch_quietly() {
+	# shellcheck disable=SC2034 # fetch prints nothing useful to keep
+	local repo="$1" unused=""
+	local -a settings=(GIT_TERMINAL_PROMPT=0)
+	if [ -z "${GIT_SSH_COMMAND:-}${GIT_SSH:-}" ] && ! git -C "$repo" config core.sshCommand >/dev/null 2>&1; then
+		settings+=("GIT_SSH_COMMAND=ssh -o BatchMode=yes")
+	fi
+	query unused env "${settings[@]}" git -C "$repo" fetch --quiet
+}
+
+check_git_repos() {
+	local repo behind="" from="" to="" eligible=0 failed=""
+	for repo in "${GIT_REPOS[@]}"; do
+		# Look before fetching, so that a repo a run would skip cannot fail
+		# here, and again after, because the fetch can reveal a divergence.
+		git_repo_preflight "$repo"
+		if [ "$COMMAND_OUTCOME_STATUS" = ok ]; then
+			if ! git_fetch_quietly "$repo"; then
+				check_failed 1 || failed="${failed}${failed:+; }${repo##*/}: ${CHECK_NOTE}"
+				continue
+			fi
+			git_repo_preflight "$repo"
+		fi
+		case "$COMMAND_OUTCOME_STATUS" in
+		skip) continue ;;
+		fail)
+			failed="${failed}${failed:+; }${repo##*/}: ${COMMAND_OUTCOME_MESSAGE#"git: ${repo}: "}"
+			continue
+			;;
+		esac
+		eligible=$((eligible + 1))
+		query behind git -C "$repo" rev-list --count 'HEAD..@{upstream}' || check_failed || return 1
+		[ "$behind" != 0 ] || continue
+		query from git -C "$repo" rev-parse --short HEAD || check_failed || return 1
+		query to git -C "$repo" rev-parse --short '@{upstream}' || check_failed || return 1
+		check_add "${repo##*/}"$'\t'"$from"$'\t'"$to"
+	done
+	if [ -n "$failed" ]; then
+		CHECK_NOTE="$failed"
+		return 1
+	fi
+	if [ "$eligible" -eq 0 ]; then
+		no_eligible_repos "${#GIT_REPOS[@]}"
+		return 2
+	fi
+	[ "$eligible" -eq "${#GIT_REPOS[@]}" ] ||
+		CHECK_NOTE="$((${#GIT_REPOS[@]} - eligible)) of ${#GIT_REPOS[@]} repos cannot be pulled (local changes, no upstream, or detached HEAD)"
+}
+
+check_shell() {
+	find_shell_repos || return $?
+	check_git_repos
+}
+
+check_repos() {
+	find_dev_repos || return $?
+	check_git_repos
+}
+
+# Without root, system package managers answer from the index of their last
+# refresh, so the remark names the command that refreshes it. LC_ALL=C keeps
+# their output in the English that is parsed here.
+check_linux() {
+	local pm="" raw="" status=0
+	pm="$(linux_package_manager)"
+	case "$pm" in
+	apt-get)
+		query raw env LC_ALL=C apt list --upgradable || check_failed || return 1
+		# "bash/stable 5.2.15-2+b13 arm64 [upgradable from: 5.2.15-2+b2]"
+		check_add "$(awk '/\[upgradable from: / { split($1, name, "/"); sub(/\]$/, "", $NF); print name[1] "\t" $NF "\t" $2 }' <<<"$raw")"
+		CHECK_NOTE="as of the last apt-get update"
+		;;
+	dnf | yum)
+		query raw env LC_ALL=C "$pm" -q check-update || status=$?
+		[ "$status" -eq 0 ] || [ "$status" -eq 100 ] || check_failed || return 1
+		local installed=""
+		query installed rpm -qa --qf '%{NAME}.%{ARCH}\t%{VERSION}-%{RELEASE}\n' || installed=""
+		check_add "$(awk -F '\t' '
+			NR == FNR { version[$1] = $2; next }
+			/^Obsoleting/ { exit }
+			{ if (split($0, field, " ") == 3) print field[1] "\t" version[field[1]] "\t" field[2] }
+		' <(printf '%s\n' "$installed") <(printf '%s\n' "$raw"))"
+		;;
+	pacman)
+		if cmd_exists checkupdates; then
+			query raw env LC_ALL=C checkupdates || status=$?
+			[ "$status" -eq 0 ] || [ "$status" -eq 2 ] || check_failed || return 1
+		else
+			query raw env LC_ALL=C pacman -Qu || [ -z "$COMMAND_STDERR" ] || check_failed || return 1
+			CHECK_NOTE="as of the last pacman -Sy; install pacman-contrib for a live check"
+		fi
+		check_add "$(awk '$3 == "->" && !/\[ignored\]/ { print $1 "\t" $2 "\t" $4 }' <<<"$raw")"
+		;;
+	zypper)
+		query raw env LC_ALL=C zypper --non-interactive --quiet list-updates || check_failed || return 1
+		# "v | Repository | Name | Current Version | Available Version | Arch"
+		check_add "$(awk -F ' *[|] *' '$1 == "v" { print $3 "\t" $4 "\t" $5 }' <<<"$raw")"
+		;;
+	apk)
+		query raw env LC_ALL=C apk version -l '<' || check_failed || return 1
+		# "busybox-1.36.1-r15 < 1.36.1-r21"
+		check_add "$(awk '$2 == "<" && match($1, /-[0-9][^-]*-r[0-9]+$/) { print substr($1, 1, RSTART - 1) "\t" substr($1, RSTART + 1) "\t" $3 }' <<<"$raw")"
+		CHECK_NOTE="as of the last apk update"
+		;;
+	*) module_unavailable linux "no supported package manager found" ;;
+	esac
+}
+
+check_node() {
+	node_require_ncu || return $?
+	ensure_cmd_or_skip npm node || return $?
+	local raw="" pairs=""
+	local -a ncu=("$NCU_CMD")
+	[ "$NCU_MODE" != npx ] || ncu+=(--yes npm-check-updates)
+	query raw "${ncu[@]}" -g --enginesNode --jsonUpgraded || check_failed || return 1
+	if ! json_pairs pairs <<<"$raw"; then
+		CHECK_NOTE="could not parse the npm-check-updates output"
+		return 1
+	fi
+	inventory_node || INVENTORY=""
+	check_add "$(awk -F '\t' '
+		NR == FNR { version[$1] = $2; next }
+		$1 != "" { print $1 "\t" version[$1] "\t" $2 }
+	' <(printf '%s\n' "$INVENTORY") <(printf '%s\n' "$pairs"))"
+}
+
+check_bun() {
+	ensure_cmd_or_skip bun bun || return $?
+	local raw=""
+	if ! query raw bun outdated -g; then
+		case "$COMMAND_STDERR" in
+		*'missing package.json'* | *MissingPackageJSON*) return 0 ;;
+		*) check_failed || return 1 ;;
+		esac
+	fi
+	# "| Package | Current | Update | Latest |"; bun update -g installs Update.
+	check_add "$(awk -F ' *[|] *' '
+		NF >= 6 && $2 != "Package" && $2 !~ /^-*$/ && $3 != $4 { sub(/ .*/, "", $2); print $2 "\t" $3 "\t" $4 }
+	' <<<"${raw//│/|}")"
+}
+
+check_python() {
+	python_prepare || return $?
+	local raw="" rows=""
+	local -a args=(-m pip --disable-pip-version-check list --outdated --format=json --no-input)
+	[ "$PYTHON_USE_USER" -eq 0 ] || args+=(--user)
+	query raw "$PYTHON_CMD" ${PYTHON_CMD_ARG:+"$PYTHON_CMD_ARG"} "${args[@]}" || check_failed || return 1
+	if ! python_capture rows "python: reading outdated package list" -c 'import sys, json
+for p in json.load(sys.stdin): print("%s\t%s\t%s" % (p["name"], p.get("version", ""), p.get("latest_version", "")))' <<<"$raw" 2>/dev/null; then
+		CHECK_NOTE="could not parse the pip output"
+		return 1
+	fi
+	check_add "$rows"
+}
+
+check_uv() {
+	ensure_cmd_or_skip uv uv || return $?
+	local raw=""
+	if ! query raw uv tool list --outdated; then
+		[[ "$COMMAND_STDERR" != *'unexpected argument'* ]] || {
+			CHECK_NOTE="this uv has no uv tool list --outdated"
+			return 3
+		}
+		check_failed || return 1
+	fi
+	# "specify-cli v1.5.0 [latest: 1.5.1]"
+	check_add "$(awk '/\[latest: / { sub(/^v/, "", $2); sub(/\]$/, "", $NF); print $1 "\t" $2 "\t" $NF }' <<<"$raw")"
+	if query raw uv self update --dry-run; then
+		check_add "$(sed -n 's/^Would update uv from v\([^ ]*\) to v\([^ ]*\).*/uv	\1	\2/p' <<<"${raw}"$'\n'"${COMMAND_STDERR}")"
+	elif ! uv_refused_self_update; then
+		check_failed || return 1
+	fi
+}
+
+check_mas() {
+	ensure_cmd_or_skip mas mas || return $?
+	local raw=""
+	query raw mas outdated || check_failed || return 1
+	# "497799835  Xcode  (27.2 -> 27.3)"
+	check_add "$(sed -nE 's/^ *[0-9]+ +(.*[^ ]) +\(([^ ]+) +-> +([^ )]+)\).*$/\1	\2	\3/p' <<<"$raw")"
+}
+
+check_pipx() {
+	ensure_cmd_or_skip pipx pipx || return $?
+	local raw=""
+	if ! query raw pipx list --outdated; then
+		[[ "$COMMAND_STDERR" != *'unrecognized arguments'* ]] || {
+			CHECK_NOTE="this pipx has no pipx list --outdated"
+			return 3
+		}
+		check_failed || return 1
+	fi
+	# "pycowsay: 0.0.0.1 -> 0.0.0.2"
+	check_add "$(awk '$3 == "->" { sub(/:$/, "", $1); print $1 "\t" $2 "\t" $4 }' <<<"$raw")"
+}
+
+check_rustup() {
+	ensure_cmd_or_skip rustup rustup || return $?
+	local raw="" status=0
+	query raw rustup check || status=$?
+	# Newer rustup exits 100 when something can be updated.
+	[ "$status" -eq 0 ] || [ "$status" -eq 100 ] || check_failed || return 1
+	# "stable-aarch64-apple-darwin - Update available : 1.99.0 (...) -> 1.100.1 (...)"
+	check_add "$(awk 'tolower($0) ~ / - update available *:/ {
+		name = $1
+		line = $0
+		sub(/^[^:]*: */, "", line)
+		split(line, side, " -> ")
+		split(side[1], from, " ")
+		split(side[2], to, " ")
+		print name "\t" from[1] "\t" to[1]
+	}' <<<"$raw")"
+}
+
+check_gh() {
+	ensure_cmd_or_skip gh gh || return $?
+	local raw=""
+	if ! query raw gh extension list; then
+		gh_extensions_unavailable
+		return $?
+	fi
+	if [ -z "$raw" ]; then
+		module_skip_note gh "no gh extensions installed"
+		return 2
+	fi
+	query raw gh extension upgrade --all --dry-run || check_failed || return 1
+	# "[ stack]: would have upgraded from v0.1.1 to v0.3.0"
+	check_add "$(sed -nE 's/^ *\[ *([^]]*)\]: would have upgraded from ([^ ]+) to ([^ ]+).*$/\1	\2	\3/p' <<<"${raw}"$'\n'"${COMMAND_STDERR}")"
+}
+
+# check_cannot_tell <module> <command>
+check_cannot_tell() {
+	ensure_cmd_or_skip "$2" "$1" || return $?
+	CHECK_NOTE="$2 has no command that only checks"
+	return 3
+}
+
+check_standalone_cli() {
+	local manager=""
+	ensure_cmd_or_skip "$2" "$1" || return $?
+	manager="$(command_manager "$2")"
+	if [ -n "$manager" ]; then
+		module_skip_note "$1" "installed by ${manager}, which updates it"
+		return 2
+	fi
+	check_cannot_tell "$1" "$2"
+}
+
+check_claude() { check_cannot_tell claude claude; }
+check_codex() { check_standalone_cli codex codex; }
+check_opencode() { check_standalone_cli opencode opencode; }
+check_cursor() { check_standalone_cli cursor cursor-agent; }
+check_pi() { check_cannot_tell pi pi; }
+check_skills() {
+	# A run would use npx here, but asking npx could download the tool.
+	if [ "$SKILLS_NPX" -eq 1 ] && ! cmd_exists skills && cmd_exists npx; then
+		CHECK_NOTE="skills has no command that only checks"
+		return 3
+	fi
+	check_cannot_tell skills skills
+}
+
+check_mise() {
+	ensure_cmd_or_skip mise mise || return $?
+	local raw=""
+	query raw mise outdated --no-header || check_failed || return 1
+	# "jq 1 1.7 1.8.2 ~/.config/mise/config.toml": tool, requested, installed, newest
+	check_add "$(awk 'NF >= 4 && $3 !~ /^\[/ { print $1 "\t" $3 "\t" $4 }' <<<"$raw")"
+}
+
+check_go() {
+	ensure_cmd_or_skip go go || return $?
+	local installed="" newest="" listed=""
+	listed=" $(normalize_module_list "$GO_BINARIES") "
+	installed="$(go_installed_binaries)"
+	# With GO_BINARIES, check only what it lists without a pinned version.
+	if [ -n "$GO_BINARIES" ]; then
+		installed="$(awk -v listed="${listed//@latest/}" 'index(listed, " " $2 " ")' <<<"$installed")"
+		if [ -z "$installed" ]; then
+			CHECK_NOTE="what GO_BINARIES lists is pinned or not installed yet"
+			return 3
+		fi
+	fi
+	if [ -z "$installed" ]; then
+		module_unavailable go "no binaries installed with go install found"
+		return $?
+	fi
+	local -a modules=()
+	local name package module version tags latest
+	while read -r name package module version tags; do modules+=("$module"); done <<<"$installed"
+	go_latest_versions newest "${modules[@]}" 2>/dev/null || {
+		CHECK_NOTE="could not look up the newest versions"
+		return 1
+	}
+	# shellcheck disable=SC2034 # tags only separates the last field
+	while read -r name package module version tags; do
+		latest="$(awk -v module="$module" '$1 == module { print $2; exit }' <<<"$newest")"
+		if [ -z "$latest" ]; then
+			CHECK_NOTE="could not find the newest version of ${module}"
+			return 1
+		fi
+		! go_version_is_newer "$version" "$latest" || check_add "$name"$'\t'"$version"$'\t'"$latest"
+	done <<<"$installed"
+}
+
+check_macos() {
+	ensure_cmd_or_skip softwareupdate macos || return $?
+	local raw=""
+	query raw softwareupdate -l || check_failed || return 1
+	# "	Title: macOS 27.3.1, Version: 27.3.1, Size: ..."
+	check_add "$(sed -nE 's/^[[:space:]]*Title: (.*), Version: ([^,]*),.*$/\1		\2/p' <<<"$raw")"
+}
+
+print_check_result() {
+	local module="$1" text="$2" row package from to shown=0
+	print "$(printf '  %-9s %s' "$module" "$text")"
+	for row in ${CHECK_ROWS[@]+"${CHECK_ROWS[@]}"}; do
+		shown=$((shown + 1))
+		if [ "$shown" -gt 20 ] && [ "$LOG_LEVEL_NUM" -lt 3 ]; then
+			print "              ... and $((${#CHECK_ROWS[@]} - 20)) more (--log-level debug lists all)"
+			break
+		fi
+		package="${row%%$'\t'*}"
+		to="${row##*$'\t'}"
+		from="${row#*$'\t'}"
+		from="${from%$'\t'*}"
+		print "              ${package} ${from:+${from} -> }${to}"
+	done
+}
+
+# --check: say what a run would update. Returns 3 when something is outdated.
+run_check() {
+	local m handler platform opt_in description rc status note row rest from
+	local total=0 outdated=0 current=0 unknown=0 skipped_modules=0 failed=0
+	COMMAND_QUIET=1
+	log "Checking for updates. Nothing will be installed."
+	while IFS='|' read -r -u3 m handler platform opt_in description; do
+		module_selected "$m" || continue
+		CURRENT_MODULE="$m"
+		MODULE_SKIP_REASON=""
+		MODULE_LAST_ERROR=""
+		CHECK_ROWS=()
+		CHECK_NOTE=""
+		rc=3
+		if declare -F "check_${m}" >/dev/null 2>&1; then
+			"check_${m}"
+			rc=$?
+		fi
+		if [ "$rc" -eq 2 ] && module_required "$m"; then
+			CHECK_NOTE="required, but skipped: ${MODULE_SKIP_REASON}"
+			rc=1
+		fi
+		note="$CHECK_NOTE"
+		case "$rc" in
+		0)
+			if [ "${#CHECK_ROWS[@]}" -gt 0 ]; then
+				status=outdated
+				outdated=$((outdated + 1))
+				rest="${#CHECK_ROWS[@]} outdated"
+			else
+				status=current
+				current=$((current + 1))
+				rest="up to date"
+			fi
+			;;
+		2)
+			status=skip
+			skipped_modules=$((skipped_modules + 1))
+			note="$MODULE_SKIP_REASON"
+			rest="skipped"
+			;;
+		3)
+			status=unknown
+			unknown=$((unknown + 1))
+			rest="can't tell"
+			;;
+		*)
+			status=fail
+			failed=$((failed + 1))
+			note="${CHECK_NOTE:-${MODULE_LAST_ERROR#"$m: "}}"
+			rest="failed"
+			;;
+		esac
+		# A check that failed partway still lists what it found.
+		total=$((total + ${#CHECK_ROWS[@]}))
+		for row in ${CHECK_ROWS[@]+"${CHECK_ROWS[@]}"}; do
+			from="${row#*$'\t'}"
+			json_emit_package outdated "$m" "${row%%$'\t'*}" "${from%$'\t'*}" "${row##*$'\t'}"
+		done
+		json_emit_check_result "$m" "$status" "${#CHECK_ROWS[@]}" "$note"
+		[ "$LOG_LEVEL_NUM" -lt 1 ] || print_check_result "$m" "${rest}${note:+ (${note})}"
+	done 3<<<"$MODULE_REGISTRY"
+	CURRENT_MODULE="main"
+
+	if json_enabled; then
+		printf '{"event":"check_summary","packages":%s,"outdated":%s,"current":%s,"unknown":%s,"skip":%s,"fail":%s,"timestamp":"%s"}\n' \
+			"$total" "$outdated" "$current" "$unknown" "$skipped_modules" "$failed" "$(json_timestamp)"
+	fi
+	progress "==> CHECK packages=${total} outdated=${outdated} current=${current} unknown=${unknown} skip=${skipped_modules} fail=${failed}"
+	[ "$failed" -eq 0 ] || return 1
+	[ "$outdated" -eq 0 ] || return 3
+}
+
+# Each inventory_<module> lists installed versions in INVENTORY without using
+# the network. A module without one has no change list.
+
+inventory_brew() {
+	local raw="" scope="--formula"
+	[ "$BREW_CASKS" -eq 0 ] || scope=""
+	query raw brew list --versions ${scope:+"$scope"} || return 1
+	INVENTORY="$(awk 'NF >= 2 { print $1 "\t" $NF }' <<<"$raw")"
+}
+
+inventory_linux() {
+	local raw=""
+	case "$(linux_package_manager)" in
+	apt-get)
+		# shellcheck disable=SC2016 # dpkg-query expands these
+		query INVENTORY dpkg-query -W -f '${Package}\t${Version}\n' || return 1
+		;;
+	dnf | yum | zypper)
+		query INVENTORY rpm -qa --qf '%{NAME}\t%{VERSION}-%{RELEASE}\n' || return 1
+		;;
+	pacman)
+		query raw pacman -Q || return 1
+		INVENTORY="$(awk '{ print $1 "\t" $2 }' <<<"$raw")"
+		;;
+	apk)
+		query raw apk list --installed || return 1
+		INVENTORY="$(awk 'match($1, /-[0-9][^-]*-r[0-9]+$/) { print substr($1, 1, RSTART - 1) "\t" substr($1, RSTART + 1) }' <<<"$raw")"
+		;;
+	*) return 1 ;;
+	esac
+}
+
+inventory_node() {
+	local raw=""
+	# Select the runtime first, or the lists before and after could differ.
+	init_node_tools
+	# npm exits 1 after a complete list when a package has a problem, such as a
+	# missing peer dependency.
+	query raw npm ls -g --depth=0 --parseable --long || [ -n "$raw" ] || return 1
+	# "/usr/lib/node_modules/@scope/name:@scope/name@1.2.3", and then perhaps
+	# ":/the/real/path" and ":INVALID" or similar.
+	INVENTORY="$(awk '
+		match($0, /:(@[^\/:@]+\/)?[^\/:@]+@[^:]+/) {
+			spec = substr($0, RSTART + 1, RLENGTH - 1)
+			at = match(spec, /.@[^@]+$/)
+			print substr(spec, 1, at) "\t" substr(spec, at + 2)
+		}
+	' <<<"$raw")"
+}
+
+inventory_bun() {
+	local raw="" version=""
+	query version bun --version || return 1
+	query raw bun pm ls -g || raw=""
+	# "├── @scope/name@1.2.3"
+	INVENTORY="$(awk 'NR > 1 && match($NF, /.@[^@]+$/) { print substr($NF, 1, RSTART) "\t" substr($NF, RSTART + 2) }' <<<"$raw")"
+	INVENTORY="${INVENTORY}"$'\n'"bun"$'\t'"$version"
+}
+
+inventory_python() {
+	python_prepare >/dev/null 2>&1 || return 1
+	local raw=""
+	local -a args=(-m pip --disable-pip-version-check list --format=freeze --no-input)
+	[ "$PYTHON_USE_USER" -eq 0 ] || args+=(--user)
+	query raw "$PYTHON_CMD" ${PYTHON_CMD_ARG:+"$PYTHON_CMD_ARG"} "${args[@]}" || return 1
+	INVENTORY="$(awk -F '==' 'NF == 2 { print $1 "\t" $2 }' <<<"$raw")"
+}
+
+inventory_uv() {
+	local raw="" version=""
+	query version uv --version || return 1
+	query raw uv tool list || return 1
+	# "nano-pdf v0.2.1", then "- nano-pdf" for each command
+	INVENTORY="$(awk '$1 != "-" && $2 ~ /^v/ { print $1 "\t" substr($2, 2) }' <<<"$raw")"
+	INVENTORY="${INVENTORY}"$'\n'"$(awk '{ print "uv\t" $2 }' <<<"$version")"
+}
+
+inventory_mas() {
+	local raw=""
+	query raw mas list || return 1
+	INVENTORY="$(sed -nE 's/^ *[0-9]+ +(.*[^ ]) +\(([^()]*)\)$/\1	\2/p' <<<"$raw")"
+}
+
+inventory_pipx() {
+	local raw=""
+	query raw pipx list --short || return 1
+	INVENTORY="$(awk 'NF == 2 { print $1 "\t" $2 }' <<<"$raw")"
+}
+
+inventory_rustup() {
+	local toolchains="" toolchain="" version=""
+	query toolchains rustup toolchain list || return 1
+	while read -r toolchain _; do
+		# A toolchain named after a version never changes.
+		case "$toolchain" in '' | [0-9]*) continue ;; esac
+		query version rustup run "$toolchain" rustc --version || continue
+		INVENTORY="${INVENTORY}${toolchain}"$'\t'"${version#rustc }"$'\n'
+	done <<<"$toolchains"
+}
+
+inventory_gh() {
+	local raw=""
+	query raw gh extension list || return 1
+	INVENTORY="$(awk -F '\t' 'NF >= 3 { print $1 "\t" $3 }' <<<"$raw")"
+}
+
+# The first word of a tool's version output that contains a digit after an
+# optional "v": "2.1.357 (Claude Code)", "codex-cli 0.177.4", "opencode v2.6.7".
+inventory_version() {
+	local raw="" word
+	query raw "$1" --version || return 1
+	for word in $raw; do
+		case "$word" in
+		[0-9]* | v[0-9]*)
+			INVENTORY="${INVENTORY}${INVENTORY:+$'\n'}$1"$'\t'"${word#v}"
+			return 0
+			;;
+		esac
+	done
+	return 1
+}
+
+inventory_claude() { inventory_version claude; }
+inventory_codex() { inventory_version codex; }
+inventory_opencode() { inventory_version opencode; }
+inventory_cursor() { inventory_version cursor-agent; }
+inventory_pi() { inventory_version pi; }
+
+inventory_mise() {
+	local raw=""
+	query raw mise ls --installed --no-header || return 1
+	INVENTORY="$(awk 'NF >= 2 { print $1 "\t" $2 }' <<<"$raw")"
+	inventory_version mise
+}
+
+inventory_go() {
+	INVENTORY="$(go_installed_binaries | awk '{ print $1 "\t" $4 }')"
+}
+
+# record_change <package> <from> <to>, for the module that is running
+record_change() {
+	CHANGES+=("${CURRENT_MODULE}"$'\t'"$1"$'\t'"$2"$'\t'"$3")
+	json_emit_package upgrade "$CURRENT_MODULE" "$1" "$2" "$3"
+}
+
+# Read INVENTORY for a module, or fail when it has none or nobody would see it.
+take_inventory() {
+	INVENTORY=""
+	[ "$DRY_RUN" -eq 0 ] || return 1
+	json_enabled || [ "$LOG_LEVEL_NUM" -ge 2 ] || return 1
+	declare -F "inventory_$1" >/dev/null 2>&1 || return 1
+	local COMMAND_QUIET=1
+	"inventory_$1"
+}
+
+# Record every package whose version differs between two inventories.
+# A package can be installed in several versions, such as a kernel or a tool
+# under mise. Name the versions that appeared, and those they replaced.
+record_inventory_changes() {
+	local package from to
+	while IFS='|' read -r package from to; do
+		[ -z "$package" ] || record_change "$package" "$from" "$to"
+	done <<<"$(awk -F '\t' '
+		$1 == "" { next }
+		FILENAME == ARGV[1] {
+			if (!(($1, $2) in had)) old[$1, ++olds[$1]] = $2
+			had[$1, $2] = 1
+			next
+		}
+		{
+			if (!($1 in news)) order[++count] = $1
+			if (!(($1, $2) in has)) new[$1, ++news[$1]] = $2
+			has[$1, $2] = 1
+		}
+		END {
+			for (i = 1; i <= count; i++) {
+				name = order[i]
+				from = to = ""
+				for (j = 1; j <= news[name]; j++) {
+					version = new[name, j]
+					if (version != "" && !((name, version) in had)) to = to (to == "" ? "" : ", ") version
+				}
+				if (to == "") continue
+				for (j = 1; j <= olds[name]; j++) {
+					version = old[name, j]
+					if (!((name, version) in has)) from = from (from == "" ? "" : ", ") version
+				}
+				if (from == "") from = old[name, olds[name]]
+				print name "|" from "|" to
+			}
+		}
+	' <(printf '%s\n' "$1") <(printf '%s\n' "$2"))"
 }
 
 ###############################################################################
@@ -4407,6 +5373,30 @@ recap_mark() {
 	printf '%s' "$mark"
 }
 
+# print_changes <bold> <reset>: the versions this run changed, for the recap.
+print_changes() {
+	[ "${#CHANGES[@]}" -gt 0 ] || return 0
+	print ""
+	print "${1}Changed (${#CHANGES[@]})${2}"
+	local row module package from to previous="" shown=0
+	for row in "${CHANGES[@]}"; do
+		module="${row%%$'\t'*}"
+		[ "$module" = "$previous" ] || shown=0
+		previous="$module"
+		shown=$((shown + 1))
+		if [ "$shown" -gt 20 ] && [ "$LOG_LEVEL_NUM" -lt 3 ]; then
+			[ "$shown" -ne 21 ] || print "  ${module}: ... and more (--log-level debug lists all)"
+			continue
+		fi
+		row="${row#*$'\t'}"
+		package="${row%%$'\t'*}"
+		to="${row##*$'\t'}"
+		from="${row#*$'\t'}"
+		from="${from%$'\t'*}"
+		print "  ${module}: ${package} ${from:-(new)} -> ${to}"
+	done
+}
+
 # Human-only closing recap: one line per module, then any warnings that
 # scrolled past. Printed before the stable SUMMARY line; never in JSONL.
 print_run_recap() {
@@ -4444,6 +5434,8 @@ print_run_recap() {
 		line="${line%"${line##*[! ]}"}"
 		print "$line"
 	done
+
+	print_changes "$bold" "$reset"
 
 	local warning_count="${#run_warnings[@]}"
 	if [ "$warning_count" -gt 0 ]; then
@@ -4489,6 +5481,11 @@ run_selected_modules() {
 		local start="$SECONDS"
 
 		CURRENT_MODULE="$m"
+		local before="" have_before=0
+		if take_inventory "$m"; then
+			before="$INVENTORY"
+			have_before=1
+		fi
 		MODULE_SKIP_REASON=""
 		MODULE_LAST_ERROR=""
 		MODULE_LAST_FAILED_COMMAND=""
@@ -4498,6 +5495,13 @@ run_selected_modules() {
 		local rc=0
 		module_dispatch "$m"
 		rc=$?
+		if [ "$rc" -eq 2 ] && module_required "$m"; then
+			err "${m}: required, but skipped: ${MODULE_SKIP_REASON:-${MODULE_LAST_WARNING:-no reason given}}"
+			rc=1
+		fi
+		if [ "$have_before" -eq 1 ] && [ "$rc" -ne 2 ] && take_inventory "$m"; then
+			record_inventory_changes "$before" "$INVENTORY"
+		fi
 		CURRENT_MODULE="main"
 		local dur=$((SECONDS - start))
 
@@ -4589,6 +5593,102 @@ wait_for_exit() {
 		sleep 0.1
 		tenths=$((tenths - 1))
 	done
+}
+
+# When a process started, in a form that does not depend on locale or time
+# zone. Empty where nothing can tell. With the PID it identifies one process,
+# even after the PID is reused.
+process_started() {
+	local stat=""
+	if stat="$(cat "/proc/$1/stat" 2>/dev/null)"; then
+		# Ticks since boot, the 20th field after the command name, plus which
+		# boot. On Linux, ps shows a clock time that shifts with corrections.
+		# shellcheck disable=SC2086
+		set -- ${stat##*) }
+		stdout_print "${20} $(cat /proc/sys/kernel/random/boot_id 2>/dev/null)"
+		return 0
+	fi
+	LC_ALL=C TZ=UTC0 ps -o lstart= -p "$1" 2>/dev/null || :
+}
+
+# Succeeds while the process in a lock's "<pid> <start time>" owner line runs.
+lock_owner_running() {
+	local pid="${1%% *}" started="${1#* }" now=""
+	case "$pid" in '' | *[!0-9]*) return 1 ;; esac
+	now="$(process_started "$pid")"
+	if [ -n "$now" ] && [ -n "$started" ]; then
+		[ "$now" = "$started" ]
+	else
+		kill -0 "$pid" 2>/dev/null
+	fi
+}
+
+# Let only one run change this user's tools at a time. Fails when another run
+# holds the lock; succeeds without a lock when none can be made. The lock is a
+# file that names its owner, created by a hard link so that it is never empty.
+acquire_run_lock() {
+	local root="" lock="" mine="" owner="" self
+	self="$$ $(process_started "$$")"
+	root="$(self_update_cache_root)" || root=""
+	lock="${root}/run.lock"
+	mine="${lock}.$$"
+	if [ -z "$root" ] || ! mkdir -p "$root" 2>/dev/null || ! printf '%s\n' "$self" 2>/dev/null >"$mine"; then
+		debug "run lock: cannot write to the cache directory; continuing without a lock"
+		return 0
+	fi
+	COMMAND_TEMPS+=("$mine")
+	for _ in 1 2 3 4 5; do
+		if ln "$mine" "$lock" 2>/dev/null; then
+			RUN_LOCK="$lock"
+			break
+		fi
+		# Gone already when the other run just finished.
+		owner="$(cat "$lock" 2>/dev/null)" || continue
+		if [ "$owner" = "$self" ]; then
+			# This run took the lock, then self-updated and restarted.
+			RUN_LOCK="$lock"
+			break
+		fi
+		# A script that this run started, such as a repo's update.sh, may run
+		# updates itself.
+		if [ -n "$owner" ] && [ "${UPDATES_RUN_LOCK_PID:-}" = "${owner%% *}" ]; then
+			command_remove_temp "$mine"
+			return 0
+		fi
+		if lock_owner_running "$owner"; then
+			command_remove_temp "$mine"
+			err "another updates run is in progress (PID ${owner%% *}); try again when it finishes"
+			return 1
+		fi
+		# The run that held the lock was killed. Others may have found that out
+		# too, so let one at a time replace the lock, and only if it is still
+		# the one just read.
+		if ln "$mine" "${lock}.takeover" 2>/dev/null; then
+			if [ "$(cat "$lock" 2>/dev/null)" = "$owner" ] && mv -f "$mine" "$lock"; then
+				RUN_LOCK="$lock"
+			fi
+			rm -f "${lock}.takeover"
+			[ -z "$RUN_LOCK" ] || break
+		else
+			sleep 0.2
+		fi
+	done
+	command_remove_temp "$mine"
+	if [ -n "$RUN_LOCK" ]; then
+		export UPDATES_RUN_LOCK_PID="$$"
+	elif [ -e "$lock" ]; then
+		err "could not take the run lock; if no other updates run is active, delete ${lock} and ${lock}.takeover"
+		return 1
+	else
+		debug "run lock: cannot create ${lock}; continuing without a lock"
+	fi
+}
+
+exit_cleanup() {
+	command_cleanup
+	# Only this run's own lock, in case someone deleted it meanwhile.
+	[ -z "$RUN_LOCK" ] || [ "$(cut -d ' ' -f 1 "$RUN_LOCK" 2>/dev/null)" != "$$" ] || rm -f "$RUN_LOCK"
+	RUN_LOCK=""
 }
 
 # command_cleanup [terminal]: "terminal" after a signal that Ctrl+C may have
@@ -4686,13 +5786,21 @@ main() {
 
 	require_supported_platform
 	validate_only_modules_supported
+	validate_required_modules
 
 	trap 'on_interrupt 130 SIGINT terminal' INT
 	# Bash cannot trap a signal it was started ignoring, for example by a script
 	# that runs "updates &". Commands should then ignore it too.
 	[ -n "$(trap -p INT)" ] || SIGINT_IGNORED=1
 	trap 'on_interrupt 143 SIGTERM' TERM
-	trap command_cleanup EXIT
+	trap exit_cleanup EXIT
+
+	if [ "$CHECK" -eq 1 ]; then
+		run_check
+		return $?
+	fi
+
+	[ "$DRY_RUN" -eq 1 ] || acquire_run_lock || return 1
 
 	maybe_self_update "$@"
 

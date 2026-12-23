@@ -29,10 +29,10 @@ sudo mkdir -p /usr/local/bin
 sudo install -m 0755 ./updates /usr/local/bin/updates
 ```
 
-Native Windows (`v2.3.2`, PowerShell 7):
+Native Windows (`v2.4.0`, PowerShell 7):
 
 ```powershell
-$version = '2.3.2'
+$version = '2.4.0'
 $installer = Join-Path $env:TEMP 'install-updates-windows.ps1'
 
 Invoke-WebRequest -UseBasicParsing "https://raw.githubusercontent.com/amanthanvi/updates/v$version/install-windows.ps1" -OutFile $installer
@@ -49,6 +49,7 @@ The receipt's `installed_version` records the newest payload that finished insta
 
 ```bash
 updates
+updates --check
 updates --dry-run
 updates --only brew,node --brew-mode formula
 updates --only linux -n
@@ -86,7 +87,23 @@ ERROR: Completed in 66s with failures: bun
 Retry just the failures: re-run the same command with --only bun
 ```
 
+After `Results`, a `Changed` list shows every package whose version changed, such as `brew: jq 1.7 -> 1.8`.
+
 The `Results` recap lists every module with its duration and a short reason for skips and failures, then repeats any warnings that scrolled past. It is human-only (never in JSONL), uses ASCII `ok`/`FAIL`/`skip` markers with `--no-emoji` (and on native Windows unless the console is UTF-8), and is hidden at `--log-level warn` and below. On Unix with a color TTY, commands that change state are bold and internal checks are dim.
+
+See what is outdated without installing anything:
+
+```text
+$ updates --check
+  brew      2 outdated
+              jq 1.7 -> 1.8
+              fzf 0.75.0 -> 0.76.0
+  node      up to date
+  claude    can't tell (claude has no command that only checks)
+==> CHECK packages=2 outdated=1 current=1 unknown=1 skip=0 fail=0
+```
+
+`--check` exits `0` when everything is current, `3` when there are updates, and `1` when a check failed. Linux package managers answer from their last index refresh, because refreshing it needs root.
 
 List available modules:
 
@@ -106,7 +123,7 @@ Modules are auto-detected: if the underlying command isn’t installed, the modu
 
 - `brew`: update/upgrade Homebrew formulae (+ casks when enabled via `--brew-mode casks` / `--brew-mode greedy` / `--full`)
 - `shell`: update Oh My Zsh and custom git plugins/themes (auto-detected; detached, missing-upstream, or dirty tracked repos warn and skip)
-- `repos`: update aman dev repos under `~/GitRepos` (auto-detected `aman-*-setup` dirs; only clean tracked branches are pulled)
+- `repos`: pull Git repos under `~/GitRepos` (`aman-*-setup` by default; choose others with `REPOS_PATTERNS`; only clean tracked branches are pulled)
 - `linux`: upgrade Linux system packages (auto-detects `apt-get`/`dnf`/`yum`/`pacman`/`zypper`/`apk`)
 - `winget`: upgrade installed Windows packages/apps via `winget` (Windows only)
 - `node`: plan global npm upgrades via npm-check-updates, verify each candidate against the active Node runtime with npm's engine-strict dry-run, then install compatible candidates one at a time (initializes fnm first when available, with NVM fallback, on macOS/Linux)
@@ -116,14 +133,16 @@ Modules are auto-detected: if the underlying command isn’t installed, the modu
 - `mas`: upgrade Mac App Store apps via `mas` (disabled by default; enable with `--mas-upgrade` or `--full`)
 - `pipx`: upgrade pipx-managed apps via `pipx upgrade-all`
 - `rustup`: update Rust toolchains via `rustup update`
+- `gh`: upgrade GitHub CLI extensions via `gh extension upgrade --all`
 - `claude`: update Claude Code via `claude update`, on the release channel you chose there; `CLAUDE_CHANNEL=latest` or `stable` picks one explicitly
+- `codex`, `opencode`, `cursor`: update those CLIs with their own updaters; skipped when a package manager such as npm or Homebrew installed them
 - `pi`: update the pi AI CLI and installed extensions via `pi update --all`
 - `skills`: update global agent skills via `skills update --global`; `SKILLS_PROJECT=1` also updates the project in the current directory, and `SKILLS_NPX=1` runs the CLI through `npx` when it is not installed
 - `mise`: update mise and upgrade installed tools (`mise self-update`, `mise upgrade`)
-- `go`: update Go binaries from `GO_BINARIES` in `~/.updatesrc` (entries default to `@latest`)
+- `go`: update binaries you installed with `go install`, or the ones `GO_BINARIES` lists
 - `macos`: list available macOS software updates via `softwareupdate -l` (disabled by default; enable with `--macos-updates` or `--full`)
 
-Native Windows default-on modules: `winget`, `node`, `bun`, `python`, `uv`, `pipx`, `rustup`, `claude`, `pi`, `skills`, `go`.
+Native Windows default-on modules: `winget`, `node`, `bun`, `python`, `uv`, `pipx`, `rustup`, `gh`, `claude`, `codex`, `opencode`, `cursor`, `pi`, `skills`, `go`.
 On native Windows, `--full` selects every supported Windows module even if `SKIP_MODULES` in config would otherwise omit one; explicit `--skip` still wins.
 
 Platform support summary:
@@ -133,11 +152,48 @@ Platform support summary:
 | brew, shell, repos | Yes | Yes | No |
 | linux | No | Yes | No |
 | winget | No | No | Yes |
-| node, bun, python, uv, pipx, rustup, claude, pi, skills, go | Yes | Yes | Yes |
+| node, bun, python, uv, pipx, rustup, gh, claude, codex, opencode, cursor, pi, skills, go | Yes | Yes | Yes |
 | mas, macos | Yes | No | No |
 | mise | Yes | Yes | Deferred |
 
 Unsupported modules skip during default selection; explicitly selecting one with `--only` is a usage error.
+
+## Scheduled runs
+
+A scheduler starts jobs with a short `PATH`, so tools can seem to be missing, and missing tools are skipped. Set `PATH`, and use `--require` for the modules that must run, so that a missing tool fails the job. Use `-n`, because nobody can answer a prompt. If a run is still going, the next one stops with an error instead of overlapping.
+
+cron (macOS or Linux), daily at 09:00. Cron mails you only what the job prints, which here is one line when a run fails:
+
+```cron
+PATH=/opt/homebrew/bin:/usr/local/bin:/home/me/.local/bin:/usr/bin:/bin
+0 9 * * * updates -n --require brew,node >"$HOME/updates.log" 2>&1 || echo "updates failed: see ~/updates.log"
+```
+
+systemd user timer (Linux):
+
+```ini
+# ~/.config/systemd/user/updates.service
+[Service]
+Type=oneshot
+Environment=PATH=%h/.local/bin:/usr/local/bin:/usr/bin:/bin
+ExecStart=%h/.local/bin/updates -n --skip linux --require node
+
+# ~/.config/systemd/user/updates.timer
+[Timer]
+OnCalendar=daily
+Persistent=true
+[Install]
+WantedBy=timers.target
+```
+
+Windows Task Scheduler:
+
+```powershell
+$action = New-ScheduledTaskAction -Execute "$env:LOCALAPPDATA\Programs\updates\updates.cmd" -Argument '-n --require winget'
+Register-ScheduledTask -TaskName updates -Action $action -Trigger (New-ScheduledTaskTrigger -Daily -At 9am)
+```
+
+To be told about updates without installing them, schedule `updates --check` and act on exit code `3`.
 
 ## Doctor
 
@@ -158,13 +214,18 @@ BREW_MODE=formula
 BREW_CLEANUP=1
 LOG_LEVEL=info
 GO_BINARIES="golang.org/x/tools/gopls,github.com/go-delve/delve/cmd/dlv"
+REPOS_PATTERNS=dotfiles,work/*
+REPOS_RUN_SCRIPTS=0
+REQUIRE_MODULES=brew,node
 NODE_NPM_INSTALL_FLAGS="--legacy-peer-deps"
 CLAUDE_CHANNEL=latest
 SKILLS_PROJECT=1
 SKILLS_NPX=1
 ```
 
-For `GO_BINARIES`, entries may be `module` or `module@version`. If `@version` is omitted, it defaults to `@latest`.
+You need `GO_BINARIES` only to choose which Go binaries to update; without it, `updates` finds the ones you installed with `go install`. Entries may be `module` or `module@version`. If `@version` is omitted, it defaults to `@latest`.
+
+`REPOS_RUN_SCRIPTS=1` runs `scripts/update.sh` in each pulled repo that has one. With your own `REPOS_PATTERNS` it is off by default: turn it on only for repos you trust to run code on your machine.
 
 `NODE_NPM_INSTALL_FLAGS` passes extra whitespace-separated flags to `npm install -g` in the `node` module, before the `--` package separator. Default is empty (no extra flags). This is useful when peer-dependency conflicts require a scoped flag such as `--legacy-peer-deps` without setting it globally in `~/.npmrc`.
 
@@ -183,7 +244,8 @@ Install what you actually use:
 - `mise`: https://mise.jdx.dev
 - `pipx`: `brew install pipx`
 - `rustup`: from https://rustup.rs
-- `claude` (Claude Code CLI) for the `claude` module
+- `gh` for the `gh` module
+- `claude`, `codex`, `opencode`, or `cursor-agent` for the module of the same tool
 - `pi` (npm-installed AI coding CLI) for the `pi` module
 - `skills` CLI for the `skills` module (`npm install -g skills`), or `npx` with `SKILLS_NPX=1`
 - `go` (for the `go` module)
@@ -212,7 +274,7 @@ Tests require `python3` with either public `packaging` or pip's vendored packagi
 - These resilience changes preserve the public v2 CLI and JSONL contracts.
 - Since `v2.0.0`, `updates` itself is distributed through GitHub Releases only. No third-party package manager channel is supported.
 - Since `v2.0.0`, self-update is fixed to the canonical GitHub repo `amanthanvi/updates`; `UPDATES_SELF_UPDATE_REPO` is removed and setting it is an error.
-- Official self-update artifacts for `v2.3.2` are `updates`, `updates-windows.zip`, `updates-release.json`, and `SHA256SUMS`.
+- Official self-update artifacts for `v2.4.0` are `updates`, `updates-windows.zip`, `updates-release.json`, and `SHA256SUMS`.
 - Normal runs throttle GitHub release checks to about once every 24 hours using a small local cache under `XDG_CACHE_HOME`, `~/Library/Caches`, `~/.cache`, or `%LOCALAPPDATA%\\updates`; explicit `--self-update` forces a live check. Cached tags are untrusted hints and never replace live release, digest, checksum, or manifest verification before applying an update.
 - Native Windows self-update works only for official standalone installs rooted at `%LOCALAPPDATA%\\Programs\\updates` with a valid `install-source.json` receipt. Manual file copies warn and skip instead of being overwritten.
 - On macOS, Homebrew casks are disabled by default; enable with `--brew-mode casks` or `--brew-mode greedy` (or `--full`). On macOS 26+, cask upgrades may be blocked unless your terminal app is allowed under **Privacy & Security → App Management** (e.g. Ghostty). If you see a system notification like “\<Terminal App\> tried modifying your system…”, enable App Management or rerun with `--brew-mode formula`.

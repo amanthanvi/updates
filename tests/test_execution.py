@@ -83,7 +83,9 @@ elif name == 'ncu':
             pause()
         print('{"execution-probe":"2.0.0"}')
 elif name == 'npm':
-    if '--dry-run' in args:
+    if args[:1] == ['ls']:
+        pass
+    elif '--dry-run' in args:
         if mode == 'preflight':
             pause()
     else:
@@ -282,7 +284,7 @@ class ExecutionTests(unittest.TestCase):
             slave = None
             self.until(lambda: (self.root / 'ready').exists())
             os.write(master, b'confirmed\n')
-            self.assertEqual(process.wait(timeout=5), 0)
+            self.assertEqual(self.wait_reading(process, master, 5), 0)
             self.assertTrue((self.root / 'answered').exists())
         finally:
             os.close(master)
@@ -337,6 +339,19 @@ class ExecutionTests(unittest.TestCase):
         self.until(lambda: not self.alive(pid))
         self.until(lambda: not any(self.alive(timer) for timer in self.timer_pids()))
         self.assertNotIn('"ncu"', self.output('calls'))
+
+    @staticmethod
+    def wait_reading(process, master, timeout):
+        """Wait for a process while reading its terminal: output that nobody
+        reads can keep it from exiting."""
+        deadline = time.monotonic() + timeout
+        while process.poll() is None and time.monotonic() < deadline:
+            if select.select([master], [], [], .05)[0]:
+                try:
+                    os.read(master, 4096)
+                except OSError:
+                    time.sleep(.05)
+        return process.wait(timeout=1)
 
     def press_ctrl_c(self, mode, module='brew,node', extra=(), key=b'\x03'):
         """Type Ctrl+C on a real terminal while a tool and its worker run."""

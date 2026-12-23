@@ -7,6 +7,32 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [2.4.0] - 2026-12-23
+
+### Added
+
+- `--check` lists available updates without installing anything. It exits `0` when everything is current, `3` when there are updates, and `1` when a check failed, and says "can't tell" for tools that cannot check. With `--json` it emits `outdated`, `check_result`, and `check_summary` events.
+- Runs end with a `Changed` list of every package whose version changed. `--json` emits an `upgrade` event for each one, on macOS and Linux too.
+- `gh` module: upgrades GitHub CLI extensions.
+- `codex`, `opencode`, and `cursor` modules: update those CLIs with their own updaters. A copy that npm, Bun, Homebrew, winget, or another package manager installed is skipped, because that manager updates it.
+- `go` now finds binaries you installed with `go install` and updates the ones with a newer release. `GO_BINARIES` still works and replaces detection when set.
+- `REPOS_PATTERNS` in `~/.updatesrc` chooses which repos under `REPOS_DIR` the `repos` module pulls, such as `dotfiles,work/*`. Their `scripts/update.sh` runs only with `REPOS_RUN_SCRIPTS=1`; the default `aman-*-setup` repos keep running theirs, and `REPOS_RUN_SCRIPTS=0` turns that off.
+- `--require <list>` and `REQUIRE_MODULES` fail a run when one of those modules is skipped, for example because a scheduled job cannot find the tool.
+- Only one run changes things at a time. A second one stops with an error (exit `1`) instead of running the same tools twice. `--check`, `--dry-run`, and `--doctor` are not affected.
+
+### Changed
+
+- Native Windows: `WARN:` and `ERROR:` lines go to stderr, as SPEC says and as on macOS and Linux. They used to go to stdout.
+- `node` skips with an explanation when Volta manages Node, because npm-check-updates refuses to run then. It used to fail every run.
+- `upgrade` events are emitted after a module finishes and only for versions that really changed. Native Windows used to emit them before upgrading, whether or not the upgrade worked.
+
+### Fixed
+
+- `node` works again when an uninstalled Volta left `VOLTA_HOME` or a `PATH` entry behind.
+- Native Windows: Ctrl+C while a batch file such as `npm.cmd` runs no longer leaves a hidden "Terminate batch job (Y/N)?" question behind that took the next line typed in the terminal.
+- Native Windows: a damaged program on `PATH` no longer stops a run at a dialog until someone clicks it.
+- Native Windows: `updates` typed in PowerShell runs in its own process, so Ctrl+C ends the run instead of closing the session. Self-update does not replace `updates.ps1`, so existing installs get this by re-running `install-windows.ps1`.
+
 ## [2.3.2] - 2026-12-23
 
 ### Fixed

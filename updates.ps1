@@ -1,7 +1,10 @@
 #requires -Version 7.0
 # No param block: PowerShell's parameter binder would swallow `--` and treat
 # arguments such as -o or -Verbose as its own; $args keeps every one verbatim.
-$RemainingArgs = @($args)
+# In a session, "--only a,b" typed without quotes arrives as an array.
+$RemainingArgs = @(foreach ($argument in $args) {
+    if ($argument -is [System.Collections.IList]) { $argument -join ',' } else { [string]$argument }
+})
 
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
@@ -339,6 +342,35 @@ if (-not $IsWindows) {
 if (-not [string]::IsNullOrWhiteSpace($env:UPDATES_SELF_UPDATE_REPO)) {
     Fail-Bootstrap -Code 2 -Message ("updates: UPDATES_SELF_UPDATE_REPO is no longer supported on Windows; official self-update repo is '{0}'." -f $script:CanonicalRepo)
 }
+
+# Typing "updates" in PowerShell starts this script inside that session. Use a
+# process of its own instead, so that Ctrl+C ends the run and not the session,
+# and nothing the run sets up stays behind.
+function Test-OwnProcess {
+    if ($env:UPDATES_OWN_PROCESS -eq '1') { return $true }
+    foreach ($argument in [Environment]::GetCommandLineArgs()) {
+        try {
+            if ([System.IO.Path]::GetFullPath($argument) -eq $PSCommandPath) { return $true }
+        } catch {
+            continue
+        }
+    }
+    return $false
+}
+
+$pwshPath = Join-Path $PSHOME 'pwsh.exe'
+if (-not (Test-OwnProcess) -and (Test-Path -LiteralPath $pwshPath -PathType Leaf)) {
+    $env:UPDATES_OWN_PROCESS = '1'
+    # A failed run is reported by its exit code, whatever the session's setting.
+    $PSNativeCommandUseErrorActionPreference = $false
+    try {
+        & $pwshPath -NoLogo -NoProfile -ExecutionPolicy Bypass -File $PSCommandPath @RemainingArgs
+    } finally {
+        Remove-Item Env:UPDATES_OWN_PROCESS -ErrorAction SilentlyContinue
+    }
+    exit $LASTEXITCODE
+}
+Remove-Item Env:UPDATES_OWN_PROCESS -ErrorAction SilentlyContinue
 
 $installRoot = Split-Path -Parent $PSCommandPath
 $selectedPayload = Get-SelectedPayload -InstallRoot $installRoot
