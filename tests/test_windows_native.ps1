@@ -1620,6 +1620,9 @@ if (Should-RunTest 'native payload self-update payload commit failures preserve 
                 $null = New-Item -ItemType Directory -Path $foreignStagingRoot -Force
                 $foreignSentinel = Join-Path $foreignStagingRoot 'foreign-sentinel.txt'
                 Write-Utf8NoBom -Path $foreignSentinel -Content 'foreign-staging-must-survive'
+                $damagedPayload = Join-Path $installRoot (Join-Path 'versions' (Join-Path $currentReleaseVersion 'updates-main.ps1'))
+                $null = New-Item -ItemType Directory -Path (Split-Path -Parent $damagedPayload) -Force
+                Write-Utf8NoBom -Path $damagedPayload -Content 'damaged'
                 $payloadSource = Resolve-RepoWindowsPayloadSource -RepoRoot $repoRoot
                 $localAppData = Join-Path $installRoot 'localappdata'
                 $null = New-Item -ItemType Directory -Path $localAppData -Force
@@ -1676,6 +1679,9 @@ if (Should-RunTest 'native payload self-update payload commit failures preserve 
                 Assert-Equal -Expected $previousReleaseVersion -Actual ((Get-Content -LiteralPath (Join-Path $installRoot 'current.txt') -Raw).Trim()) -Message ("current pointer must remain old after {0} failure" -f $failureStep)
                 $receipt = Get-Content -LiteralPath (Join-Path $installRoot 'install-source.json') -Raw | ConvertFrom-Json -AsHashtable
                 Assert-Equal -Expected $previousReleaseVersion -Actual ([string]$receipt.installed_version) -Message ("receipt must remain old after {0} failure" -f $failureStep)
+                if ($failureStep -ne 'target-committed') {
+                    Assert-Equal -Expected 'damaged' -Actual ([System.IO.File]::ReadAllText($damagedPayload)) -Message ("the old payload folder must be put back after {0} failure" -f $failureStep)
+                }
                 Assert-Equal -Expected 'foreign-staging-must-survive' -Actual ([System.IO.File]::ReadAllText($foreignSentinel)) -Message ("self-update must preserve foreign staging after {0} failure" -f $failureStep)
                 $ownedLeftovers = @(Get-ChildItem -LiteralPath (Join-Path $installRoot 'versions') -Directory -Filter ("{0}.*.staging" -f $currentReleaseVersion) -ErrorAction SilentlyContinue | Where-Object { $_.FullName -ne $foreignStagingRoot })
                 Assert-Equal -Expected 0 -Actual $ownedLeftovers.Count -Message ("self-update must clean only its owned staging root after {0} failure" -f $failureStep)
@@ -1700,6 +1706,10 @@ if (Should-RunTest 'native payload self-update returns to the old version when t
                 $null = New-Item -ItemType Directory -Path $foreignStagingRoot -Force
                 $foreignSentinel = Join-Path $foreignStagingRoot 'foreign-sentinel.txt'
                 Write-Utf8NoBom -Path $foreignSentinel -Content 'foreign-staging-must-survive'
+                $damagedPayload = Join-Path $installRoot (Join-Path 'versions' (Join-Path $currentReleaseVersion 'updates-main.ps1'))
+                $null = New-Item -ItemType Directory -Path (Split-Path -Parent $damagedPayload) -Force
+                Write-Utf8NoBom -Path $damagedPayload -Content 'damaged'
+                Write-Utf8NoBom -Path (Join-Path $installRoot 'previous.txt') -Content "2.0.0`n"
                 $payloadSource = Resolve-RepoWindowsPayloadSource -RepoRoot $repoRoot
                 $localAppData = Join-Path $installRoot 'localappdata'
                 $null = New-Item -ItemType Directory -Path $localAppData -Force
@@ -1754,6 +1764,10 @@ if (Should-RunTest 'native payload self-update returns to the old version when t
 
                 Assert-Equal -Expected $previousReleaseVersion -Actual ((Get-Content -LiteralPath (Join-Path $installRoot 'current.txt') -Raw).Trim()) -Message ("current pointer must remain old after {0} failure" -f $failureStep)
                 Assert-True -Condition (-not (Test-Path Env:UPDATES_SELF_UPDATED)) -Message 'the restart guard should be cleared'
+                Assert-Equal -Expected '2.0.0' -Actual ((Get-Content -LiteralPath (Join-Path $installRoot 'previous.txt') -Raw).Trim()) -Message 'the rollback version should be restored'
+                $receipt = Get-Content -LiteralPath (Join-Path $installRoot 'install-source.json') -Raw | ConvertFrom-Json -AsHashtable
+                Assert-Equal -Expected $currentReleaseVersion -Actual ([string]$receipt.installed_version) -Message 'the receipt should name the newest installed version'
+                Assert-True -Condition ([System.IO.File]::ReadAllText($damagedPayload).Length -gt 1000) -Message 'a damaged payload folder should be replaced'
                 Assert-Equal -Expected 'foreign-staging-must-survive' -Actual ([System.IO.File]::ReadAllText($foreignSentinel)) -Message ("self-update must preserve foreign staging after {0} failure" -f $failureStep)
                 $ownedLeftovers = @(Get-ChildItem -LiteralPath (Join-Path $installRoot 'versions') -Directory -Filter ("{0}.*.staging" -f $currentReleaseVersion) -ErrorAction SilentlyContinue | Where-Object { $_.FullName -ne $foreignStagingRoot })
                 Assert-Equal -Expected 0 -Actual $ownedLeftovers.Count -Message ("self-update must clean only its owned staging root after {0} failure" -f $failureStep)

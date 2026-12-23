@@ -1443,14 +1443,14 @@ self_update_enabled() {
 
 self_update_resolve_self_path() {
 	local self="$0"
-	if [ -f "$self" ]; then
-		stdout_print "$self"
-		return 0
-	fi
-
-	self="$(command -v "$SCRIPT_NAME" 2>/dev/null || true)"
+	[ -f "$self" ] || self="$(command -v "$SCRIPT_NAME" 2>/dev/null || true)"
 	[ -n "$self" ] || return 1
 	[ -f "$self" ] || return 1
+	# Running a bare name (from "bash updates") would search PATH instead.
+	case "$self" in
+	*/*) ;;
+	*) self="./${self}" ;;
+	esac
 	stdout_print "$self"
 	return 0
 }
@@ -1768,12 +1768,13 @@ self_update_script_file_version() {
 	awk -F'"' '/^UPDATES_VERSION=/{print $2; exit}' "$path" 2>/dev/null || true
 }
 
-self_update_verify_installed_copy() {
+# Run through bash, because a temp directory can forbid running programs.
+self_update_verify_copy() {
 	local path="$1"
 	local expected_version="$2"
 	local actual_version=""
 
-	actual_version="$(UPDATES_SELF_UPDATE=0 UPDATES_SELF_UPDATED=1 "$path" --version 2>/dev/null | tr -d '\r')" || return 1
+	actual_version="$(UPDATES_SELF_UPDATE=0 UPDATES_SELF_UPDATED=1 bash "$path" --version 2>/dev/null | tr -d '\r')" || return 1
 	[ "$actual_version" = "$expected_version" ]
 }
 
@@ -2174,8 +2175,24 @@ maybe_self_update() {
 		return 0
 	fi
 
+	if ! self_update_verify_copy "$tmp_updates" "$latest"; then
+		warn "updates: self-update downloaded script does not run; continuing"
+		command_remove_temp "$tmp_dir"
+		return 0
+	fi
+
+	# Another run may have updated the script while this one was downloading.
+	local installed_version=""
+	installed_version="$(self_update_script_file_version "$self_path")"
+	if semver_is_valid "$installed_version" && ! semver_lt "$installed_version" "$latest"; then
+		command_remove_temp "$tmp_dir"
+		warn "updates: another run already updated to ${installed_version}; restarting"
+		export UPDATES_SELF_UPDATED=1
+		exec "$self_path" "${ORIGINAL_ARGS[@]}"
+	fi
+
 	# Replacing the script needs write access to its directory, not to the file.
-	local self_dir="" staged_self="${self_path}.new.$$"
+	local self_dir=""
 	local -a elevate=()
 	self_dir="$(cd "$(dirname "$self_path")" && pwd)"
 	if [ ! -w "$self_dir" ]; then
@@ -2188,9 +2205,16 @@ maybe_self_update() {
 		[ "$NON_INTERACTIVE" -eq 0 ] || elevate=(sudo -n)
 	fi
 
-	# Test the new copy next to the installed one, then swap it in with a
-	# rename, so a bad or interrupted copy never becomes the installed script.
-	if ! ${elevate[@]+"${elevate[@]}"} install -m 0755 "$tmp_updates" "$staged_self"; then
+	# Copy next to the installed script, then rename, so an interrupted copy
+	# never becomes the installed script. One shell does both and cleans up
+	# after itself, so sudo is needed only once.
+	# shellcheck disable=SC2016 # the inner shell expands these
+	if ! command_execute "updates: installing ${latest}" ${elevate[@]+"${elevate[@]}"} /bin/sh -c '
+		trap "rm -f \"\$2\"" EXIT
+		trap "exit 130" INT
+		trap "exit 143" TERM
+		install -m 0755 "$1" "$2" && mv -f "$2" "$3"
+	' sh "$tmp_updates" "${self_path}.new.$$" "$self_path" 1>&2; then
 		if [ "${#elevate[@]}" -gt 0 ]; then
 			warn "updates: self-update requires sudo or a user-writable install location (e.g. ~/.local/bin)"
 		else
@@ -2200,27 +2224,6 @@ maybe_self_update() {
 		return 0
 	fi
 	command_remove_temp "$tmp_dir"
-	if ! self_update_verify_installed_copy "$staged_self" "$latest"; then
-		warn "updates: self-update staged copy failed verification; continuing"
-		${elevate[@]+"${elevate[@]}"} rm -f "$staged_self"
-		return 0
-	fi
-
-	# Another run may have updated the script while this one was downloading.
-	local installed_version=""
-	installed_version="$(self_update_script_file_version "$self_path")"
-	if semver_is_valid "$installed_version" && ! semver_lt "$installed_version" "$latest"; then
-		${elevate[@]+"${elevate[@]}"} rm -f "$staged_self"
-		warn "updates: another run already updated to ${installed_version}; restarting"
-		export UPDATES_SELF_UPDATED=1
-		exec "$self_path" "${ORIGINAL_ARGS[@]}"
-	fi
-
-	if ! ${elevate[@]+"${elevate[@]}"} mv -f "$staged_self" "$self_path"; then
-		warn "updates: self-update install failed; continuing"
-		${elevate[@]+"${elevate[@]}"} rm -f "$staged_self"
-		return 0
-	fi
 
 	warn "updates: updated to ${latest}; restarting"
 	export UPDATES_SELF_UPDATED=1
@@ -4040,19 +4043,24 @@ module_uv() {
 }
 
 # mas 4 and later run sudo themselves when there is an update to install, and
-# that sudo asks for a password even under --non-interactive.
-mas_would_ask_password() {
-	[ "$NON_INTERACTIVE" -eq 1 ] && [ "$(id -u)" -ne 0 ] || return 1
+# that sudo asks for a password even under --non-interactive. Fail before that.
+mas_check_unattended() {
+	[ "$NON_INTERACTIVE" -eq 1 ] && [ "$(id -u)" -ne 0 ] || return 0
 	local version="" outdated=""
 	command_capture version "mas: checking version" mas version 2>/dev/null || version=""
 	case "$version" in
-	[0-3].*) return 1 ;;
+	[0-3].*) return 0 ;;
 	esac
-	if sudo -n true 2>/dev/null; then
+	if sudo -n true >/dev/null 2>&1; then
+		return 0
+	fi
+	if ! command_capture outdated "mas: checking for App Store updates" mas outdated; then
+		err "mas: failed to check for App Store updates"
 		return 1
 	fi
-	command_capture outdated "mas: checking for App Store updates" mas outdated || return 0
-	[ -n "$outdated" ]
+	[ -n "$outdated" ] || return 0
+	err "mas: installing App Store updates needs an administrator password; run updates --only mas without --non-interactive"
+	return 1
 }
 
 module_mas() {
@@ -4064,11 +4072,7 @@ module_mas() {
 		return 0
 	fi
 
-	if mas_would_ask_password; then
-		err "mas: installing App Store updates needs an administrator password; run updates --only mas without --non-interactive"
-		return 1
-	fi
-
+	mas_check_unattended || return 1
 	run mas upgrade || return 1
 	return 0
 }
@@ -4556,6 +4560,11 @@ main() {
 		else
 			exec > >(tee -a -- "$LOG_FILE") 2>&1
 		fi
+		# Bash 3.2 keeps its own end of the tee pipe open until it runs an
+		# external command, and that command inherits it. Spend that on one that
+		# exits at once, not on a tool whose background process would hold tee,
+		# and a pipeline reading our output, open.
+		env true
 	fi
 
 	exec 4>&"$HUMAN_FD" 5>&1 6>&2

@@ -3302,12 +3302,12 @@ run_test "mas does not ask for a password under --non-interactive" <<'UPDATES_TE
 mas_bin="${tmp_dir}/mas-password-bin"
 mkdir -p "$mas_bin"
 # shellcheck disable=SC2016
-write_stub_to_dir "$mas_bin" sudo 'exit "${SUDO_STUB_RC:-1}"'
+write_stub_to_dir "$mas_bin" sudo 'echo "sudo banner"; exit "${SUDO_STUB_RC:-1}"'
 # shellcheck disable=SC2016
 write_stub_to_dir "$mas_bin" mas 'echo "mas $*" >>"$CALL_LOG"
 case "$1" in
 version) echo "${MAS_STUB_VERSION:-7.0.0}" ;;
-outdated) printf "%s" "${MAS_STUB_OUTDATED-497799835 Xcode (1 -> 2)}" ;;
+outdated) printf "%s" "${MAS_STUB_OUTDATED-497799835 Xcode (1 -> 2)}"; exit "${MAS_STUB_OUTDATED_RC:-0}" ;;
 esac'
 run_mas() { env "$@" PATH="${mas_bin}:${PATH}" "$SCRIPT" --only mas -n --no-emoji --no-color 2>&1; }
 : >"$CALL_LOG"
@@ -3320,6 +3320,16 @@ if grep -q '^mas upgrade$' "$CALL_LOG"; then
 	echo "Expected mas upgrade not to start" >&2
 	exit 1
 fi
+if grep -q 'sudo banner' <<<"$out"; then
+	echo "Expected sudo output to stay hidden" >&2
+	exit 1
+fi
+# A failed check is not a password problem.
+if out="$(run_mas MAS_STUB_OUTDATED_RC=1)"; then
+	echo "Expected mas to fail when it cannot check for updates" >&2
+	exit 1
+fi
+grep -q '^ERROR: mas: failed to check for App Store updates$' <<<"$out"
 # Nothing to install, a cached sudo session, or an older mas needs no password.
 for ok in MAS_STUB_OUTDATED= SUDO_STUB_RC=0 MAS_STUB_VERSION=3.1.0; do
 	: >"$CALL_LOG"
@@ -3370,21 +3380,52 @@ chmod u-w "${su_dir}/install"
 : >"$CALL_LOG"
 SU_INSTALL_DIR="${su_dir}/install" "${su_env[@]}" "$su_script" --only brew -n --no-color >/dev/null 2>&1
 [ "$("$su_script" --version)" = "$SELF_UPDATE_NEXT_TEST_VERSION" ]
-grep -q '^sudo -n install -m 0755 ' "$CALL_LOG"
-grep -q '^sudo -n mv -f ' "$CALL_LOG"
+[ "$(grep -c '^sudo -n ' "$CALL_LOG")" -eq 1 ]
 grep -q '^brew update$' "$CALL_LOG"
 
-# A copy that cannot run must never replace the installed one.
-chmod u+w "${su_dir}/install"
-cp "$SCRIPT" "$su_script"
-chmod u-w "${su_dir}/install"
-rm -rf "${su_dir}/xdg/updates"
-create_self_update_fixture "${su_dir}/fixture" "$SELF_UPDATE_NEXT_TEST_VERSION" broken-script
-out="$(SU_INSTALL_DIR="${su_dir}/install" "${su_env[@]}" "$su_script" --only brew --no-color 2>&1)"
-grep -q 'self-update staged copy failed verification' <<<"$out"
+# Put the old version back for another attempt.
+restore_old_version() {
+	chmod u+w "${su_dir}/install"
+	cp "$SCRIPT" "$su_script"
+	chmod u-w "${su_dir}/install"
+	rm -rf "${su_dir}/xdg/updates"
+	: >"$CALL_LOG"
+}
+
+# A failed rename leaves the old version and no extra file.
+restore_old_version
+write_stub_to_dir "${su_dir}/bin" mv 'exit 1'
+SU_INSTALL_DIR="${su_dir}/install" "${su_env[@]}" "$su_script" --only brew --no-color >/dev/null 2>&1
+rm "${su_dir}/bin/mv"
 [ "$("$su_script" --version)" = "$SELF_UPDATE_CURRENT_TEST_VERSION" ]
 [ "$(ls "${su_dir}/install")" = updates ]
+grep -q '^brew update$' "$CALL_LOG"
+
+# A copy that cannot run must never replace the installed one, or ask for sudo.
+restore_old_version
+create_self_update_fixture "${su_dir}/fixture" "$SELF_UPDATE_NEXT_TEST_VERSION" broken-script
+out="$(SU_INSTALL_DIR="${su_dir}/install" "${su_env[@]}" "$su_script" --only brew --no-color 2>&1)"
+grep -q 'self-update downloaded script does not run' <<<"$out"
+[ "$("$su_script" --version)" = "$SELF_UPDATE_CURRENT_TEST_VERSION" ]
+[ "$(ls "${su_dir}/install")" = updates ]
+[ "$(cat "$CALL_LOG")" = "$(printf 'brew update\nbrew upgrade --formula\nbrew cleanup')" ]
+
+# Ctrl+C at the sudo prompt stops the run.
+restore_old_version
+create_self_update_fixture "${su_dir}/fixture" "$SELF_UPDATE_NEXT_TEST_VERSION"
+write_stub_to_dir "${su_dir}/bin" sudo 'exit 130'
+rc=0
+"${su_env[@]}" "$su_script" --only brew --no-color >/dev/null 2>&1 || rc=$?
+[ "$rc" -eq 130 ]
+[ ! -s "$CALL_LOG" ]
 chmod u+w "${su_dir}/install"
+
+UPDATES_TEST_CASE
+
+run_test "Unix self-update works when started as a bare file name" <<'UPDATES_TEST_CASE'
+setup_self_update_case bare-name
+(cd "${su_dir}/install" && "${su_env[@]}" /bin/bash updates --only brew --no-color >/dev/null 2>&1)
+[ "$("$su_script" --version)" = "$SELF_UPDATE_NEXT_TEST_VERSION" ]
 
 UPDATES_TEST_CASE
 
@@ -3396,13 +3437,21 @@ chmod +x "${su_dir}/newer"
 # Another run finishes its own update while this one is downloading.
 mv "${su_dir}/bin/curl" "${su_dir}/bin/curl-real"
 # shellcheck disable=SC2016
-write_stub_to_dir "${su_dir}/bin" curl 'curl-real "$@"; case "$*" in *SHA256SUMS) cp "$SU_NEWER" "$SU_SCRIPT.tmp"; mv "$SU_SCRIPT.tmp" "$SU_SCRIPT" ;; esac'
+write_stub_to_dir "${su_dir}/bin" curl 'curl-real "$@"; case "$*" in *SHA256SUMS)
+cp "$SU_NEWER" "$SU_SCRIPT.tmp"; mv "$SU_SCRIPT.tmp" "$SU_SCRIPT"; chmod u-w "${SU_SCRIPT%/*}" ;; esac'
+# The directory is locked by then, but nothing needs installing any more.
+write_stub_to_dir "${su_dir}/bin" sudo 'echo "sudo $*" >>"$CALL_LOG"; exit 1'
 : >"$CALL_LOG"
 out="$(SU_NEWER="${su_dir}/newer" SU_SCRIPT="$su_script" "${su_env[@]}" "$su_script" --only brew --no-color 2>&1)"
 [ "$("$su_script" --version)" = "$newer" ]
 grep -q "another run already updated to ${newer}; restarting" <<<"$out"
 [ "$(ls "${su_dir}/install")" = updates ]
 grep -q '^brew update$' "$CALL_LOG"
+if grep -q '^sudo' "$CALL_LOG"; then
+	echo "Expected no sudo when another run already updated" >&2
+	exit 1
+fi
+chmod u+w "${su_dir}/install"
 
 UPDATES_TEST_CASE
 

@@ -2197,6 +2197,8 @@ function Invoke-WindowsSelfUpdate {
         }
         Invoke-SelfUpdateCommitHook -Step 'target-committed'
 
+        $previousPath = Join-Path $script:InstallRoot 'previous.txt'
+        $oldPreviousVersion = if (Test-Path -LiteralPath $previousPath -PathType Leaf) { [System.IO.File]::ReadAllText($previousPath).Trim() } else { '' }
         # Preserve the validated running payload version even if bootstrap recovered via previous.txt.
         Commit-SelfUpdateMetadata -PreviousVersion $script:UpdatesVersion -InstalledVersion $latestVersion
 
@@ -2207,6 +2209,7 @@ function Invoke-WindowsSelfUpdate {
             # Nothing ran yet, so go back to the version that is still working.
             Remove-Item Env:UPDATES_SELF_UPDATED -ErrorAction SilentlyContinue
             Write-VersionPointer -Name 'current.txt' -Value $script:UpdatesVersion
+            Write-VersionPointer -Name 'previous.txt' -Value $oldPreviousVersion
             Write-WarnLine ('updates: could not start {0} ({1}); continuing with {2}' -f $latestVersion, $_.Exception.GetBaseException().Message, $script:UpdatesVersion)
             return
         }

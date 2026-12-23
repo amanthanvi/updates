@@ -25,9 +25,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 - `uv` and `mise` no longer fail when a package manager installed the tool and it refuses to update itself, and any other self-update failure no longer stops the tools it manages from being upgraded.
 - `mas` under `--non-interactive` fails with an explanation instead of asking for a password when App Store updates are waiting.
 - `zypper` works under `--non-interactive`: the option used to be placed where zypper rejects it, so every such run failed. Runs that finish but ask for a restart, or that skip a repository, now succeed with a warning.
-- Self-update of a system-wide install tests the new copy before it replaces the old one. It also no longer replaces a newer version that another run installed in the meantime, and Ctrl+C during its download cleans up.
+- Self-update of a system-wide install tests the new copy before it replaces the old one, and needs `sudo` only once. It also no longer replaces a newer version that another run installed in the meantime, works when started as `bash updates`, and stops the run and cleans up on Ctrl+C.
 - `--json` escapes every control character, so a color code in a message no longer makes the line invalid JSON.
-- A background process started by a tool no longer keeps a pipeline such as `updates | tee log` open after `updates` exits.
+- A background process started by a tool no longer keeps a pipeline such as `updates | tee log` open after `updates` exits, or `updates` itself waiting when `--log-file` is used on macOS.
 - New `pip check` problems are no longer reported as pre-existing when the check before the upgrade failed without listing any.
 - `--parallel` and `PARALLEL` accept `1` to `999`. A number too large for the shell used to make the `python` module wait forever.
 - An exported `CDPATH` no longer sends a relative `REPOS_DIR` to another directory.

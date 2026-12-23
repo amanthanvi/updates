@@ -684,9 +684,9 @@ Purpose: list available macOS software updates.
   - verify the installed payload version before re-exec/relaunch
 - Unix/macOS/Linux/WSL self-update:
   - download `updates`
-  - copy it next to the installed script, using `sudo` (`sudo -n` with `-n`) when that directory is not writable
-  - run that copy to verify its version, then rename it over the installed script; a copy that fails is removed and the installed script stays
+  - run the download with `--version`; one that does not run and report the new version is discarded
   - if another run installed the same or a newer version meanwhile, keep that one
+  - copy the download next to the installed script and rename it into place, in one `sudo` command (`sudo -n` with `-n`) when that directory is not writable; if either step fails, the copy is removed and the installed script stays
   - re-exec once, guarded by `UPDATES_SELF_UPDATED=1`
 - Native Windows self-update is supported only for official standalone installs rooted at `%LOCALAPPDATA%\\Programs\\updates`.
 - `install-windows.ps1` creates the official native Windows standalone layout from the authenticated published `updates-windows.zip` release asset, or from a local `-SourceZip`/repository `-SourceRoot` for verification. `-SourceZipSha256` authenticates a local ZIP; v2.1 permits omission with a prominent trust warning as a compatibility bridge.
@@ -719,7 +719,7 @@ Purpose: list available macOS software updates.
   - preserve the actually runnable version in `previous.txt`
   - atomically switch `current.txt` last, then relaunch once with `UPDATES_SELF_UPDATED=1`: start the installed `updates.ps1` in `pwsh` directly (not through `updates.cmd`, so `cmd.exe` cannot reinterpret `&`, `%`, `^`, or quotes) with the same arguments, each passed unchanged, and the same current directory, console, and standard streams, and return its exit code
 - An existing `versions\<semver>` folder is reused only when it is byte-identical to the verified payload. Otherwise it is moved aside, replaced, and restored if the replacement fails; `install-windows.ps1` does the same.
-- Any receipt, trust, digest, checksum, manifest, extraction, staging, or relaunch failure leaves the current version active and prints a warning. If the new version cannot be started, `current.txt` returns to the version that was running and the run continues on it. The run stays non-fatal unless another selected module fails.
+- Any receipt, trust, digest, checksum, manifest, extraction, staging, or relaunch failure leaves the current version active and prints a warning. If the new version cannot be started, `current.txt` returns to the version that was running, `previous.txt` to its earlier value, and the run continues. The run stays non-fatal unless another selected module fails.
 
 ## 10) Security & Privacy
 
