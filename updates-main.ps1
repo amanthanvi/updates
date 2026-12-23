@@ -1744,6 +1744,22 @@ function Test-VersionedPayloadManifest {
     }
 }
 
+# Run a staged payload the way the bootstrap does, so one that cannot start
+# never becomes the active version.
+function Test-PayloadRuns {
+    param([string]$VersionRoot, [string]$ExpectedVersion)
+
+    $entry = (Join-Path $VersionRoot 'updates-main.ps1').Replace("'", "''")
+    try {
+        $result = Invoke-CapturedProcess -FilePath (Get-Process -Id $PID).Path -ArgumentList @(
+            '-NoLogo', '-NoProfile', '-ExecutionPolicy', 'Bypass', '-Command', "& '$entry' -CliArgs '--version'; exit `$LASTEXITCODE"
+        )
+    } catch {
+        return $false
+    }
+    return ($result.ExitCode -eq 0 -and $result.Stdout.Trim() -eq $ExpectedVersion)
+}
+
 # True when both folders hold the same payload, byte for byte.
 function Test-SamePayload {
     param([string]$Left, [string]$Right)
@@ -2168,6 +2184,10 @@ function Invoke-WindowsSelfUpdate {
         Invoke-SelfUpdateCommitHook -Step 'payload-staged'
         if (-not (Test-VersionedPayloadManifest -VersionRoot $stagingRoot -ExpectedVersion $latestVersion)) {
             throw 'self-update staged payload failed validation'
+        }
+        if (-not (Test-PayloadRuns -VersionRoot $stagingRoot -ExpectedVersion $latestVersion)) {
+            Write-WarnLine ('updates: self-update to {0} does not start; continuing with {1}' -f $latestVersion, $script:UpdatesVersion)
+            return
         }
         Invoke-SelfUpdateCommitHook -Step 'payload-validated'
         if ((Test-VersionedPayloadManifest -VersionRoot $targetRoot -ExpectedVersion $latestVersion) -and (Test-SamePayload -Left $stagingRoot -Right $targetRoot)) {

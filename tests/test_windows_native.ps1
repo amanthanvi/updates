@@ -57,7 +57,8 @@ function New-SelfUpdateFixture {
         [string]$Root,
         [Parameter(Mandatory = $true)]
         [string]$Version,
-        [int]$PayloadBootstrapMin = 1
+        [int]$PayloadBootstrapMin = 1,
+        [string]$PayloadPrefix = ''
     )
 
     $fixtureRoot = Join-Path $Root ('release-fixture-' + [guid]::NewGuid().ToString('N'))
@@ -75,6 +76,13 @@ function New-SelfUpdateFixture {
             bootstrap_min = $PayloadBootstrapMin
             entry_script  = 'updates-main.ps1'
         })
+    }
+
+    if ($PayloadPrefix) {
+        # After the param block, which must stay first in the script.
+        $payloadPath = Join-Path $assetRoot (Join-Path 'versions' (Join-Path $Version 'updates-main.ps1'))
+        $payloadText = [System.IO.File]::ReadAllText($payloadPath)
+        Write-Utf8NoBom -Path $payloadPath -Content $payloadText.Replace("Set-StrictMode -Version Latest`n", "Set-StrictMode -Version Latest`n$PayloadPrefix")
     }
 
     Compress-Archive -Path (Join-Path $assetRoot '*') -DestinationPath $zipPath -Force
@@ -1734,6 +1742,86 @@ if (Should-RunTest 'native payload self-update returns to the old version when t
                             default { throw "Unexpected download URI: $Uri" }
                         }
                     }
+
+                    try {
+                        $result = Invoke-WindowsSelfUpdate -OriginalArgs @()
+                        Assert-True -Condition ($null -eq $result) -Message ("{0} failure should be non-fatal and must not relaunch" -f $failureStep)
+                    } finally {
+                        Remove-Item Env:UPDATES_SELF_UPDATE_TESTING -ErrorAction SilentlyContinue
+                        Remove-Item Env:UPDATES_SELF_UPDATE_FAIL_AFTER -ErrorAction SilentlyContinue
+                    }
+                }
+
+                Assert-Equal -Expected $previousReleaseVersion -Actual ((Get-Content -LiteralPath (Join-Path $installRoot 'current.txt') -Raw).Trim()) -Message ("current pointer must remain old after {0} failure" -f $failureStep)
+                Assert-True -Condition (-not (Test-Path Env:UPDATES_SELF_UPDATED)) -Message 'the restart guard should be cleared'
+                Assert-Equal -Expected 'foreign-staging-must-survive' -Actual ([System.IO.File]::ReadAllText($foreignSentinel)) -Message ("self-update must preserve foreign staging after {0} failure" -f $failureStep)
+                $ownedLeftovers = @(Get-ChildItem -LiteralPath (Join-Path $installRoot 'versions') -Directory -Filter ("{0}.*.staging" -f $currentReleaseVersion) -ErrorAction SilentlyContinue | Where-Object { $_.FullName -ne $foreignStagingRoot })
+                Assert-Equal -Expected 0 -Actual $ownedLeftovers.Count -Message ("self-update must clean only its owned staging root after {0} failure" -f $failureStep)
+                $launch = Invoke-Launcher -InstallRoot $installRoot -ArgumentList @('--version')
+                Assert-Equal -Expected 0 -Actual $launch.ExitCode -Message ("old current must remain runnable after {0} failure`n{1}" -f $failureStep, $launch.Output)
+                Assert-Equal -Expected $previousReleaseVersion -Actual $launch.Stdout.Trim() -Message ("launcher must still execute old current after {0} failure" -f $failureStep)
+            }
+        }
+    }
+}
+
+if (Should-RunTest 'native payload self-update refuses a new version that cannot start') {
+    Invoke-TestCase 'native payload self-update refuses a new version that cannot start' {
+        foreach ($failureStep in @('none')) {
+            Invoke-WithTempInstall {
+                param($installRoot)
+
+                Install-RepoWindowsRuntime -RepoRoot $repoRoot -InstallRoot $installRoot -Version $previousReleaseVersion -WithReceipt
+                New-MatchedVersionedPayload -InstallRoot $installRoot -Version $previousReleaseVersion
+                $fixture = New-SelfUpdateFixture -Root $installRoot -Version $currentReleaseVersion -PayloadPrefix "throw 'broken release'`n"
+                $foreignStagingRoot = Join-Path $installRoot (Join-Path 'versions' ("{0}.{1}.staging" -f $currentReleaseVersion, ('a' * 32)))
+                $null = New-Item -ItemType Directory -Path $foreignStagingRoot -Force
+                $foreignSentinel = Join-Path $foreignStagingRoot 'foreign-sentinel.txt'
+                Write-Utf8NoBom -Path $foreignSentinel -Content 'foreign-staging-must-survive'
+                $payloadSource = Resolve-RepoWindowsPayloadSource -RepoRoot $repoRoot
+                $localAppData = Join-Path $installRoot 'localappdata'
+                $null = New-Item -ItemType Directory -Path $localAppData -Force
+
+                & {
+                    . $payloadSource
+                    $script:UpdatesVersion = $previousReleaseVersion
+                    $script:InstallRoot = $installRoot
+                    $script:JsonMode = $false
+                    $script:LogLevel = 'debug'
+                    $script:LogLevelNum = 3
+                    $script:DryRun = $false
+                    $script:SelfUpdate = $true
+                    $env:LOCALAPPDATA = $localAppData
+                    $env:UPDATES_SELF_UPDATE_TESTING = '1'
+                    $env:UPDATES_SELF_UPDATE_FAIL_AFTER = $failureStep
+
+                    function Test-InstallRootWritable { return $true }
+                    function Test-GitCheckout { return $false }
+                    function Test-SymlinkedInstall { return $false }
+                    function Get-LatestReleaseMetadata {
+                        return [pscustomobject]@{
+                            tag_name   = "v$currentReleaseVersion"
+                            draft      = $false
+                            prerelease = $false
+                            immutable  = $true
+                            assets     = @(
+                                [pscustomobject]@{ name = 'updates-windows.zip'; digest = $fixture.ZipDigest; browser_download_url = 'https://example.invalid/updates-windows.zip' },
+                                [pscustomobject]@{ name = 'updates-release.json'; digest = $fixture.ReleaseDigest; browser_download_url = 'https://example.invalid/updates-release.json' },
+                                [pscustomobject]@{ name = 'SHA256SUMS'; digest = $fixture.SumsDigest; browser_download_url = 'https://example.invalid/SHA256SUMS' }
+                            )
+                        }
+                    }
+                    function Invoke-WebRequest {
+                        param([string]$Uri, $Headers, [string]$OutFile, [int]$TimeoutSec)
+                        switch ($Uri) {
+                            'https://example.invalid/updates-windows.zip' { Copy-Item -LiteralPath $fixture.ZipPath -Destination $OutFile -Force }
+                            'https://example.invalid/updates-release.json' { Copy-Item -LiteralPath $fixture.ReleaseManifest -Destination $OutFile -Force }
+                            'https://example.invalid/SHA256SUMS' { Copy-Item -LiteralPath $fixture.SumsPath -Destination $OutFile -Force }
+                            default { throw "Unexpected download URI: $Uri" }
+                        }
+                    }
+
+                    function Invoke-SelfUpdatedRelaunch { throw 'a version that cannot start must not be relaunched' }
 
                     try {
                         $result = Invoke-WindowsSelfUpdate -OriginalArgs @()
