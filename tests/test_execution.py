@@ -370,9 +370,11 @@ class ExecutionTests(unittest.TestCase):
                 # Reads until every process holding the output pipe closes it.
                 process.communicate(timeout=10)
                 self.assertEqual(process.returncode, 0)
-                descendant = int((self.root / 'descendant.pid').read_text())
+                marker = self.root / 'descendant.pid'
+                descendant = int(marker.read_text())
                 self.assertTrue(self.alive(descendant), 'The background process ended too early')
                 os.kill(descendant, signal.SIGTERM)
+                marker.unlink()
 
     def test_parallel_pip_reuses_finished_worker_before_first_completes(self):
         process = self.start('pip-scheduler', 'python', ('--parallel', '2'))
