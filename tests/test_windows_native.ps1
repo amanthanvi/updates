@@ -197,7 +197,7 @@ if (Should-RunTest 'install-windows.ps1 commit failures preserve prior runnable 
             $oldPayload = [regex]::Replace($oldPayload, '(?m)^\$script:UpdatesVersion\s*=\s*''[^'']+''', ("`$script:UpdatesVersion = '{0}'" -f $previousReleaseVersion), 1)
             Write-Utf8NoBom -Path (Join-Path $oldSource 'updates-main.ps1') -Content $oldPayload
 
-            foreach ($step in @('payload-staged', 'payload-validated', 'updates.cmd-temp', 'updates.cmd', 'updates.ps1-temp', 'updates.ps1', 'receipt-temp', 'receipt', 'previous-temp', 'previous', 'current-temp', 'current')) {
+            foreach ($step in @('payload-staged', 'payload-validated', 'payload-aside', 'updates.cmd-temp', 'updates.cmd', 'updates.ps1-temp', 'updates.ps1', 'receipt-temp', 'receipt', 'previous-temp', 'previous', 'current-temp', 'current')) {
                 $installRoot = Join-Path $testRoot ("install-{0}" -f ($step -replace '\.', '-'))
                 $initial = Invoke-ProcessCapture -FilePath (Get-PwshPath) -ArgumentList @('-NoLogo', '-NoProfile', '-File', $installerPath, '-InstallRoot', $installRoot, '-SourceRoot', $oldSource, '-Version', $previousReleaseVersion) -WorkingDirectory $repoRoot
                 Assert-Equal -Expected 0 -Actual $initial.ExitCode -Message ("prior install setup failed for {0}`n{1}" -f $step, $initial.Output)
@@ -1221,7 +1221,7 @@ if (Should-RunTest 'native payload closing recap explains failures and skips and
             $result = Invoke-Bootstrap -InstallRoot $installRoot -ArgumentList @('--no-self-update', '--no-color', '--no-emoji') -Environment $environment
             Assert-Equal -Expected 1 -Actual $result.ExitCode -Message 'a failing winget should fail the run'
             Assert-Match -Text $result.Stdout -Pattern '(?m)^Results\r?$' -Message 'the recap heading should be shown'
-            Assert-Match -Text $result.Stdout -Pattern '(?m)^  FAIL winget +\d+s  upgrade failed\r?$' -Message 'the recap should explain the failure'
+            Assert-Match -Text $result.Stdout -Pattern '(?m)^  FAIL winget +\d+s  upgrade failed \(exit code 0x[0-9A-F]{8}\)\r?$' -Message 'the recap should explain the failure'
             Assert-Match -Text $result.Stdout -Pattern '(?m)^  skip node +npm-check-updates not available \(need ncu or npx\)\r?$' -Message 'a warning skip should carry its reason'
             Assert-Match -Text $result.Stdout -Pattern '(?m)^  skip bun +bun not found\r?$' -Message 'a missing dependency skip should carry its reason'
             Assert-NotMatch -Text $result.Stdout -Pattern '(?m)^Warnings \(' -Message 'a skip warning shown on its recap line should not be repeated'
@@ -1601,7 +1601,7 @@ if (Should-RunTest 'native payload self-update preserves rollback pointer during
 
 if (Should-RunTest 'native payload self-update payload commit failures preserve old current') {
     Invoke-TestCase 'native payload self-update payload commit failures preserve old current' {
-        foreach ($failureStep in @('payload-staged', 'payload-validated', 'target-committed')) {
+        foreach ($failureStep in @('payload-staged', 'payload-validated', 'payload-aside', 'target-committed')) {
             Invoke-WithTempInstall {
                 param($installRoot)
 
@@ -1668,6 +1668,84 @@ if (Should-RunTest 'native payload self-update payload commit failures preserve 
                 Assert-Equal -Expected $previousReleaseVersion -Actual ((Get-Content -LiteralPath (Join-Path $installRoot 'current.txt') -Raw).Trim()) -Message ("current pointer must remain old after {0} failure" -f $failureStep)
                 $receipt = Get-Content -LiteralPath (Join-Path $installRoot 'install-source.json') -Raw | ConvertFrom-Json -AsHashtable
                 Assert-Equal -Expected $previousReleaseVersion -Actual ([string]$receipt.installed_version) -Message ("receipt must remain old after {0} failure" -f $failureStep)
+                Assert-Equal -Expected 'foreign-staging-must-survive' -Actual ([System.IO.File]::ReadAllText($foreignSentinel)) -Message ("self-update must preserve foreign staging after {0} failure" -f $failureStep)
+                $ownedLeftovers = @(Get-ChildItem -LiteralPath (Join-Path $installRoot 'versions') -Directory -Filter ("{0}.*.staging" -f $currentReleaseVersion) -ErrorAction SilentlyContinue | Where-Object { $_.FullName -ne $foreignStagingRoot })
+                Assert-Equal -Expected 0 -Actual $ownedLeftovers.Count -Message ("self-update must clean only its owned staging root after {0} failure" -f $failureStep)
+                $launch = Invoke-Launcher -InstallRoot $installRoot -ArgumentList @('--version')
+                Assert-Equal -Expected 0 -Actual $launch.ExitCode -Message ("old current must remain runnable after {0} failure`n{1}" -f $failureStep, $launch.Output)
+                Assert-Equal -Expected $previousReleaseVersion -Actual $launch.Stdout.Trim() -Message ("launcher must still execute old current after {0} failure" -f $failureStep)
+            }
+        }
+    }
+}
+
+if (Should-RunTest 'native payload self-update returns to the old version when the restart cannot start') {
+    Invoke-TestCase 'native payload self-update returns to the old version when the restart cannot start' {
+        foreach ($failureStep in @('relaunch')) {
+            Invoke-WithTempInstall {
+                param($installRoot)
+
+                Install-RepoWindowsRuntime -RepoRoot $repoRoot -InstallRoot $installRoot -Version $previousReleaseVersion -WithReceipt
+                New-MatchedVersionedPayload -InstallRoot $installRoot -Version $previousReleaseVersion
+                $fixture = New-SelfUpdateFixture -Root $installRoot -Version $currentReleaseVersion
+                $foreignStagingRoot = Join-Path $installRoot (Join-Path 'versions' ("{0}.{1}.staging" -f $currentReleaseVersion, ('a' * 32)))
+                $null = New-Item -ItemType Directory -Path $foreignStagingRoot -Force
+                $foreignSentinel = Join-Path $foreignStagingRoot 'foreign-sentinel.txt'
+                Write-Utf8NoBom -Path $foreignSentinel -Content 'foreign-staging-must-survive'
+                $payloadSource = Resolve-RepoWindowsPayloadSource -RepoRoot $repoRoot
+                $localAppData = Join-Path $installRoot 'localappdata'
+                $null = New-Item -ItemType Directory -Path $localAppData -Force
+
+                & {
+                    . $payloadSource
+                    $script:UpdatesVersion = $previousReleaseVersion
+                    $script:InstallRoot = $installRoot
+                    $script:JsonMode = $false
+                    $script:LogLevel = 'debug'
+                    $script:LogLevelNum = 3
+                    $script:DryRun = $false
+                    $script:SelfUpdate = $true
+                    $env:LOCALAPPDATA = $localAppData
+                    $env:UPDATES_SELF_UPDATE_TESTING = '1'
+                    $env:UPDATES_SELF_UPDATE_FAIL_AFTER = $failureStep
+
+                    function Test-InstallRootWritable { return $true }
+                    function Test-GitCheckout { return $false }
+                    function Test-SymlinkedInstall { return $false }
+                    function Get-LatestReleaseMetadata {
+                        return [pscustomobject]@{
+                            tag_name   = "v$currentReleaseVersion"
+                            draft      = $false
+                            prerelease = $false
+                            immutable  = $true
+                            assets     = @(
+                                [pscustomobject]@{ name = 'updates-windows.zip'; digest = $fixture.ZipDigest; browser_download_url = 'https://example.invalid/updates-windows.zip' },
+                                [pscustomobject]@{ name = 'updates-release.json'; digest = $fixture.ReleaseDigest; browser_download_url = 'https://example.invalid/updates-release.json' },
+                                [pscustomobject]@{ name = 'SHA256SUMS'; digest = $fixture.SumsDigest; browser_download_url = 'https://example.invalid/SHA256SUMS' }
+                            )
+                        }
+                    }
+                    function Invoke-WebRequest {
+                        param([string]$Uri, $Headers, [string]$OutFile, [int]$TimeoutSec)
+                        switch ($Uri) {
+                            'https://example.invalid/updates-windows.zip' { Copy-Item -LiteralPath $fixture.ZipPath -Destination $OutFile -Force }
+                            'https://example.invalid/updates-release.json' { Copy-Item -LiteralPath $fixture.ReleaseManifest -Destination $OutFile -Force }
+                            'https://example.invalid/SHA256SUMS' { Copy-Item -LiteralPath $fixture.SumsPath -Destination $OutFile -Force }
+                            default { throw "Unexpected download URI: $Uri" }
+                        }
+                    }
+
+                    try {
+                        $result = Invoke-WindowsSelfUpdate -OriginalArgs @()
+                        Assert-True -Condition ($null -eq $result) -Message ("{0} failure should be non-fatal and must not relaunch" -f $failureStep)
+                    } finally {
+                        Remove-Item Env:UPDATES_SELF_UPDATE_TESTING -ErrorAction SilentlyContinue
+                        Remove-Item Env:UPDATES_SELF_UPDATE_FAIL_AFTER -ErrorAction SilentlyContinue
+                    }
+                }
+
+                Assert-Equal -Expected $previousReleaseVersion -Actual ((Get-Content -LiteralPath (Join-Path $installRoot 'current.txt') -Raw).Trim()) -Message ("current pointer must remain old after {0} failure" -f $failureStep)
+                Assert-True -Condition (-not (Test-Path Env:UPDATES_SELF_UPDATED)) -Message 'the restart guard should be cleared'
                 Assert-Equal -Expected 'foreign-staging-must-survive' -Actual ([System.IO.File]::ReadAllText($foreignSentinel)) -Message ("self-update must preserve foreign staging after {0} failure" -f $failureStep)
                 $ownedLeftovers = @(Get-ChildItem -LiteralPath (Join-Path $installRoot 'versions') -Directory -Filter ("{0}.*.staging" -f $currentReleaseVersion) -ErrorAction SilentlyContinue | Where-Object { $_.FullName -ne $foreignStagingRoot })
                 Assert-Equal -Expected 0 -Actual $ownedLeftovers.Count -Message ("self-update must clean only its owned staging root after {0} failure" -f $failureStep)
@@ -2233,7 +2311,7 @@ if (Should-RunTest 'native payload runs Claude and Pi update modules') {
             $result = Invoke-Bootstrap -InstallRoot $installRoot -ArgumentList @('--no-self-update', '--only', 'claude,pi', '--no-emoji', '--no-color') -Environment @{ PATH = $stubDir }
             Assert-Equal -Expected 0 -Actual $result.ExitCode -Message "Claude/Pi modules should succeed`n$($result.Output)"
             $calls = Get-Content -LiteralPath $log -Raw
-            Assert-Match -Text $calls -Pattern '(?m)^claude:install latest\s*$' -Message 'Claude module should run claude install latest'
+            Assert-Match -Text $calls -Pattern '(?m)^claude:update\s*$' -Message 'Claude module should follow the configured release channel'
             Assert-Match -Text $calls -Pattern '(?m)^pi:update --all\s*$' -Message 'Pi module should run pi update --all'
         }
     }
@@ -2260,7 +2338,7 @@ if (Should-RunTest 'native Claude and Pi modules cover missing dry-run failure s
             $dry = Invoke-Bootstrap -InstallRoot $installRoot -ArgumentList @('--no-self-update', '--only', 'claude,pi', '--dry-run', '--no-emoji') -Environment @{ PATH = $stubDir }
             Assert-Equal -Expected 0 -Actual $dry.ExitCode -Message 'Claude/Pi dry-run should succeed'
             Assert-True -Condition (-not (Test-Path -LiteralPath $log)) -Message 'Claude/Pi dry-run must not invoke commands'
-            Assert-Match -Text $dry.Output -Pattern '(?i)DRY RUN: .*claude(\.cmd)? install latest' -Message 'Claude dry-run command should target the latest channel'
+            Assert-Match -Text $dry.Output -Pattern '(?i)DRY RUN: .*claude(\.cmd)? update' -Message 'Claude dry-run command should be visible'
             Assert-Match -Text $dry.Output -Pattern '(?i)DRY RUN: .*pi(\.cmd)? update' -Message 'Pi dry-run command should be visible'
 
             Write-Utf8NoBom -Path (Join-Path $stubDir 'claude.cmd') -Content "@echo off`r`necho claude-failed`r`nexit /b 7`r`n"
@@ -2301,7 +2379,7 @@ if (Should-RunTest 'native payload runs Skills update module') {
             $result = Invoke-ProcessCapture -FilePath (Get-PwshPath) -ArgumentList @('-NoLogo', '-NoProfile', '-File', (Join-Path $installRoot 'updates.ps1'), '--no-self-update', '--only', 'skills', '--no-emoji', '--no-color') -WorkingDirectory $projectDir -Environment @{ PATH = $stubDir }
             Assert-Equal -Expected 0 -Actual $result.ExitCode -Message "Skills module should succeed`n$($result.Output)"
             $calls = Get-Content -LiteralPath $log -Raw
-            Assert-Match -Text $calls -Pattern '(?m)^skills:update --project --global\s*$' -Message 'Skills module should update project and global scopes without prompting'
+            Assert-Match -Text $calls -Pattern '(?m)^skills:update --global\s*$' -Message 'Skills module should update only global skills by default'
             Assert-Equal -Expected $projectDir -Actual (Get-Content -LiteralPath $cwdLog -Raw).Trim() -Message 'Skills should run from the caller project, not the updates installation'
 
             $emptyPath = Join-Path $installRoot 'empty-skills-path'
@@ -2316,11 +2394,224 @@ if (Should-RunTest 'native payload runs Skills update module') {
                 ('cd >"{0}"' -f $cwdLog)
             )
             Remove-Item -LiteralPath (Join-Path $stubDir 'skills.cmd') -Force
-            $fallback = Invoke-ProcessCapture -FilePath (Get-PwshPath) -ArgumentList @('-NoLogo', '-NoProfile', '-File', (Join-Path $installRoot 'updates.ps1'), '--no-self-update', '--only', 'skills', '--non-interactive', '--no-emoji', '--no-color') -WorkingDirectory $projectDir -Environment @{ PATH = $stubDir }
+            $noNpx = Invoke-Bootstrap -InstallRoot $installRoot -ArgumentList @('--no-self-update', '--only', 'skills', '--no-emoji') -Environment @{ PATH = $stubDir; HOME = $installRoot }
+            Assert-Equal -Expected 1 -Actual $noNpx.ExitCode -Message 'npx must not run unless SKILLS_NPX=1'
+            Assert-Match -Text $noNpx.Output -Pattern 'skills not found \(set SKILLS_NPX=1 in ~/\.updatesrc to run it through npx\)' -Message 'the error should name the setting'
+            Assert-True -Condition (-not (Test-Path -LiteralPath $npxLog)) -Message 'npx must not have started'
+            Write-Utf8NoBom -Path (Join-Path $installRoot '.updatesrc') -Content "SKILLS_NPX=1`nSKILLS_PROJECT=1`n"
+            $fallback = Invoke-ProcessCapture -FilePath (Get-PwshPath) -ArgumentList @('-NoLogo', '-NoProfile', '-File', (Join-Path $installRoot 'updates.ps1'), '--no-self-update', '--only', 'skills', '--non-interactive', '--no-emoji', '--no-color') -WorkingDirectory $projectDir -Environment @{ PATH = $stubDir; HOME = $installRoot }
             Assert-Equal -Expected 0 -Actual $fallback.ExitCode -Message "Skills npx fallback should succeed`n$($fallback.Output)"
             $npxCalls = Get-Content -LiteralPath $npxLog -Raw
             Assert-Match -Text $npxCalls -Pattern '(?m)^npx:--yes skills update --project --global --yes\s*$' -Message 'npx fallback should update both scopes non-interactively'
             Assert-Equal -Expected $projectDir -Actual (Get-Content -LiteralPath $cwdLog -Raw).Trim() -Message 'npx skills should retain the caller project directory'
+        }
+    }
+}
+
+if (Should-RunTest 'install-windows.ps1 repairs a damaged payload that still has the right version') {
+    Invoke-TestCase 'install-windows.ps1 repairs a damaged payload that still has the right version' {
+        Invoke-WithTempInstall {
+            param($installRoot)
+            $installArgs = @('-NoLogo', '-NoProfile', '-File', (Join-Path $repoRoot 'install-windows.ps1'), '-InstallRoot', $installRoot, '-SourceRoot', $repoRoot, '-Version', $currentReleaseVersion)
+            $initial = Invoke-ProcessCapture -FilePath (Get-PwshPath) -ArgumentList $installArgs -WorkingDirectory $repoRoot
+            Assert-Equal -Expected 0 -Actual $initial.ExitCode -Message "initial install should succeed`n$($initial.Output)"
+            $versionsRoot = Join-Path $installRoot 'versions'
+            $payloadPath = Join-Path $versionsRoot (Join-Path $currentReleaseVersion 'updates-main.ps1')
+            $goodHash = (Get-FileHash -LiteralPath $payloadPath).Hash
+            Add-Content -LiteralPath $payloadPath -Value 'throw "damaged"'
+            $damagedHash = (Get-FileHash -LiteralPath $payloadPath).Hash
+
+            $failed = Invoke-ProcessCapture -FilePath (Get-PwshPath) -ArgumentList $installArgs -WorkingDirectory $repoRoot -Environment @{ UPDATES_INSTALL_TESTING = '1'; UPDATES_INSTALL_FAIL_AFTER = 'payload-aside' }
+            Assert-True -Condition ($failed.ExitCode -ne 0) -Message 'the injected failure should fail the installer'
+            Assert-Equal -Expected $damagedHash -Actual (Get-FileHash -LiteralPath $payloadPath).Hash -Message 'a failed swap should put the old folder back'
+
+            $repair = Invoke-ProcessCapture -FilePath (Get-PwshPath) -ArgumentList $installArgs -WorkingDirectory $repoRoot
+            Assert-Equal -Expected 0 -Actual $repair.ExitCode -Message "reinstall should succeed`n$($repair.Output)"
+            Assert-Equal -Expected $goodHash -Actual (Get-FileHash -LiteralPath $payloadPath).Hash -Message 'reinstall should restore the payload'
+            Assert-Equal -Expected 1 -Actual @(Get-ChildItem -LiteralPath $versionsRoot).Count -Message 'no staging folder should remain'
+        }
+    }
+}
+
+if (Should-RunTest 'native payload refuses an option as the --log-file path') {
+    Invoke-TestCase 'native payload refuses an option as the --log-file path' {
+        Invoke-WithTempInstall {
+            param($installRoot)
+            Install-RepoWindowsRuntime -RepoRoot $repoRoot -InstallRoot $installRoot
+            $stubDir = Join-Path $installRoot 'stubs'
+            $null = New-Item -ItemType Directory -Path $stubDir -Force
+            $log = Join-Path $installRoot 'pi.log'
+            Write-CmdStub -Path (Join-Path $stubDir 'pi.cmd') -Lines @(('echo pi:%*>>"{0}"' -f $log))
+            foreach ($option in @('--dry-run', '--doctor', '-n', '-h')) {
+                $result = Invoke-Bootstrap -InstallRoot $installRoot -ArgumentList @('--no-self-update', '--only', 'pi', '--log-file', $option) -Environment @{ PATH = $stubDir; HOME = $installRoot }
+                Assert-Equal -Expected 2 -Actual $result.ExitCode -Message ("--log-file {0} should be a usage error" -f $option)
+                Assert-Match -Text $result.Output -Pattern ([regex]::Escape(('--log-file requires a path (got the option {0}; for a file with that name, use .\{0})' -f $option))) -Message 'the error should name the option'
+                Assert-True -Condition (-not (Test-Path -LiteralPath (Join-Path $installRoot $option))) -Message 'no file named after the option should be created'
+            }
+            Assert-True -Condition (-not (Test-Path -LiteralPath $log)) -Message 'no module should have run'
+        }
+    }
+}
+
+if (Should-RunTest 'native payload matches module names in any case') {
+    Invoke-TestCase 'native payload matches module names in any case' {
+        Invoke-WithTempInstall {
+            param($installRoot)
+            Install-RepoWindowsRuntime -RepoRoot $repoRoot -InstallRoot $installRoot
+            $stubDir = Join-Path $installRoot 'stubs'
+            $null = New-Item -ItemType Directory -Path $stubDir -Force
+            foreach ($name in @('winget', 'pi')) { Write-CmdStub -Path (Join-Path $stubDir ($name + '.cmd')) -Lines @() }
+            $environment = @{ PATH = $stubDir; HOME = $installRoot }
+            $common = @('--no-self-update', '--dry-run', '--no-color', '--no-emoji')
+
+            $skip = Invoke-Bootstrap -InstallRoot $installRoot -ArgumentList ($common + @('--skip', 'WINGET')) -Environment $environment
+            Assert-NotMatch -Text $skip.Output -Pattern '==> winget START' -Message '--skip WINGET should skip winget'
+            Assert-Match -Text $skip.Output -Pattern '==> pi START' -Message '--skip WINGET should keep the other modules'
+
+            $only = Invoke-Bootstrap -InstallRoot $installRoot -ArgumentList ($common + @('--only', 'WinGet')) -Environment $environment
+            Assert-Match -Text $only.Output -Pattern '(?m)^==> winget END \(OK\)' -Message '--only WinGet should run winget'
+
+            $missing = Invoke-Bootstrap -InstallRoot $installRoot -ArgumentList ($common + @('--only', 'RUSTUP')) -Environment $environment
+            Assert-Equal -Expected 1 -Actual $missing.ExitCode -Message 'a missing tool named in --only should fail in any case'
+
+            Write-Utf8NoBom -Path (Join-Path $installRoot '.updatesrc') -Content "SKIP_MODULES=Winget`n"
+            $config = Invoke-Bootstrap -InstallRoot $installRoot -ArgumentList $common -Environment $environment
+            Assert-NotMatch -Text $config.Output -Pattern '==> winget START' -Message 'SKIP_MODULES=Winget should skip winget'
+        }
+    }
+}
+
+if (Should-RunTest 'native payload classifies winget exit codes') {
+    Invoke-TestCase 'native payload classifies winget exit codes' {
+        Invoke-WithTempInstall {
+            param($installRoot)
+            Install-RepoWindowsRuntime -RepoRoot $repoRoot -InstallRoot $installRoot
+            $stubDir = Join-Path $installRoot 'stubs'
+            $null = New-Item -ItemType Directory -Path $stubDir -Force
+            foreach ($case in @(
+                @{ Code = -1978335212; Expected = 0; Text = 'winget: nothing to upgrade\.' },
+                @{ Code = -1978335189; Expected = 0; Text = 'winget: nothing to upgrade\.' },
+                @{ Code = -1978334967; Expected = 0; Text = 'WARN: winget: upgrades installed; restart Windows' },
+                @{ Code = -1978334965; Expected = 0; Text = 'WARN: winget: upgrades installed; restart Windows' },
+                @{ Code = -1978335188; Expected = 1; Text = 'ERROR: winget: upgrade failed \(exit code 0x8A15002C\)' }
+            )) {
+                Write-CmdStub -Path (Join-Path $stubDir 'winget.cmd') -Lines @(('exit /b {0}' -f $case.Code))
+                $result = Invoke-Bootstrap -InstallRoot $installRoot -ArgumentList @('--no-self-update', '--only', 'winget', '--no-color', '--no-emoji') -Environment @{ PATH = $stubDir; HOME = $installRoot }
+                Assert-Equal -Expected $case.Expected -Actual $result.ExitCode -Message ("winget exit {0}`n{1}" -f $case.Code, $result.Output)
+                Assert-Match -Text $result.Output -Pattern $case.Text -Message ("winget exit {0} should be explained" -f $case.Code)
+            }
+        }
+    }
+}
+
+if (Should-RunTest 'native payload keeps going when a tool cannot start') {
+    Invoke-TestCase 'native payload keeps going when a tool cannot start' {
+        Invoke-WithTempInstall {
+            param($installRoot)
+            Install-RepoWindowsRuntime -RepoRoot $repoRoot -InstallRoot $installRoot
+            $stubDir = Join-Path $installRoot 'stubs'
+            $null = New-Item -ItemType Directory -Path $stubDir -Force
+            Write-Utf8NoBom -Path (Join-Path $stubDir 'claude.exe') -Content 'not a program'
+            Write-CmdStub -Path (Join-Path $stubDir 'pi.cmd') -Lines @()
+            $result = Invoke-Bootstrap -InstallRoot $installRoot -ArgumentList @('--no-self-update', '--only', 'claude,pi', '--no-color', '--no-emoji') -Environment @{ PATH = $stubDir; HOME = $installRoot }
+            Assert-Equal -Expected 1 -Actual $result.ExitCode -Message "the broken tool should fail the run`n$($result.Output)"
+            Assert-Match -Text $result.Output -Pattern '(?m)^ERROR: claude: .+' -Message 'the error should name the module'
+            Assert-Match -Text $result.Output -Pattern '(?m)^==> pi END \(OK\)' -Message 'later modules should still run'
+            Assert-Match -Text $result.Output -Pattern '(?m)^==> SUMMARY ok=1 skip=0 fail=1 .*failures=claude\r?$' -Message 'the summary should still print'
+        }
+    }
+}
+
+if (Should-RunTest 'native payload leaves an active virtual environment alone') {
+    Invoke-TestCase 'native payload leaves an active virtual environment alone' {
+        Invoke-WithTempInstall {
+            param($installRoot)
+            Install-RepoWindowsRuntime -RepoRoot $repoRoot -InstallRoot $installRoot
+            $stubDir = Join-Path $installRoot 'stubs'
+            $null = New-Item -ItemType Directory -Path $stubDir -Force
+            $log = Join-Path $installRoot 'pip.log'
+            Write-CmdStub -Path (Join-Path $stubDir 'python.cmd') -Lines @(
+                'if "%~1"=="-c" (echo venv:C:\work\project\.venv& exit /b 0)',
+                ('echo python:%*>>"{0}"' -f $log)
+            )
+            foreach ($extra in @(@(), @('--dry-run'), @('--pip-force'))) {
+                $result = Invoke-Bootstrap -InstallRoot $installRoot -ArgumentList (@('--no-self-update', '--only', 'python', '--no-color', '--no-emoji') + $extra) -Environment @{ PATH = $stubDir; HOME = $installRoot }
+                Assert-Equal -Expected 0 -Actual $result.ExitCode -Message "a skipped python module should not fail the run`n$($result.Output)"
+                Assert-Match -Text $result.Output -Pattern 'Skipping python: a virtual environment is active \(C:\\work\\project\\\.venv\); deactivate it to upgrade global packages\.' -Message 'the skip should explain itself'
+            }
+            Assert-True -Condition (-not (Test-Path -LiteralPath $log)) -Message 'pip must not run in a virtual environment'
+        }
+    }
+}
+
+if (Should-RunTest 'native modules continue after one part fails') {
+    Invoke-TestCase 'native modules continue after one part fails' {
+        & {
+            . (Resolve-RepoWindowsPayloadSource -RepoRoot $repoRoot)
+            $script:LogLevelNum = 0
+            $script:Calls = New-Object System.Collections.Generic.List[string]
+            $script:Reply = { param($Command) 0 }
+            $script:ReplyText = ''
+            function Resolve-ApplicationCommand { param([string[]]$Candidates) return $Candidates[-1] }
+            function Test-UvStandaloneInstall { return $true }
+            function Resolve-PythonLauncher { return [pscustomobject]@{ FilePath = 'python'; Prefix = @(); Label = 'python' } }
+            function Test-ExternallyManagedPython { return $false }
+            function Invoke-CapturedProcess { return [pscustomobject]@{ ExitCode = 0; Stdout = ''; Stderr = ''; Output = '' } }
+            function Invoke-LoggedProcess {
+                param([string]$FilePath, [string[]]$ArgumentList = @(), [string]$WorkingDirectory, [switch]$Capture)
+                $command = (@($FilePath) + $ArgumentList) -join ' '
+                $script:Calls.Add($command)
+                $stdout = if ($command -match 'list --outdated') { '[{"name":"one","version":"1","latest_version":"2"},{"name":"two","version":"1","latest_version":"2"}]' } else { '' }
+                return [pscustomobject]@{ ExitCode = (& $script:Reply $command); Stdout = $stdout; Stderr = ''; Output = $script:ReplyText }
+            }
+
+            foreach ($refusal in @(
+                'error: Self-update is only available for uv binaries installed via the standalone installation scripts.',
+                'error: uv was installed through an external package manager and cannot update itself.'
+            )) {
+                $script:Calls.Clear()
+                $script:ReplyText = $refusal
+                $script:Reply = { param($Command) if ($Command -match 'self update') { 2 } else { 0 } }
+                Assert-Equal -Expected 0 -Actual (Invoke-ModuleUv) -Message 'a package-managed uv should not fail the module'
+                Assert-Equal -Expected 'uv self update|uv tool upgrade --all' -Actual ($script:Calls -join '|') -Message 'uv tools should still be upgraded'
+            }
+            $script:Calls.Clear()
+            $script:ReplyText = 'error: network down'
+            Assert-Equal -Expected 1 -Actual (Invoke-ModuleUv) -Message 'a real self-update failure should fail the module'
+            Assert-Equal -Expected 'uv self update|uv tool upgrade --all' -Actual ($script:Calls -join '|') -Message 'uv tools should be upgraded after a failed self-update'
+
+            $script:Calls.Clear()
+            $script:GoBinaries = 'example.com/one,example.com/two'
+            $script:Reply = { param($Command) if ($Command -match 'one') { 1 } else { 0 } }
+            Assert-Equal -Expected 1 -Actual (Invoke-ModuleGo) -Message 'a failed go install should fail the module'
+            Assert-Equal -Expected 'go install example.com/one@latest|go install example.com/two@latest' -Actual ($script:Calls -join '|') -Message 'later go binaries should still be installed'
+
+            $script:Calls.Clear()
+            $script:NonInteractive = $true
+            $script:Reply = { param($Command) if ($Command -match ' one$') { 1 } else { 0 } }
+            Assert-Equal -Expected 1 -Actual (Invoke-ModulePython) -Message 'a failed pip upgrade should fail the module'
+            Assert-Match -Text $script:Calls[0] -Pattern 'list --outdated --format=json --no-input$' -Message '-n should keep pip list from prompting'
+            Assert-Match -Text $script:Calls[-1] -Pattern ' two$' -Message 'later packages should still be upgraded'
+
+            $script:Calls.Clear()
+            $script:ClaudeChannel = 'stable'
+            $script:Reply = { param($Command) 0 }
+            Assert-Equal -Expected 0 -Actual (Invoke-ModuleClaude) -Message 'claude should succeed'
+            Assert-Equal -Expected 'claude install stable' -Actual ($script:Calls -join '|') -Message 'CLAUDE_CHANNEL should choose the channel'
+        }
+    }
+}
+
+if (Should-RunTest 'native payload warns when every module was skipped') {
+    Invoke-TestCase 'native payload warns when every module was skipped' {
+        Invoke-WithTempInstall {
+            param($installRoot)
+            Install-RepoWindowsRuntime -RepoRoot $repoRoot -InstallRoot $installRoot
+            $emptyPath = Join-Path $installRoot 'empty'
+            $null = New-Item -ItemType Directory -Path $emptyPath -Force
+            $result = Invoke-Bootstrap -InstallRoot $installRoot -ArgumentList @('--no-self-update', '--no-color', '--no-emoji') -Environment @{ PATH = $emptyPath; HOME = $installRoot }
+            Assert-Equal -Expected 0 -Actual $result.ExitCode -Message 'skipped modules should not fail the run'
+            Assert-Match -Text $result.Output -Pattern '(?m)^WARN: no module ran: all \d+ selected modules were skipped; if this is a scheduled run, check its PATH\r?$' -Message 'an empty run should say so'
         }
     }
 }

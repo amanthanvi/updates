@@ -69,6 +69,9 @@ $script:GoBinaries = ''
 $script:ReposDir = ''
 $script:NodeNpmInstallFlags = ''
 $script:NcuResolutionReason = ''
+$script:ClaudeChannel = ''
+$script:SkillsProject = $false
+$script:SkillsNpx = $false
 $script:MasUpgrade = $false
 $script:MacosUpdates = $false
 
@@ -87,7 +90,7 @@ $script:ModuleRegistry = @(
     [ordered]@{ Name = 'rustup'; Platforms = @('macos', 'linux', 'windows'); Default = $true; Handler = 'Invoke-ModuleRustup'; Description = 'Update Rust toolchains via rustup' },
     [ordered]@{ Name = 'claude'; Platforms = @('macos', 'linux', 'windows'); Default = $true; Handler = 'Invoke-ModuleClaude'; Description = 'Update Claude Code CLI' },
     [ordered]@{ Name = 'pi'; Platforms = @('macos', 'linux', 'windows'); Default = $true; Handler = 'Invoke-ModulePi'; Description = 'Update pi AI CLI and extensions via pi update --all' },
-    [ordered]@{ Name = 'skills'; Platforms = @('macos', 'linux', 'windows'); Default = $true; Handler = 'Invoke-ModuleSkills'; Description = 'Update agent skills in project + global scopes' },
+    [ordered]@{ Name = 'skills'; Platforms = @('macos', 'linux', 'windows'); Default = $true; Handler = 'Invoke-ModuleSkills'; Description = 'Update global agent skills via the skills CLI' },
     [ordered]@{ Name = 'mise';   Platforms = @('macos', 'linux'); Default = $true; Description = 'Update mise and upgrade installed tools' },
     [ordered]@{ Name = 'go'; Platforms = @('macos', 'linux', 'windows'); Default = $true; Handler = 'Invoke-ModuleGo'; Description = 'Update Go binaries from GO_BINARIES config' },
     [ordered]@{ Name = 'macos';  Platforms = @('macos');          Default = $false; Description = 'List available macOS software updates (opt-in)' }
@@ -247,6 +250,13 @@ function Get-ModuleInfo {
     return $null
 }
 
+# Lookups ignore case, but the lists are compared by exact name later.
+function Get-CanonicalModuleName {
+    param([string]$Name)
+
+    return (Get-ModuleInfo -Name $Name).Name
+}
+
 function Test-ModuleKnown {
     param([string]$Name)
 
@@ -334,7 +344,7 @@ function Add-ConfigSkipModules {
             Write-WarnLine ("config: unknown module in SKIP_MODULES: {0}" -f $name)
             continue
         }
-        $script:ConfigSkipModules.Add($name)
+        $script:ConfigSkipModules.Add((Get-CanonicalModuleName -Name $name))
     }
 }
 
@@ -425,6 +435,15 @@ function Read-Config {
             'GO_BINARIES' { $script:GoBinaries = $value }
             'REPOS_DIR' { $script:ReposDir = $value }
             'NODE_NPM_INSTALL_FLAGS' { $script:NodeNpmInstallFlags = $value }
+            'CLAUDE_CHANNEL' {
+                if ($value -in @('latest', 'stable')) {
+                    $script:ClaudeChannel = $value.ToLowerInvariant()
+                } else {
+                    Write-WarnLine ("config: CLAUDE_CHANNEL must be latest or stable (got: {0})" -f $value)
+                }
+            }
+            'SKILLS_PROJECT' { Set-ConfigBool -Name $key -Value $value -Apply { param($v) $script:SkillsProject = $v } }
+            'SKILLS_NPX' { Set-ConfigBool -Name $key -Value $value -Apply { param($v) $script:SkillsNpx = $v } }
             'MAS_UPGRADE' { Set-ConfigBool -Name $key -Value $value -Apply { param($v) $script:MasUpgrade = $v } }
             'MACOS_UPDATES' { Set-ConfigBool -Name $key -Value $value -Apply { param($v) $script:MacosUpdates = $v } }
             default { }
@@ -469,6 +488,10 @@ function Parse-Args {
             '--log-file' {
                 $i++
                 if ($i -ge $CliInput.Length -or -not $CliInput[$i]) { Fail-Usage '--log-file requires a path' }
+                # A forgotten path must not turn --dry-run into a file name.
+                if ($CliInput[$i] -match '^(?:--|-n$|-h$)') {
+                    Fail-Usage ("--log-file requires a path (got the option {0}; for a file with that name, use .\{0})" -f $CliInput[$i])
+                }
                 $script:LogFile = $CliInput[$i]
             }
             '--parallel' {
@@ -489,7 +512,7 @@ function Parse-Args {
                     if (-not (Test-ModuleKnown -Name $moduleName)) {
                         Fail-Usage ("Unknown module in --only: {0}" -f $moduleName)
                     }
-                    $script:OnlyModules.Add($moduleName)
+                    $script:OnlyModules.Add((Get-CanonicalModuleName -Name $moduleName))
                 }
                 if ($script:OnlyModules.Count -eq 0) { Fail-Usage '--only requires a module list' }
             }
@@ -502,7 +525,7 @@ function Parse-Args {
                     if (-not (Test-ModuleKnown -Name $moduleName)) {
                         Fail-Usage ("Unknown module in --skip: {0}" -f $moduleName)
                     }
-                    $script:SkipModules.Add($moduleName)
+                    $script:SkipModules.Add((Get-CanonicalModuleName -Name $moduleName))
                 }
             }
             '--' {
@@ -742,6 +765,19 @@ function Test-ExternallyManagedPython {
         )
     )
     return ($probe.ExitCode -eq 0 -and $probe.Stdout.Trim() -eq '1')
+}
+
+# The environment's path when the interpreter runs in one, otherwise ''.
+function Get-PythonVirtualEnvironment {
+    param($Python)
+
+    $probe = Invoke-CapturedProcess -FilePath $Python.FilePath -ArgumentList (
+        $Python.Prefix + @('-c', "import sys; print('' if sys.prefix == sys.base_prefix else 'venv:' + sys.prefix)")
+    )
+    if ($probe.ExitCode -eq 0 -and $probe.Stdout.Trim() -match '^venv:(.+)$') {
+        return $Matches[1]
+    }
+    return ''
 }
 
 function Resolve-MissingDependency {
@@ -1105,11 +1141,22 @@ function Invoke-ModuleWinget {
     }
 
     $result = Invoke-LoggedProcess -FilePath $winget -ArgumentList $wingetArgs
-    if ($result.ExitCode -ne 0) {
-        Write-ErrorLine 'winget: upgrade failed'
-        return 1
+    # https://github.com/microsoft/winget-cli/blob/master/doc/windows/package-manager/winget/returnCodes.md
+    switch ($result.ExitCode) {
+        0 { return 0 }
+        { $_ -in @(-1978335212, -1978335189) } {
+            # NO_APPLICATIONS_FOUND, UPDATE_NOT_APPLICABLE
+            Write-LogLine 'winget: nothing to upgrade.'
+            return 0
+        }
+        { $_ -in @(-1978334967, -1978334965) } {
+            # INSTALL_REBOOT_REQUIRED_TO_FINISH, INSTALL_REBOOT_INITIATED
+            Write-WarnLine 'winget: upgrades installed; restart Windows to finish them'
+            return 0
+        }
     }
-    return 0
+    Write-ErrorLine ('winget: upgrade failed (exit code 0x{0:X8})' -f $result.ExitCode)
+    return 1
 }
 
 function Invoke-ModuleNode {
@@ -1214,6 +1261,15 @@ function Invoke-ModulePython {
         return (Resolve-MissingDependency -ModuleName 'python' -Detail 'no supported Python launcher found.')
     }
 
+    # A project's virtual environment is not a global install, and upgrading
+    # everything in it can break the project's pinned versions.
+    $virtualEnvironment = Get-PythonVirtualEnvironment -Python $python
+    if ($virtualEnvironment) {
+        $script:ModuleSkipReason = 'a virtual environment is active ({0}); deactivate it to upgrade global packages' -f $virtualEnvironment
+        Write-LogLine ("Skipping python: {0}." -f $script:ModuleSkipReason)
+        return 2
+    }
+
     $pipVersion = Invoke-CapturedProcess -FilePath $python.FilePath -ArgumentList ($python.Prefix + @('-m', 'pip', '--version'))
     if ($pipVersion.ExitCode -ne 0) {
         return (Resolve-MissingDependency -ModuleName 'python' -Detail ("pip not available ({0} -m pip)." -f $python.Label))
@@ -1228,6 +1284,7 @@ function Invoke-ModulePython {
         Write-LogLine 'python: use --pip-force to override (dangerous).'
     }
     if ($script:NonInteractive) {
+        $listArgs += '--no-input'
         $installPrefix += '--no-input'
     }
     if ($useUser) {
@@ -1262,17 +1319,18 @@ function Invoke-ModulePython {
         return 0
     }
 
+    $failed = $false
     foreach ($package in $packages) {
         if ($package.name) {
             Emit-UpgradeEvent -ModuleName 'python' -Package ([string]$package.name) -From ([string]$package.version) -To ([string]$package.latest_version)
             $installResult = Invoke-LoggedProcess -FilePath $python.FilePath -ArgumentList ($installPrefix + @([string]$package.name))
             if ($installResult.ExitCode -ne 0) {
                 Write-ErrorLine ("python: pip upgrade failed: {0}" -f $package.name)
-                return 1
+                $failed = $true
             }
         }
     }
-    return 0
+    return [int]$failed
 }
 
 function Invoke-ModuleUv {
@@ -1291,11 +1349,15 @@ function Invoke-ModuleUv {
         return 0
     }
 
+    $failed = $false
     if (Test-UvStandaloneInstall -UvPath $uv) {
         $selfUpdate = Invoke-LoggedProcess -FilePath $uv -ArgumentList @('self', 'update')
-        if ($selfUpdate.ExitCode -ne 0) {
-            Write-ErrorLine 'uv: self update failed'
-            return 1
+        if ($selfUpdate.ExitCode -ne 0 -and $selfUpdate.Output -match 'Self-update is only available for uv binaries installed via the standalone|installed through an external package manager') {
+            # That package manager updates it, so the refusal is not a failure.
+            Write-LogLine 'uv: installed by a package manager; skipping uv self update'
+        } elseif ($selfUpdate.ExitCode -ne 0) {
+            Write-ErrorLine 'uv: self update failed; still upgrading uv tools'
+            $failed = $true
         }
     } else {
         Write-LogLine 'uv: skipping uv self update because uv does not appear to be standalone-installed.'
@@ -1306,7 +1368,7 @@ function Invoke-ModuleUv {
         Write-ErrorLine 'uv: tool upgrade failed'
         return 1
     }
-    return 0
+    return [int]$failed
 }
 
 function Invoke-ModulePipx {
@@ -1358,14 +1420,15 @@ function Invoke-ModuleGo {
         return (Resolve-MissingDependency -ModuleName 'go' -Detail 'GO_BINARIES is empty.')
     }
 
+    $failed = $false
     foreach ($spec in $specs) {
         $result = Invoke-LoggedProcess -FilePath $go -ArgumentList @('install', $spec)
         if ($result.ExitCode -ne 0) {
             Write-ErrorLine ("go: install failed: {0}" -f $spec)
-            return 1
+            $failed = $true
         }
     }
-    return 0
+    return [int]$failed
 }
 
 function Invoke-ModuleClaude {
@@ -1373,9 +1436,12 @@ function Invoke-ModuleClaude {
     if (-not $claude) {
         return (Resolve-MissingDependency -ModuleName 'claude' -Detail 'claude not found.')
     }
-    $result = Invoke-LoggedProcess -FilePath $claude -ArgumentList @('install', 'latest')
+    # claude update follows the release channel set in Claude Code and uses the
+    # package manager when one installed it.
+    $arguments = if ($script:ClaudeChannel) { @('install', $script:ClaudeChannel) } else { @('update') }
+    $result = Invoke-LoggedProcess -FilePath $claude -ArgumentList $arguments
     if ($result.ExitCode -ne 0) {
-        Write-ErrorLine 'claude: install failed'
+        Write-ErrorLine 'claude: update failed'
         return 1
     }
     return 0
@@ -1395,18 +1461,23 @@ function Invoke-ModulePi {
 }
 
 function Invoke-ModuleSkills {
-    $skills = Resolve-ApplicationCommand @('skills.exe', 'skills.cmd', 'skills')
-    if ($skills) {
-        $filePath = $skills
-        $arguments = @('update', '--project', '--global')
-    } else {
-        $npx = Resolve-ApplicationCommand @('npx.exe', 'npx.cmd', 'npx')
-        if (-not $npx) {
-            return (Resolve-MissingDependency -ModuleName 'skills' -Detail 'skills not found (need skills or npx).')
+    $filePath = Resolve-ApplicationCommand @('skills.exe', 'skills.cmd', 'skills')
+    $arguments = @()
+    if (-not $filePath) {
+        if (-not $script:SkillsNpx) {
+            return (Resolve-MissingDependency -ModuleName 'skills' -Detail 'skills not found (set SKILLS_NPX=1 in ~/.updatesrc to run it through npx).')
         }
-        $filePath = $npx
-        $arguments = @('--yes', 'skills', 'update', '--project', '--global')
+        $filePath = Resolve-ApplicationCommand @('npx.exe', 'npx.cmd', 'npx')
+        if (-not $filePath) {
+            return (Resolve-MissingDependency -ModuleName 'skills' -Detail 'neither skills nor npx found.')
+        }
+        $arguments = @('--yes', 'skills')
     }
+    $arguments += 'update'
+    if ($script:SkillsProject) {
+        $arguments += '--project'
+    }
+    $arguments += '--global'
     if ($script:NonInteractive) {
         $arguments += '--yes'
     }
@@ -1557,7 +1628,11 @@ function Test-GitCheckout {
     if (-not $git) {
         return $false
     }
-    $result = Invoke-CapturedProcess -FilePath $git -ArgumentList @('-C', $script:InstallRoot, 'rev-parse', '--is-inside-work-tree')
+    try {
+        $result = Invoke-CapturedProcess -FilePath $git -ArgumentList @('-C', $script:InstallRoot, 'rev-parse', '--is-inside-work-tree')
+    } catch {
+        return $false
+    }
     return ($result.ExitCode -eq 0)
 }
 
@@ -1667,6 +1742,38 @@ function Test-VersionedPayloadManifest {
     } catch {
         return $false
     }
+}
+
+# True when both folders hold the same payload, byte for byte.
+function Test-SamePayload {
+    param([string]$Left, [string]$Right)
+    try {
+        foreach ($name in @('manifest.json', 'updates-main.ps1')) {
+            $hashes = @($Left, $Right) | ForEach-Object { (Get-FileHash -LiteralPath (Join-Path $_ $name) -Algorithm SHA256).Hash }
+            if ($hashes[0] -ne $hashes[1]) { return $false }
+        }
+        return $true
+    } catch {
+        return $false
+    }
+}
+
+# Move the old folder aside first, so a failed swap can put it back.
+function Move-StagedPayload {
+    param([string]$StagingRoot, [string]$TargetRoot)
+    $aside = ''
+    if (Test-Path -LiteralPath $TargetRoot) {
+        $aside = '{0}.{1}.old.staging' -f $TargetRoot, [guid]::NewGuid().ToString('N')
+        Move-Item -LiteralPath $TargetRoot -Destination $aside
+    }
+    try {
+        Invoke-SelfUpdateCommitHook -Step 'payload-aside'
+        Move-Item -LiteralPath $StagingRoot -Destination $TargetRoot
+    } catch {
+        if ($aside) { Move-Item -LiteralPath $aside -Destination $TargetRoot }
+        throw
+    }
+    if ($aside) { Remove-Item -LiteralPath $aside -Recurse -Force -ErrorAction SilentlyContinue }
 }
 
 function Test-ContainedRegularFile {
@@ -1883,6 +1990,7 @@ function Invoke-SelfUpdatedRelaunch {
     foreach ($arg in $OriginalArgs) {
         $startInfo.ArgumentList.Add($arg)
     }
+    Invoke-SelfUpdateCommitHook -Step 'relaunch'
     $process = [System.Diagnostics.Process]::Start($startInfo)
     $process.WaitForExit()
     return $process.ExitCode
@@ -2062,15 +2170,10 @@ function Invoke-WindowsSelfUpdate {
             throw 'self-update staged payload failed validation'
         }
         Invoke-SelfUpdateCommitHook -Step 'payload-validated'
-        if (Test-Path -LiteralPath $targetRoot) {
-            if (Test-VersionedPayloadManifest -VersionRoot $targetRoot -ExpectedVersion $latestVersion) {
-                Remove-Item -LiteralPath $stagingRoot -Recurse -Force
-            } else {
-                Remove-Item -LiteralPath $targetRoot -Recurse -Force
-                Move-Item -LiteralPath $stagingRoot -Destination $targetRoot
-            }
+        if ((Test-VersionedPayloadManifest -VersionRoot $targetRoot -ExpectedVersion $latestVersion) -and (Test-SamePayload -Left $stagingRoot -Right $targetRoot)) {
+            Remove-Item -LiteralPath $stagingRoot -Recurse -Force
         } else {
-            Move-Item -LiteralPath $stagingRoot -Destination $targetRoot
+            Move-StagedPayload -StagingRoot $stagingRoot -TargetRoot $targetRoot
         }
         Invoke-SelfUpdateCommitHook -Step 'target-committed'
 
@@ -2078,9 +2181,18 @@ function Invoke-WindowsSelfUpdate {
         Commit-SelfUpdateMetadata -PreviousVersion $script:UpdatesVersion -InstalledVersion $latestVersion
 
         Write-WarnLine ("updates: updated to {0}; restarting" -f $latestVersion)
+        try {
+            $relaunchExitCode = Invoke-SelfUpdatedRelaunch -OriginalArgs $OriginalArgs
+        } catch {
+            # Nothing ran yet, so go back to the version that is still working.
+            Remove-Item Env:UPDATES_SELF_UPDATED -ErrorAction SilentlyContinue
+            Write-VersionPointer -Name 'current.txt' -Value $script:UpdatesVersion
+            Write-WarnLine ('updates: could not start {0} ({1}); continuing with {2}' -f $latestVersion, $_.Exception.GetBaseException().Message, $script:UpdatesVersion)
+            return
+        }
         return [pscustomobject]@{
             Relaunched = $true
-            ExitCode   = (Invoke-SelfUpdatedRelaunch -OriginalArgs $OriginalArgs)
+            ExitCode   = $relaunchExitCode
         }
     }
     catch {
@@ -2241,7 +2353,13 @@ function Invoke-SelectedModules {
         $script:ModuleLastWarning = ''
         $script:ModuleWarningCount = 0
         $moduleStart = Get-Date
-        $rc = Invoke-Module -ModuleName $moduleName
+        try {
+            $rc = Invoke-Module -ModuleName $moduleName
+        } catch {
+            # For example, a tool on PATH that Windows cannot start.
+            Write-ErrorLine ('{0}: {1}' -f $moduleName, $_.Exception.GetBaseException().Message)
+            $rc = 1
+        }
         $script:CurrentModule = 'main'
         $seconds = [int][Math]::Round(((Get-Date) - $moduleStart).TotalSeconds)
         $stopAfterFailure = $false
@@ -2274,6 +2392,12 @@ function Invoke-SelectedModules {
         if ($stopAfterFailure) {
             break
         }
+    }
+
+    # A run whose tools are all missing succeeds, which hides a scheduled job
+    # with a bare PATH. With --only, a missing tool is already an error.
+    if ($script:OnlyModules.Count -eq 0 -and $script:Skipped.Count -gt 0 -and $script:Successes.Count -eq 0 -and $script:Failures.Count -eq 0) {
+        Write-WarnLine ('no module ran: all {0} selected modules were skipped; if this is a scheduled run, check its PATH' -f $script:Skipped.Count)
     }
 
     $totalSeconds = [int][Math]::Round(((Get-Date) - $startAt).TotalSeconds)
