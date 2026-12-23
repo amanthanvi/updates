@@ -33,6 +33,9 @@ $script:CurrentModule = 'main'
 $script:OnlyModules = New-Object System.Collections.Generic.List[string]
 $script:SkipModules = New-Object System.Collections.Generic.List[string]
 $script:ConfigSkipModules = New-Object System.Collections.Generic.List[string]
+$script:RequiredModules = New-Object System.Collections.Generic.List[string]
+$script:ConfigRequiredModules = New-Object System.Collections.Generic.List[string]
+$script:RunLock = $null
 $script:Successes = New-Object System.Collections.Generic.List[string]
 $script:Skipped = New-Object System.Collections.Generic.List[string]
 $script:Failures = New-Object System.Collections.Generic.List[string]
@@ -293,6 +296,26 @@ function Validate-OnlyModulesSupported {
     }
 }
 
+function Validate-RequiredModules {
+    $selected = Get-SelectedModules
+    foreach ($moduleName in $script:RequiredModules) {
+        if (-not (Test-ModuleSupported -Name $moduleName)) {
+            Fail-Usage ("{0}: module is not supported on this platform" -f $moduleName)
+        }
+        if ($selected -notcontains $moduleName) {
+            Fail-Usage ("--require names a module that this run does not select: {0}" -f $moduleName)
+        }
+    }
+}
+
+# A required module must run: --require asks for this run, REQUIRE_MODULES for
+# every run that selects the module.
+function Test-ModuleRequired {
+    param([string]$Name)
+
+    return ($script:RequiredModules.Contains($Name) -or $script:ConfigRequiredModules.Contains($Name))
+}
+
 function List-Modules {
     foreach ($module in $script:ModuleRegistry) {
         '{0,-8} {1}' -f $module.Name, $module.Description
@@ -317,6 +340,7 @@ Options:
       --dry-run            Print what would run; make no changes
       --only <list>        Run only these modules (CSV or quoted list; the last --only wins)
       --skip <list>        Skip these modules (CSV; or quote a space-separated list)
+      --require <list>     Fail if one of these modules is skipped, e.g. a missing tool
       --strict             Stop on first failure
       --log-level <level>  Output level: error, warn, info, debug (default: info)
       --json               Emit JSONL events to stdout (human output to stderr)
@@ -349,15 +373,16 @@ function PreScan-NoConfig {
     }
 }
 
-function Add-ConfigSkipModules {
-    param([string]$Value)
+function Add-ConfigModules {
+    param([string]$Key, [string]$Value, [System.Collections.Generic.List[string]]$List)
 
+    $List.Clear()
     foreach ($name in (Split-ModuleList -Value $Value)) {
         if (-not (Test-ModuleKnown -Name $name)) {
-            Write-WarnLine ("config: unknown module in SKIP_MODULES: {0}" -f $name)
+            Write-WarnLine ("config: unknown module in {0}: {1}" -f $Key, $name)
             continue
         }
-        $script:ConfigSkipModules.Add((Get-CanonicalModuleName -Name $name))
+        $List.Add((Get-CanonicalModuleName -Name $name))
     }
 }
 
@@ -425,7 +450,8 @@ function Read-Config {
         }
 
         switch ($key) {
-            'SKIP_MODULES' { $script:ConfigSkipModules.Clear(); Add-ConfigSkipModules -Value $value }
+            'SKIP_MODULES' { Add-ConfigModules -Key $key -Value $value -List $script:ConfigSkipModules }
+            'REQUIRE_MODULES' { Add-ConfigModules -Key $key -Value $value -List $script:ConfigRequiredModules }
             'LOG_LEVEL' {
                 if ($script:LogLevelMap.ContainsKey($value)) {
                     Set-LogLevel $value
@@ -540,6 +566,18 @@ function Parse-Args {
                         Fail-Usage ("Unknown module in --skip: {0}" -f $moduleName)
                     }
                     $script:SkipModules.Add((Get-CanonicalModuleName -Name $moduleName))
+                }
+            }
+            '--require' {
+                $i++
+                if ($i -ge $CliInput.Length) { Fail-Usage '--require requires a module list' }
+                $requiredModules = @(Split-ModuleList -Value $CliInput[$i])
+                if ($requiredModules.Count -eq 0) { Fail-Usage '--require requires a module list' }
+                foreach ($moduleName in $requiredModules) {
+                    if (-not (Test-ModuleKnown -Name $moduleName)) {
+                        Fail-Usage ("Unknown module in --require: {0}" -f $moduleName)
+                    }
+                    $script:RequiredModules.Add((Get-CanonicalModuleName -Name $moduleName))
                 }
             }
             '--' {
@@ -1943,6 +1981,10 @@ function Invoke-Check {
             $script:CheckNote = $_.Exception.GetBaseException().Message
             $rc = 1
         }
+        if ($rc -eq 2 -and (Test-ModuleRequired -Name $moduleName)) {
+            $script:CheckNote = 'required, but skipped: {0}' -f $script:ModuleSkipReason
+            $rc = 1
+        }
         $note = $script:CheckNote
         switch ($rc) {
             0 {
@@ -3005,6 +3047,11 @@ function Invoke-SelectedModules {
             Write-ErrorLine ('{0}: {1}' -f $moduleName, $_.Exception.GetBaseException().Message)
             $rc = 1
         }
+        if ($rc -eq 2 -and (Test-ModuleRequired -Name $moduleName)) {
+            $reason = if ($script:ModuleSkipReason) { $script:ModuleSkipReason } else { $script:ModuleLastWarning }
+            Write-ErrorLine ('{0}: required, but skipped: {1}' -f $moduleName, $reason)
+            $rc = 1
+        }
         if ($null -ne $before -and $rc -ne 2) {
             try {
                 $after = Get-ModuleInventory -ModuleName $moduleName
@@ -3167,6 +3214,36 @@ function Invoke-WindowsDoctor {
     return 0
 }
 
+# Let only one run change this user's tools at a time. A mutex is released by
+# Windows when its process ends, however it ends.
+function Enter-RunLock {
+    # The run that restarted itself, or a script it started, already holds it.
+    $holder = 0
+    if ([int]::TryParse([string]$env:UPDATES_RUN_LOCK_PID, [ref]$holder) -and (Get-Process -Id $holder -ErrorAction SilentlyContinue)) {
+        return $true
+    }
+    try {
+        $user = [System.Security.Principal.WindowsIdentity]::GetCurrent().User.Value
+        $mutex = [System.Threading.Mutex]::new($false, ('Global\updates-run-{0}' -f $user))
+    } catch {
+        Write-DebugLine ('run lock: {0}; continuing without a lock' -f $_.Exception.GetBaseException().Message)
+        return $true
+    }
+    try {
+        $entered = $mutex.WaitOne(0)
+    } catch [System.Threading.AbandonedMutexException] {
+        $entered = $true
+    }
+    if (-not $entered) {
+        $mutex.Dispose()
+        Write-ErrorLine 'another updates run is in progress; try again when it finishes'
+        return $false
+    }
+    $script:RunLock = $mutex
+    $env:UPDATES_RUN_LOCK_PID = [string]$PID
+    return $true
+}
+
 function Invoke-UpdatesMain {
     PreScan-NoConfig -CliInput $script:EffectiveCliArgs
     Read-Config
@@ -3181,8 +3258,12 @@ function Invoke-UpdatesMain {
     }
     Ensure-LogFileReady
     Validate-OnlyModulesSupported
+    Validate-RequiredModules
     if ($script:CheckMode) {
         return (Invoke-Check)
+    }
+    if (-not $script:DryRun -and -not (Enter-RunLock)) {
+        return 1
     }
     $selfUpdateResult = Invoke-WindowsSelfUpdate -OriginalArgs $script:EffectiveCliArgs
     if ($selfUpdateResult -and $selfUpdateResult.Relaunched) {

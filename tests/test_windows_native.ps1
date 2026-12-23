@@ -2903,6 +2903,73 @@ if (Should-RunTest 'native payload --check reports without updating and a run li
     }
 }
 
+if (Should-RunTest 'native payload lets only one run change things at a time') {
+    Invoke-TestCase 'native payload lets only one run change things at a time' {
+        Invoke-WithTempInstall {
+            param($installRoot)
+            Install-RepoWindowsRuntime -RepoRoot $repoRoot -InstallRoot $installRoot
+            $stubDir = Join-Path $installRoot 'stubs'
+            $null = New-Item -ItemType Directory -Path $stubDir -Force
+            $ready = Join-Path $installRoot 'ready'
+            $go = Join-Path $installRoot 'go'
+            Write-CmdStub -Path (Join-Path $stubDir 'pipx.cmd') -Lines @(
+                'if not "%~1"=="upgrade-all" exit /b 0',
+                ('echo x>"{0}"' -f $ready),
+                ':wait',
+                ('if exist "{0}" exit /b 0' -f $go),
+                '%SystemRoot%\System32\ping.exe -n 2 127.0.0.1 >nul',
+                'goto wait'
+            )
+            $environment = @{ PATH = $stubDir; HOME = $installRoot; UPDATES_RUN_LOCK_PID = $null }
+            $arguments = @('--no-self-update', '--only', 'pipx', '--no-color', '--no-emoji')
+            $holder = Start-BootstrapProcess -InstallRoot $installRoot -ArgumentList $arguments -Environment $environment
+            try {
+                Wait-ForCondition -Predicate { Test-Path -LiteralPath $ready } -TimeoutMs 30000
+                $second = Invoke-Bootstrap -InstallRoot $installRoot -ArgumentList $arguments -Environment $environment
+                Assert-Equal -Expected 1 -Actual $second.ExitCode -Message "a second run should refuse to start`n$($second.Output)"
+                Assert-Match -Text $second.Output -Pattern 'ERROR: another updates run is in progress; try again when it finishes' -Message 'the refusal should be explained'
+                $dry = Invoke-Bootstrap -InstallRoot $installRoot -ArgumentList ($arguments + '--dry-run') -Environment $environment
+                Assert-Equal -Expected 0 -Actual $dry.ExitCode -Message 'a dry run should not need the lock'
+            } finally {
+                Set-Content -LiteralPath $go -Value 'x'
+                $null = $holder.WaitForExit(30000)
+            }
+            $third = Invoke-Bootstrap -InstallRoot $installRoot -ArgumentList $arguments -Environment $environment
+            Assert-Equal -Expected 0 -Actual $third.ExitCode -Message "the lock should be released`n$($third.Output)"
+        }
+    }
+}
+
+if (Should-RunTest 'native payload --require fails a run whose module is skipped') {
+    Invoke-TestCase 'native payload --require fails a run whose module is skipped' {
+        Invoke-WithTempInstall {
+            param($installRoot)
+            Install-RepoWindowsRuntime -RepoRoot $repoRoot -InstallRoot $installRoot
+            $stubDir = Join-Path $installRoot 'stubs'
+            $null = New-Item -ItemType Directory -Path $stubDir -Force
+            Write-CmdStub -Path (Join-Path $stubDir 'rustup.cmd') -Lines @()
+            $environment = @{ PATH = $stubDir; HOME = $installRoot }
+            $common = @('--no-self-update', '--no-color', '--no-emoji')
+            $ok = Invoke-Bootstrap -InstallRoot $installRoot -ArgumentList ($common + @('--require', 'RUSTUP')) -Environment $environment
+            Assert-Equal -Expected 0 -Actual $ok.ExitCode -Message "a required module that ran is fine`n$($ok.Output)"
+            $missing = Invoke-Bootstrap -InstallRoot $installRoot -ArgumentList ($common + @('--require', 'pipx,rustup')) -Environment $environment
+            Assert-Equal -Expected 1 -Actual $missing.ExitCode -Message 'a skipped required module should fail the run'
+            Assert-Match -Text $missing.Output -Pattern 'ERROR: pipx: required, but skipped: pipx not found' -Message 'the failure should say why'
+            $check = Invoke-Bootstrap -InstallRoot $installRoot -ArgumentList ($common + @('--check', '--require', 'pipx')) -Environment $environment
+            Assert-Equal -Expected 1 -Actual $check.ExitCode -Message '--check should honor --require'
+            foreach ($bad in @(@('--require', 'nope'), @('--require', 'mas'), @('--require', 'pipx', '--skip', 'pipx'), @('--require'))) {
+                $result = Invoke-Bootstrap -InstallRoot $installRoot -ArgumentList ($common + $bad) -Environment $environment
+                Assert-Equal -Expected 2 -Actual $result.ExitCode -Message ('{0} should be a usage error' -f ($bad -join ' '))
+            }
+            Write-Utf8NoBom -Path (Join-Path $installRoot '.updatesrc') -Content "REQUIRE_MODULES=Pipx`n"
+            $config = Invoke-Bootstrap -InstallRoot $installRoot -ArgumentList $common -Environment $environment
+            Assert-Equal -Expected 1 -Actual $config.ExitCode -Message 'REQUIRE_MODULES should apply to a full run'
+            $only = Invoke-Bootstrap -InstallRoot $installRoot -ArgumentList ($common + @('--only', 'rustup')) -Environment $environment
+            Assert-Equal -Expected 0 -Actual $only.ExitCode -Message 'REQUIRE_MODULES should ignore modules the run did not select'
+        }
+    }
+}
+
 if (Should-RunTest 'native payload warns when every module was skipped') {
     Invoke-TestCase 'native payload warns when every module was skipped' {
         Invoke-WithTempInstall {

@@ -51,6 +51,8 @@ MACOS_UPDATES=0
 only_modules=()
 skip_modules=()
 config_skip_modules=()
+required_modules=()
+config_required_modules=()
 successes=()
 skipped=()
 failures=()
@@ -91,6 +93,9 @@ C_RED=""
 C_GREEN=""
 C_YELLOW=""
 C_BLUE=""
+
+# Our lock directory while this run holds it.
+RUN_LOCK=""
 
 MODULE_REGISTRY='brew|module_brew|macos,linux|0|Update Homebrew formulae (+ optional casks)
 shell|module_shell|macos,linux|0|Update Oh My Zsh and custom git plugins/themes
@@ -2473,6 +2478,7 @@ Run:
       --dry-run            Print what would run; make no changes
       --only <list>        Run only these modules (CSV or quoted list; the last --only wins)
       --skip <list>        Skip these modules (CSV; or quote a space-separated list)
+      --require <list>     Fail if one of these modules is skipped, e.g. a missing tool
       --full               Enable everything (brew greedy + mas + macos + all detected modules)
       --strict             Stop on first failure
   -n, --non-interactive    Avoid interactive prompts when possible
@@ -2538,17 +2544,21 @@ pre_scan_no_config() {
 	return 0
 }
 
+# config_parse_module_list <key> <list>: add known modules to that key's list
 config_parse_module_list() {
-	local list="$1"
-	local m
-	for m in $(normalize_module_list "$list"); do
-		[ -n "$m" ] || continue
+	local key="$1" m
+	for m in $(normalize_module_list "$2"); do
 		if ! is_module_known "$m"; then
-			warn "config: unknown module in SKIP_MODULES: $m"
+			warn "config: unknown module in ${key}: $m"
 			continue
 		fi
-		config_skip_modules+=("$m")
-		config_skip_modules_count=$((config_skip_modules_count + 1))
+		case "$key" in
+		SKIP_MODULES)
+			config_skip_modules+=("$m")
+			config_skip_modules_count=$((config_skip_modules_count + 1))
+			;;
+		REQUIRE_MODULES) config_required_modules+=("$m") ;;
+		esac
 	done
 }
 
@@ -2625,7 +2635,11 @@ read_config() {
 		SKIP_MODULES)
 			config_skip_modules=()
 			config_skip_modules_count=0
-			config_parse_module_list "$val"
+			config_parse_module_list SKIP_MODULES "$val"
+			;;
+		REQUIRE_MODULES)
+			config_required_modules=()
+			config_parse_module_list REQUIRE_MODULES "$val"
 			;;
 		BREW_MODE)
 			set_brew_mode "$val" config || true
@@ -2817,6 +2831,17 @@ parse_args() {
 			done
 			[ "$skip_modules_count" -gt "$skipped_before" ] || die "--skip requires a module list"
 			;;
+		--require)
+			shift
+			[ $# -gt 0 ] || die "--require requires a module list"
+			local list m required_before="${#required_modules[@]}"
+			list="$(normalize_module_list "$1")"
+			for m in $list; do
+				is_module_known "$m" || die "Unknown module in --require: $m"
+				required_modules+=("$m")
+			done
+			[ "${#required_modules[@]}" -gt "$required_before" ] || die "--require requires a module list"
+			;;
 		--brew-mode)
 			shift
 			[ $# -gt 0 ] || die "--brew-mode requires a value"
@@ -2885,6 +2910,20 @@ module_selected() {
 	fi
 
 	module_supported "$name"
+}
+
+# A required module must run: --require asks for this run, REQUIRE_MODULES for
+# every run that selects the module.
+module_required() {
+	contains_word "$1" ${required_modules[@]+"${required_modules[@]}"} ${config_required_modules[@]+"${config_required_modules[@]}"}
+}
+
+validate_required_modules() {
+	local m
+	for m in ${required_modules[@]+"${required_modules[@]}"}; do
+		module_supported "$m" || die "$m: module is not supported on this platform"
+		module_selected "$m" || die "--require names a module that this run does not select: $m"
+	done
 }
 
 missing_dependency_is_error() {
@@ -4913,6 +4952,10 @@ run_check() {
 			"check_${m}"
 			rc=$?
 		fi
+		if [ "$rc" -eq 2 ] && module_required "$m"; then
+			CHECK_NOTE="required, but skipped: ${MODULE_SKIP_REASON}"
+			rc=1
+		fi
 		note="$CHECK_NOTE"
 		case "$rc" in
 		0)
@@ -5346,6 +5389,10 @@ run_selected_modules() {
 		local rc=0
 		module_dispatch "$m"
 		rc=$?
+		if [ "$rc" -eq 2 ] && module_required "$m"; then
+			err "${m}: required, but skipped: ${MODULE_SKIP_REASON:-${MODULE_LAST_WARNING:-no reason given}}"
+			rc=1
+		fi
 		if [ "$have_before" -eq 1 ] && [ "$rc" -ne 2 ] && take_inventory "$m"; then
 			record_inventory_changes "$before" "$INVENTORY"
 		fi
@@ -5440,6 +5487,78 @@ wait_for_exit() {
 		sleep 0.1
 		tenths=$((tenths - 1))
 	done
+}
+
+# When a process started, in a form that does not depend on locale or time
+# zone. Empty where ps cannot tell. With the PID it identifies one process,
+# even after the PID is reused.
+process_started() {
+	LC_ALL=C TZ=UTC0 ps -o lstart= -p "$1" 2>/dev/null || :
+}
+
+# Succeeds while the process in a lock's "<pid> <start time>" owner line runs.
+lock_owner_running() {
+	local pid="${1%% *}" started="${1#* }" now=""
+	case "$pid" in '' | *[!0-9]*) return 1 ;; esac
+	now="$(process_started "$pid")"
+	if [ -n "$now" ] && [ -n "$started" ]; then
+		[ "$now" = "$started" ]
+	else
+		kill -0 "$pid" 2>/dev/null
+	fi
+}
+
+# Let only one run change this user's tools at a time. Fails when another run
+# holds the lock; succeeds without a lock when none can be made.
+acquire_run_lock() {
+	local root="" lock="" owner="" self tries
+	self="$$ $(process_started "$$")"
+	root="$(self_update_cache_root)" || root=""
+	if [ -z "$root" ] || ! mkdir -p "$root" 2>/dev/null; then
+		debug "run lock: no cache directory; continuing without a lock"
+		return 0
+	fi
+	lock="${root}/run.lock"
+	for tries in 1 2 3 4 5; do
+		if mkdir "$lock" 2>/dev/null; then
+			printf '%s\n' "$self" >"${lock}/owner"
+			RUN_LOCK="$lock"
+			export UPDATES_RUN_LOCK_PID="$$"
+			return 0
+		fi
+		if [ ! -d "$lock" ]; then
+			debug "run lock: cannot create ${lock}; continuing without a lock"
+			return 0
+		fi
+		owner="$(cat "${lock}/owner" 2>/dev/null)" || owner=""
+		if [ "$owner" = "$self" ]; then
+			# This run took the lock, then self-updated and restarted.
+			RUN_LOCK="$lock"
+			return 0
+		fi
+		# A script that this run started, such as a repo's update.sh, may run
+		# updates itself.
+		[ -z "$owner" ] || [ "${UPDATES_RUN_LOCK_PID:-}" != "${owner%% *}" ] || return 0
+		if lock_owner_running "$owner"; then
+			err "another updates run is in progress (PID ${owner%% *}); try again when it finishes"
+			return 1
+		fi
+		# The owner is written just after the directory, so an empty one may be
+		# about to be. Otherwise the run that held the lock was killed.
+		if [ -z "$owner" ] && [ "$tries" -lt 4 ]; then
+			sleep 0.2
+			continue
+		fi
+		mv "$lock" "${lock}.stale.$$" 2>/dev/null && rm -rf "${lock}.stale.$$"
+	done
+	err "could not take the run lock at ${lock}"
+	return 1
+}
+
+exit_cleanup() {
+	command_cleanup
+	[ -z "$RUN_LOCK" ] || rm -rf "$RUN_LOCK"
+	RUN_LOCK=""
 }
 
 # command_cleanup [terminal]: "terminal" after a signal that Ctrl+C may have
@@ -5537,18 +5656,21 @@ main() {
 
 	require_supported_platform
 	validate_only_modules_supported
+	validate_required_modules
 
 	trap 'on_interrupt 130 SIGINT terminal' INT
 	# Bash cannot trap a signal it was started ignoring, for example by a script
 	# that runs "updates &". Commands should then ignore it too.
 	[ -n "$(trap -p INT)" ] || SIGINT_IGNORED=1
 	trap 'on_interrupt 143 SIGTERM' TERM
-	trap command_cleanup EXIT
+	trap exit_cleanup EXIT
 
 	if [ "$CHECK" -eq 1 ]; then
 		run_check
 		return $?
 	fi
+
+	[ "$DRY_RUN" -eq 1 ] || acquire_run_lock || return 1
 
 	maybe_self_update "$@"
 

@@ -1,3 +1,10 @@
+# Feature: v2.4.0 check, changes, new modules, and scheduled runs
+
+- [x] `--check` on Bash and native Windows, with exit `3`, a "can't tell" state, and JSONL events.
+- [x] `Changed` recap and `upgrade` events from comparing installed versions before and after each module.
+- [x] Modules `gh`, `codex`, `opencode`, and `cursor`; Go binary detection; `REPOS_PATTERNS` and `REPOS_RUN_SCRIPTS`.
+- [x] One run at a time, `--require` and `REQUIRE_MODULES`, and scheduling recipes in the README.
+- [x] Checked against real tools: `--check` on macOS, and check, upgrade, check again in Debian, Alpine, and Fedora containers.
 # Release preparation: v2.3.2
 
 - [x] Include the cancellation and pipeline fixes from #32.

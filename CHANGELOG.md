@@ -18,12 +18,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ### Added
 
+- `--check` lists available updates without installing anything. It exits `0` when everything is current, `3` when there are updates, and `1` when a check failed, and says "can't tell" for tools that cannot check. With `--json` it emits `outdated`, `check_result`, and `check_summary` events.
+- Runs end with a `Changed` list of every package whose version changed. `--json` emits an `upgrade` event for each one, on macOS and Linux too.
+- `gh` module: upgrades GitHub CLI extensions.
+- `codex`, `opencode`, and `cursor` modules: update those CLIs with their own updaters. A copy that npm, Bun, Homebrew, winget, or another package manager installed is skipped, because that manager updates it.
+- `go` now finds binaries you installed with `go install` and updates the ones with a newer release. `GO_BINARIES` still works and replaces detection when set.
+- `REPOS_PATTERNS` in `~/.updatesrc` chooses which repos under `REPOS_DIR` the `repos` module pulls, such as `dotfiles,work/*`. Their `scripts/update.sh` runs only with `REPOS_RUN_SCRIPTS=1`; the default `aman-*-setup` repos keep running theirs, and `REPOS_RUN_SCRIPTS=0` turns that off.
+- `--require <list>` and `REQUIRE_MODULES` fail a run when one of those modules is skipped, for example because a scheduled job cannot find the tool.
+- Only one run changes things at a time. A second one stops with an error (exit `1`) instead of running the same tools twice. `--check`, `--dry-run`, and `--doctor` are not affected.
 - `CLAUDE_CHANNEL=latest` or `stable` in `~/.updatesrc` makes the `claude` module install that release channel.
 - `SKILLS_PROJECT=1` and `SKILLS_NPX=1` in `~/.updatesrc` turn on project-scope skill updates and running the skills CLI through `npx`.
 - A run without `--only` in which every module was skipped now ends with a warning to check `PATH`. The exit code is still `0`.
 
 ### Changed
 
+- `upgrade` events are emitted after a module finishes and only for versions that really changed. Native Windows used to emit them before upgrading, whether or not the upgrade worked.
 - `claude` runs `claude update` instead of `claude install latest`, so it follows the release channel chosen in Claude Code and updates package-manager installs through their package manager. For the v2.2.1 behavior, set `CLAUDE_CHANNEL=latest`.
 - `skills` updates only global skills, and only through an installed `skills` command. It no longer edits the project in the current directory or downloads the CLI through `npx` unless you turn those on (see Added).
 - `python` skips when a virtual environment is active, instead of upgrading every package in that project's environment. Deactivate it to upgrade global packages.

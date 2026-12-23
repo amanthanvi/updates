@@ -96,6 +96,7 @@ The CLI takes no positional arguments. Unknown options or unexpected arguments *
 | `0`   | Success (including modules skipped due to missing deps)                               |
 | `1`   | One or more selected modules failed                                                   |
 | `2`   | Usage / configuration error (unknown flag, invalid value, unsupported platform, etc.) |
+| `3`   | `--check` only: updates are available                                                 |
 | `130` | Interrupted (`SIGINT` on Unix; `Ctrl+C` / `Ctrl+Break` on Windows)                    |
 | `143` | Terminated (`SIGTERM` on Unix; cooperative terminate path on Windows)                 |
 
@@ -108,11 +109,14 @@ Information:
 - `--list-modules`: print the module list and exit `0`.
 - `--doctor`: run local, read-only integrity checks and exit `0` when required checks pass (warnings allowed), `1` when a check fails, or `2` for usage/configuration errors. Doctor never accesses the network or repairs state.
 
+- `--check`: list available updates and exit; see §3.9. Cannot be combined with `--dry-run` or `--doctor` (exit `2`).
+
 Execution control:
 
 - `--dry-run`: **MUST NOT** execute mutating commands; prints what would run.
 - `--only <list>`: run only the named modules (CSV or quoted space-separated); the last `--only` wins.
 - `--skip <list>`: skip the named modules.
+- `--require <list>`: fail a module in this list if it is skipped. Naming a module that the platform does not support or the run does not select **MUST** exit `2`. Repeated `--require` flags accumulate.
 - `--strict`: stop on the first module failure.
 - `-n`, `--non-interactive`: avoid interactive prompts when possible.
 
@@ -231,17 +235,30 @@ When `--json` is passed:
 | -------------- | -------------------------------------------------------------------------- | ---------------------------------------------- |
 | `module_start` | `event`, `module`, `timestamp`                                             | A module begins execution                      |
 | `module_end`   | `event`, `module`, `status` (`ok`\|`skip`\|`fail`), `seconds`, `timestamp` | A module finishes                              |
-| `upgrade`      | `event`, `module`, `package`, `from`, `to`                                 | A package upgrade is detected (when parseable) |
+| `upgrade`      | `event`, `module`, `package`, `from`, `to`, `timestamp`                    | A package's version changed (`from` is empty for a new package) |
 | `log`          | `event`, `module`, `message`, `timestamp`                                  | A normal log line is emitted                   |
 | `warn`         | `event`, `module`, `message`, `timestamp`                                  | A warning is emitted                           |
 | `error`        | `event`, `module`, `message`, `timestamp`                                  | An error is emitted                            |
 | `summary`      | `event`, `ok`, `skip`, `fail`, `total_seconds`, `failures`, `timestamp`    | Run completes                                  |
 | `doctor_check` | `event`, `check`, `status` (`ok`\|`warn`\|`fail`), `message`, `timestamp` | A doctor check completes                       |
+| `outdated`     | `event`, `module`, `package`, `from`, `to`, `timestamp`                    | `--check` found an update (`from` is empty when unknown) |
+| `check_result` | `event`, `module`, `status` (`outdated`\|`current`\|`unknown`\|`skip`\|`fail`), `count`, `message`, `timestamp` | `--check` finished a module |
+| `check_summary` | `event`, `packages`, `outdated`, `current`, `unknown`, `skip`, `fail`, `timestamp` | `--check` completes; `packages` counts updates, the rest count modules |
 | `doctor_summary` | `event`, `ok`, `warn`, `fail`, `timestamp`                              | Doctor completes                               |
 
 Control characters in strings are escaped, so every line is valid JSON. `timestamp` is ISO 8601 UTC (e.g. `2026-02-07T12:00:00Z`).
 
-Modules that cannot parse upgrade details (e.g., `brew`, `rustup`) emit `module_start`/`module_end` but no `upgrade` events. The `upgrade` event is best-effort for modules where output is parseable (e.g., `node`, `python`, `uv`).
+`upgrade` events come after the module's work and before its `module_end`, from comparing installed versions before and after (§7.5). Modules without an inventory emit none.
+
+### 3.9 --check
+
+Lists what a run with the same options would update. It installs nothing, never uses `sudo`, never asks a question, and never self-updates. It may refresh a tool's own index: `brew outdated` updates Homebrew's on Homebrew's schedule, and repos are fetched, not merged.
+
+- Each selected module ends in one state: outdated, up to date, can't tell, skipped, or failed. "Can't tell" means the tool has no read-only query; it is never reported as up to date.
+- Exit code: `1` if any query failed, otherwise `3` if anything is outdated, otherwise `0`. "Can't tell" does not affect it.
+- Human output is one line per module, up to 20 packages each (all at `debug`), and a closing `==> CHECK packages=<N> outdated=<N> current=<N> unknown=<N> skip=<N> fail=<N>`. `--json` emits the `outdated`, `check_result`, and `check_summary` events instead of module events.
+- System package managers answer from their last index refresh, because refreshing needs root; the module's remark names the command that refreshes it.
+- Candidates are what the tool reports. Guards that run at upgrade time, such as the npm engine check, can still skip one.
 
 ## 4) Configuration File (~/.updatesrc)
 
@@ -270,9 +287,12 @@ The file is skipped if it does not exist. Pass `--no-config` to ignore it entire
 | `SELF_UPDATE`   | 0/1                    | `--[no-]self-update`        | `SELF_UPDATE=0`                                                            |
 | `NO_EMOJI`      | 0/1                    | `--no-emoji`                | `NO_EMOJI=1`                                                               |
 | `NO_COLOR`      | 0/1                    | `--no-color`                | `NO_COLOR=1`                                                               |
-| `GO_BINARIES`   | CSV (module[@version]) | go module binary list       | `GO_BINARIES="golang.org/x/tools/gopls,github.com/go-delve/delve/cmd/dlv"` |
+| `GO_BINARIES`   | CSV (module[@version]) | go binary list, instead of detection | `GO_BINARIES="golang.org/x/tools/gopls,github.com/go-delve/delve/cmd/dlv"` |
 | `REPOS_DIR`     | path                   | repos module base directory | `REPOS_DIR=/home/user/projects`                                            |
 | `NODE_NPM_INSTALL_FLAGS` | string (whitespace-separated flags) | extra flags for `npm install -g` | `NODE_NPM_INSTALL_FLAGS="--legacy-peer-deps"` |
+| `REPOS_PATTERNS` | CSV of globs | repos to pull under `REPOS_DIR` (default `aman-*-setup`) | `REPOS_PATTERNS=dotfiles,work/*` |
+| `REPOS_RUN_SCRIPTS` | 0/1 | run `scripts/update.sh` after a pull (default `1`, or `0` with `REPOS_PATTERNS`) | `REPOS_RUN_SCRIPTS=1` |
+| `REQUIRE_MODULES` | CSV | `--require`, for runs that select the module | `REQUIRE_MODULES=brew,node` |
 | `CLAUDE_CHANNEL` | `latest` or `stable` | release channel for the `claude` module (default: the channel set in Claude Code) | `CLAUDE_CHANNEL=latest` |
 | `SKILLS_PROJECT` | 0/1 | also update skills in the current project | `SKILLS_PROJECT=1` |
 | `SKILLS_NPX` | 0/1 | run the skills CLI through `npx` when it is not installed | `SKILLS_NPX=1` |
@@ -313,6 +333,7 @@ Standardized boundaries:
 Closing recap (additive; the boundary and summary lines above are unchanged):
 
 - At `info`/`debug`, a `Results` block (`Results (dry run)` under `--dry-run`) is printed immediately before the `SUMMARY` line: one line per module that ran, in execution order, with a status marker (`✓`/`✗`/`–`, or `ok`/`FAIL`/`skip` with `--no-emoji`), the module name, its duration (omitted for skips), and an optional note. Notes are the skip reason, the module's last error or failed command (`<command> exited <N>`, Unix only), and/or a warning count. On Unix, paths under `$HOME` are shown as `~/...`. Native Windows uses the ASCII markers unless the console encoding is UTF-8.
+- If versions changed, a `Changed (<N>)` block lists them as `<module>: <package> <from> -> <to>`, with `(new)` for a package that was not there before and at most 20 per module below `debug`.
 - If any warnings were emitted, a `Warnings (<N>)` block repeats them as `<module>: <message>` (`updates:` for warnings outside a module). When a skipped module has no explicit skip reason and emitted exactly one warning, that warning is shown on the module's recap line instead.
 - When modules failed, the final line after `ERROR: Completed ...` is `Retry just the failures: re-run the same command with --only <csv>`. Under `--strict`, it is preceded by `Stopped at the first failure (--strict).` Both are human-only and hidden at `--log-level warn` and below.
 - When a run without `--only` skipped every selected module, it warns `no module ran: all <N> selected modules were skipped; if this is a scheduled run, check its PATH` before the recap. The exit code stays `0`.
@@ -354,6 +375,7 @@ When `--json` is active, the log file receives the human-readable stderr output,
 | `UPDATES_ALLOW_NON_DARWIN=1` | unset   | Allow running on unsupported OSes (prints warning)               |
 | `UPDATES_SELF_UPDATE=0`      | `1`     | Disable self-update                                              |
 | `UPDATES_SELF_UPDATED=1`     | unset   | Internal guard: skip a second self-update after successful re-exec/relaunch |
+| `UPDATES_RUN_LOCK_PID`       | unset   | Internal: PID of the run that holds the lock, so scripts it starts can run `updates` |
 | `UPDATES_PROGRESS_INTERVAL`  | `30`    | Internal (tests): seconds between Unix `still running` messages; anything but a positive whole number means `30` |
 | `NO_COLOR=1`                 | unset   | Disable ANSI colors                                              |
 | `CI`                         | unset   | When set, self-update is disabled                                |
@@ -373,13 +395,13 @@ If `UPDATES_SELF_UPDATE_REPO` is set, the CLI **MUST** print an error and exit `
 
 ### 7.2 Module list & platform matrix
 
-Execution order: `brew`, `shell`, `repos`, `linux`, `winget`, `node`, `bun`, `python`, `uv`, `mas`, `pipx`, `rustup`, `claude`, `pi`, `skills`, `mise`, `go`, `macos`.
+Execution order: `brew`, `shell`, `repos`, `linux`, `winget`, `node`, `bun`, `python`, `uv`, `mas`, `pipx`, `rustup`, `gh`, `claude`, `codex`, `opencode`, `cursor`, `pi`, `skills`, `mise`, `go`, `macos`.
 
 | Module   | macOS | Linux | WSL | Windows | Notes |
 | -------- | :---: | :---: | :-: | :-----: | ----- |
 | `brew`   |  Yes  |  Yes  | Yes |   No    | Requires `brew` |
 | `shell`  |  Yes  |  Yes  | Yes |   No    | Requires `git`; updates Oh My Zsh + custom plugins/themes |
-| `repos`  |  Yes  |  Yes  | Yes |   No    | Requires `git`; updates `aman-*-setup` repos under `REPOS_DIR` or `~/GitRepos` |
+| `repos`  |  Yes  |  Yes  | Yes |   No    | Requires `git`; updates repos that match `REPOS_PATTERNS` under `REPOS_DIR` or `~/GitRepos` |
 | `linux`  |  No   |  Yes  | Yes |   No    | Requires a supported package manager + optional `sudo` |
 | `winget` |  No   |  No   | No  |   Yes   | Requires `winget`; default-on on native Windows |
 | `node`   |  Yes  |  Yes  | Yes |   Yes   | Requires `npm`; resolves npm-check-updates per platform |
@@ -389,18 +411,22 @@ Execution order: `brew`, `shell`, `repos`, `linux`, `winget`, `node`, `bun`, `py
 | `mas`    |  Yes  |  No   | No  |   No    | Requires `mas` (opt-in) |
 | `pipx`   |  Yes  |  Yes  | Yes |   Yes   | Requires `pipx` |
 | `rustup` |  Yes  |  Yes  | Yes |   Yes   | Requires `rustup` |
+| `gh`     |  Yes  |  Yes  | Yes |   Yes   | Requires `gh`; upgrades installed extensions |
 | `claude` |  Yes  |  Yes  | Yes |   Yes   | Requires `claude`; runs `claude update` |
+| `codex`  |  Yes  |  Yes  | Yes |   Yes   | Requires `codex`; skipped when a package manager owns it |
+| `opencode` | Yes |  Yes  | Yes |   Yes   | Requires `opencode`; skipped when a package manager owns it |
+| `cursor` |  Yes  |  Yes  | Yes |   Yes   | Requires `cursor-agent`; skipped when a package manager owns it |
 | `pi`     |  Yes  |  Yes  | Yes |   Yes   | Requires `pi`; runs `pi update --all` |
 | `skills` |  Yes  |  Yes  | Yes |   Yes   | Requires `skills` (or `npx` with `SKILLS_NPX=1`); updates global skills |
 | `mise`   |  Yes  |  Yes  | Yes |   No    | Requires `mise` |
-| `go`     |  Yes  |  Yes  | Yes |   Yes   | Requires `go`; binary list from config |
+| `go`     |  Yes  |  Yes  | Yes |   Yes   | Requires `go`; detected or listed binaries |
 | `macos`  |  Yes  |  No   | No  |   No    | Requires `softwareupdate` (opt-in) |
 
-Native Windows default runs auto-select `winget`, `node`, `bun`, `python`, `uv`, `pipx`, `rustup`, `claude`, `pi`, `skills`, and `go` when their backing commands or config are present. `mise` remains deferred on native Windows until installer ownership can be handled safely.
+Native Windows default runs auto-select `winget`, `node`, `bun`, `python`, `uv`, `pipx`, `rustup`, `gh`, `claude`, `codex`, `opencode`, `cursor`, `pi`, `skills`, and `go` when their backing commands or config are present. `mise` remains deferred on native Windows until installer ownership can be handled safely.
 
 ### 7.3 Module execution order
 
-Fixed: `brew` > `shell` > `repos` > `linux` > `winget` > `node` > `bun` > `python` > `uv` > `mas` > `pipx` > `rustup` > `claude` > `pi` > `skills` > `mise` > `go` > `macos`.
+Fixed: `brew` > `shell` > `repos` > `linux` > `winget` > `node` > `bun` > `python` > `uv` > `mas` > `pipx` > `rustup` > `gh` > `claude` > `codex` > `opencode` > `cursor` > `pi` > `skills` > `mise` > `go` > `macos`.
 
 Rationale: platform package managers first (`brew`, `linux`, `winget`), then git-backed local repos, then language/runtime tools, then opt-in system modules last.
 
@@ -417,6 +443,17 @@ User-visible:
 - Skipped modules do not make the overall run fail.
 - Failed modules make the run exit `1`.
 - With `--strict`, the script stops at the first failure.
+
+### 7.5 Installed versions
+
+Before and after a module runs, `updates` lists its installed versions with local, read-only commands and records every package whose version differs, including after a partial failure. The lists are skipped for `--dry-run`, and when nobody would see the result (`--log-level` below `info` without `--json`). `skills`, `winget`, and `macos` have no inventory. A failed listing never affects the module's result.
+
+### 7.6 One run at a time
+
+A run that can change things holds a per-user lock from before self-update until it exits. A second run **MUST** print an error and exit `1` without running modules. `--check`, `--dry-run`, and `--doctor` neither take nor wait for the lock, and a script started by the run that holds it may run `updates`.
+
+- Unix: the directory `run.lock` in the cache directory (§9), with the owner's PID and start time. A lock whose owner no longer runs is replaced. Without a usable cache directory, runs continue without a lock.
+- Native Windows: the named mutex `Global\updates-run-<user SID>`, which Windows releases when its process ends.
 
 ## 8) Module Specifications
 
@@ -454,16 +491,16 @@ Purpose: update common shell customization tooling (Oh My Zsh) and its git-backe
 
 ### 8.3 `repos`
 
-Purpose: update development git repos matching `aman-*-setup` under a base directory.
+Purpose: update development git repos under a base directory.
 
 - Requires: `git`
 - Detection:
   - Base directory from `REPOS_DIR` config key, or defaults to `~/GitRepos`.
-  - Globs `${base}/aman-*-setup` for directories containing `.git`.
+  - Expands each `REPOS_PATTERNS` glob (default `aman-*-setup`) under it and keeps directories containing `.git`.
   - Skips non-existent or non-git directories silently.
 - Uses the same Git preflight and result aggregation as `shell`: detached HEAD, missing upstream, and dirty worktrees warn and skip; diverged histories fail without mutating history.
 - Non-dry-run: `git -C <dir> pull --ff-only` for each detected repo.
-  - If `./scripts/update.sh` exists and is executable in the repo, runs it after a successful pull.
+  - If `./scripts/update.sh` exists and is executable in the repo, runs it after a successful pull. With `REPOS_PATTERNS` set, this needs `REPOS_RUN_SCRIPTS=1`; without it, `REPOS_RUN_SCRIPTS=0` turns it off.
   - Post-pull script failure is a hard repo failure, but remaining repos are still processed.
   - The post-pull script's stdout and stderr stream live to stderr; on failure, the error and closing recap name its exit status and last non-blank output line (terminal escape sequences and control characters stripped, at most 200 bytes, never splitting a UTF-8 character).
 - With `-n`: applies `GIT_TERMINAL_PROMPT=0` to pulls and post-pull actions without changing the caller's environment.
@@ -625,15 +662,14 @@ Purpose: update mise itself and upgrade all installed tool versions.
 
 ### 8.17 `go`
 
-Purpose: update Go binaries from a user-specified list.
+Purpose: update binaries installed with `go install`.
 
 - Requires: `go`
-- Binary list: read from `GO_BINARIES` in `~/.updatesrc` (CSV of `module` or `module@version` entries).
-  - If an entry omits `@version`, it defaults to `@latest` (hands-off).
-- Non-dry-run: `go install <module>@<version>` for each entry.
-- If `GO_BINARIES` is empty or unset:
-  - default runs: skipped (return `2`)
-  - `--only go`: error (return `1`)
+- Detection, when `GO_BINARIES` is unset: `go version -m` on `$GOBIN`, or `bin` in the first `$GOPATH` entry. It includes binaries that `go install <package>@<version>` built, which carry a module checksum. It leaves out ones built from local source, and ones at a commit or prerelease, because `@latest` could downgrade them.
+  - Looks up each module with `go list -m <module>@latest` and runs `go install <package>@latest` only when that is newer, keeping the binary's `-tags`.
+  - A module whose newest version cannot be found fails the module; the others are still updated.
+- `GO_BINARIES`: CSV of `package` or `package@version`, `@latest` when omitted. Each entry is installed on every run, and detection is off.
+- With nothing to update, default runs skip and `--only go` fails.
 - Side effects: rebuilds and installs Go binaries to `$GOBIN` or `$GOPATH/bin`.
 
 ### 8.18 `macos`
@@ -644,6 +680,21 @@ Purpose: list available macOS software updates.
 - Requires: `softwareupdate`
 - Non-dry-run: `softwareupdate -l`
 - Side effects: lists updates only (does not install).
+
+### 8.19 `gh`
+
+Purpose: upgrade GitHub CLI extensions; `gh` itself belongs to its package manager.
+
+- Requires: `gh`. Default runs skip when `gh extension list` fails, for example because `gh` is not signed in, or lists nothing.
+- Non-dry-run: `gh extension upgrade --all`
+
+### 8.20 `codex`, `opencode`, `cursor`
+
+Purpose: update AI coding CLIs that a package manager does not own.
+
+- Non-dry-run: `codex update`, `opencode upgrade`, `cursor-agent update`
+- Skips when the command's real path belongs to a package manager (npm, Bun, pnpm, Homebrew, mise, the system's; on Windows also Scoop, winget, and Chocolatey), because that manager updates it. The path of a wrapper script says nothing, so its tool's updater decides.
+- `codex update` failing with "Could not detect the Codex installation method" is a skip.
 
 ## 9) Self-Update
 
@@ -885,7 +936,7 @@ The Unix Bash entrypoint uses navigable section markers for organization:
 grep '^# SECTION:' updates
 ```
 
-Sections: globals, output, colors, platform, registry, utilities, self-update, cli, selection, modules, runner.
+Sections: globals, output, colors, platform, registry, utilities, self-update, doctor, cli, selection, modules, versions, runner.
 
 Native Windows uses:
 
@@ -930,6 +981,10 @@ The Unix `updates` script exceeds the project's 500-line guideline. This is an i
 | 2026-04-26 | Windows uses receipt-gated standalone self-update                 | Delegate to package managers         | Avoids overwriting unknown installs; first-party ownership  | Manual copies and non-official layouts skip self-update                                  |
 | 2026-04-26 | Immutable releases + asset digests required for runtime updates   | SHA256 only                          | Stronger supply-chain guarantees without adding local deps  | Release pipeline must verify/publish in a stricter order                                 |
 | 2026-11-11 | Last `--only` wins; empty `--only`/`--skip`/`--log-file` exit `2` (v2.3.0) | Keep accumulating; ship in 3.0.0 | Neither behavior was documented; the change can only run fewer modules; invalid values already exit `2` (§3.1, §3.2); rule recorded in §3.7 | Minor release; CHANGELOG gives migration advice (`--only a,b`) |
+| 2026-12-23 | `--check` is a separate mode with exit `3` (v2.4.0)              | Network queries in `--dry-run`; exit `0` with output only | `--dry-run` stays fast, offline, and exact about commands; scripts need to tell "updates" from "failed" | New exit code, only with a new flag |
+| 2026-12-23 | Changes come from comparing inventories (v2.4.0)                 | Parse each tool's upgrade output     | Local lists are stable and also show dependencies and partial failures | Two extra local queries per module |
+| 2026-12-23 | Detect Go binaries from embedded build info (v2.4.0)             | Keep `GO_BINARIES` only (2026-02-07) | `go version -m` gives the package path and a checksum, so nothing is guessed | `GO_BINARIES` becomes optional |
+| 2026-12-23 | A second run fails instead of waiting (v2.4.0)                   | Queue it; exit `0`                   | A stuck run would otherwise pile up scheduled ones unnoticed | Schedulers see exit `1` |
 | 2026-12-23 | `claude` follows the user's channel; `CLAUDE_CHANNEL` overrides (v2.3.1) | Keep `claude install latest` | Respects a deliberate `stable` choice and package-manager installs | Reverses the v2.2.1 default; one config key restores it |
 | 2026-12-23 | `skills` updates global skills through an installed CLI only (v2.3.1) | Keep project scope and the `npx` fallback on | A machine-wide run should not edit the current project or download a tool nobody installed | `SKILLS_PROJECT=1` and `SKILLS_NPX=1` restore both |
 | 2026-12-23 | Self-update keeps using `sudo` for system-wide installs (v2.3.1) | Warn and ask for a manual update | The tool exists to remove manual update steps | The new copy is tested before it replaces the old one |
@@ -957,4 +1012,3 @@ The Unix `updates` script exceeds the project's 500-line guideline. This is an i
 | `uv self update`, `bun upgrade`, or `winget upgrade` changes behavior     | Low        | Medium | Pin to known-good behavior; skip gracefully on failure                   |
 | Release published without required immutability/digests/assets            | Low        | High   | Draft-upload-verify-publish flow; post-publish `gh release verify` gates |
 | JSONL format changes needed post-2.0                                      | Low        | High   | Design events to be additive; consumers ignore unknown fields            |
-| Go module is low-value (few users maintain GO_BINARIES list)              | Medium     | Low    | Module is opt-in by nature; low maintenance cost                         |

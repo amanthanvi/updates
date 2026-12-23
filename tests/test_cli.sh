@@ -3033,7 +3033,9 @@ progress_run() {
 	shift 2
 	: >"${progress_dir}/${name}.stdin"
 	: >"${progress_dir}/${name}.checks"
-	env PATH="${progress_bin}:${PATH}" UPDATES_PROGRESS_INTERVAL=1 UPDATES_ALLOW_NON_DARWIN=1 \
+	# Each run has its own cache directory: they overlap, and one lock would
+	# let only the first of them start.
+	env PATH="${progress_bin}:${PATH}" XDG_CACHE_HOME="${progress_dir}/${name}.cache" UPDATES_PROGRESS_INTERVAL=1 UPDATES_ALLOW_NON_DARWIN=1 \
 		STTY_STUB_STDIN="${progress_dir}/${name}.stdin" STTY_STUB_LOG="${progress_dir}/${name}.checks" \
 		BREW_STUB_CHECKS="$checks" "$@" \
 		"$SCRIPT" --only brew --no-emoji --no-color <"${progress_dir}/${name}.stdin" >"${progress_dir}/${name}.out" 2>&1
@@ -3240,13 +3242,13 @@ finish()
 PY
 # With the terminal on stdin, with only the controlling terminal, and as a
 # background job while the shell's prompt holds the terminal.
-PATH="${pty_dir}/bin:${PATH}" UPDATES_PROGRESS_INTERVAL=1 UPDATES_ALLOW_NON_DARWIN=1 \
+XDG_CACHE_HOME="${pty_dir}/cache1" PATH="${pty_dir}/bin:${PATH}" UPDATES_PROGRESS_INTERVAL=1 UPDATES_ALLOW_NON_DARWIN=1 \
 	"$SYSTEM_PYTHON3" -I "${pty_dir}/drive.py" "$SCRIPT" --only brew --no-emoji --no-color &
 pty_stdin=$!
-PATH="${pty_dir}/bin:${PATH}" UPDATES_PROGRESS_INTERVAL=1 UPDATES_ALLOW_NON_DARWIN=1 PTY_STDIN_NULL=1 \
+XDG_CACHE_HOME="${pty_dir}/cache2" PATH="${pty_dir}/bin:${PATH}" UPDATES_PROGRESS_INTERVAL=1 UPDATES_ALLOW_NON_DARWIN=1 PTY_STDIN_NULL=1 \
 	"$SYSTEM_PYTHON3" -I "${pty_dir}/drive.py" "$SCRIPT" --only brew --no-emoji --no-color &
 pty_tty_only=$!
-PATH="${pty_dir}/background-bin:${PATH}" UPDATES_PROGRESS_INTERVAL=1 UPDATES_ALLOW_NON_DARWIN=1 \
+XDG_CACHE_HOME="${pty_dir}/cache3" PATH="${pty_dir}/background-bin:${PATH}" UPDATES_PROGRESS_INTERVAL=1 UPDATES_ALLOW_NON_DARWIN=1 \
 	PTY_BACKGROUND_LOG="${pty_dir}/background.log" \
 	"$SYSTEM_PYTHON3" -I "${pty_dir}/drive.py" "$SCRIPT" --only brew --no-emoji --no-color &
 pty_background=$!
@@ -3635,6 +3637,91 @@ fi
 
 UPDATES_TEST_CASE
 
+run_test "only one run changes things at a time" <<'UPDATES_TEST_CASE'
+lock_bin="${tmp_dir}/lock-bin"
+lock_cache="${tmp_dir}/lock-cache"
+lock_dir="${lock_cache}/updates/run.lock"
+mkdir -p "$lock_bin"
+write_stub_to_dir "$lock_bin" uname 'echo Darwin'
+# shellcheck disable=SC2016
+write_stub_to_dir "$lock_bin" brew 'echo "brew $*" >>"$CALL_LOG"
+[ "$1" = update ] || exit 0
+[ -z "${LOCK_NESTED:-}" ] || "$LOCK_NESTED" --only brew --dry-run >/dev/null 2>&1
+[ -z "${LOCK_NESTED:-}" ] || LOCK_NESTED= "$LOCK_NESTED" --only brew --no-color >"$LOCK_NESTED_OUT" 2>&1
+[ -z "${LOCK_HOLD:-}" ] || { touch "$LOCK_HOLD.ready"; while [ ! -e "$LOCK_HOLD.go" ]; do sleep 0.05; done; }'
+run_lock() { env XDG_CACHE_HOME="$lock_cache" PATH="${lock_bin}:${BASE_PATH}" "$@"; }
+: >"$CALL_LOG"
+run_lock LOCK_HOLD="${tmp_dir}/hold" "$SCRIPT" --only brew --no-color >/dev/null 2>&1 &
+holder=$!
+until [ -e "${tmp_dir}/hold.ready" ]; do sleep 0.05; done
+: >"$CALL_LOG"
+rc=0
+out="$(run_lock "$SCRIPT" --only brew --json --no-color 2>/dev/null)" || rc=$?
+[ "$rc" -eq 1 ]
+grep -q '"event":"error".*another updates run is in progress (PID [0-9]*); try again when it finishes' <<<"$out"
+[ ! -s "$CALL_LOG" ]
+# Modes that change nothing do not wait for a turn.
+run_lock "$SCRIPT" --only brew --dry-run --no-color >/dev/null 2>&1
+touch "${tmp_dir}/hold.go"
+wait "$holder"
+[ ! -e "$lock_dir" ]
+
+# A lock whose run was killed, or whose PID now belongs to another process, is
+# cleared.
+for owner in '99999999 Thu Jan  1 00:00:00 1970' "$$ Thu Jan  1 00:00:00 1970" ''; do
+	mkdir -p "$lock_dir"
+	printf '%s\n' "$owner" >"${lock_dir}/owner"
+	run_lock "$SCRIPT" --only brew --no-color >/dev/null 2>&1
+	[ ! -e "$lock_dir" ]
+done
+
+# A script that a run started may run updates itself.
+run_lock LOCK_NESTED="$SCRIPT" LOCK_NESTED_OUT="${tmp_dir}/nested.out" "$SCRIPT" --only brew --no-color >/dev/null 2>&1
+grep -q '^==> brew END (OK)' "${tmp_dir}/nested.out"
+[ ! -e "$lock_dir" ]
+
+# A cache directory that cannot be made does not stop a run.
+: >"${tmp_dir}/not-a-directory"
+env XDG_CACHE_HOME="${tmp_dir}/not-a-directory" PATH="${lock_bin}:${BASE_PATH}" "$SCRIPT" --only brew --no-color >/dev/null 2>&1
+
+UPDATES_TEST_CASE
+
+run_test "--require fails a run whose module is skipped" <<'UPDATES_TEST_CASE'
+require_home="${tmp_dir}/home-require"
+require_bin="${tmp_dir}/require-bin"
+mkdir -p "$require_home" "$require_bin"
+write_stub_to_dir "$require_bin" uname 'echo Darwin'
+write_stub_to_dir "$require_bin" rustup ':'
+# Skip every other module, so the test never reaches a real tool.
+require_skip="brew,shell,repos,linux,winget,node,bun,python,uv,gh,claude,codex,opencode,cursor,pi,skills,go,macos"
+run_require() { HOME="$require_home" PATH="${require_bin}:${BASE_PATH}" "$SCRIPT" --no-color --no-emoji --skip "$require_skip" "$@" 2>&1; }
+run_require --require rustup >/dev/null
+rc=0
+out="$(run_require --require pipx,rustup --require mise)" || rc=$?
+[ "$rc" -eq 1 ]
+grep -q '^ERROR: pipx: required, but skipped: pipx not found$' <<<"$out"
+grep -q '^==> SUMMARY ok=1 .* fail=2 .*failures=pipx,mise$' <<<"$out"
+rc=0
+out="$(run_require --check --require pipx)" || rc=$?
+[ "$rc" -eq 1 ]
+grep -q '^  pipx      failed (required, but skipped: pipx not found)$' <<<"$out"
+# Contradictions and unknown names are usage errors.
+for args in '--require nope' '--require mas' '--require pipx --skip pipx' '--require linux' '--require'; do
+	rc=0
+	# shellcheck disable=SC2086
+	run_require $args >/dev/null || rc=$?
+	[ "$rc" -eq 2 ]
+done
+# In the config, it applies to runs that select the module.
+echo 'REQUIRE_MODULES=pipx' >"${require_home}/.updatesrc"
+if run_require >/dev/null; then
+	echo "Expected REQUIRE_MODULES to fail a run without pipx" >&2
+	exit 1
+fi
+run_require --only rustup >/dev/null
+
+UPDATES_TEST_CASE
+
 run_test "a run where every module is skipped says so" <<'UPDATES_TEST_CASE'
 all_skipped_args=(--skip "brew,shell,repos,linux,winget,node,bun,python,uv,mas,pipx,rustup,gh,claude,codex,opencode,cursor,pi,skills,mise,macos" --no-emoji --no-color)
 out="$("$SCRIPT" "${all_skipped_args[@]}" 2>&1)"
@@ -3704,7 +3791,10 @@ out="$(SU_INSTALL_DIR="${su_dir}/install" "${su_env[@]}" "$su_script" --only bre
 grep -q 'self-update downloaded script does not run' <<<"$out"
 [ "$("$su_script" --version)" = "$SELF_UPDATE_CURRENT_TEST_VERSION" ]
 [ "$(ls "${su_dir}/install")" = updates ]
-[ "$(cat "$CALL_LOG")" = "$(printf 'brew update\nbrew upgrade --formula\nbrew cleanup')" ]
+if grep -q '^sudo' "$CALL_LOG"; then
+	echo "Expected no sudo for a script that does not run" >&2
+	exit 1
+fi
 
 # Ctrl+C at the sudo prompt stops the run.
 restore_old_version
@@ -3722,6 +3812,18 @@ run_test "Unix self-update works when started as a bare file name" <<'UPDATES_TE
 setup_self_update_case bare-name
 (cd "${su_dir}/install" && "${su_env[@]}" /bin/bash updates --only brew --no-color >/dev/null 2>&1)
 [ "$("$su_script" --version)" = "$SELF_UPDATE_NEXT_TEST_VERSION" ]
+
+UPDATES_TEST_CASE
+
+run_test "a self-updated run keeps and releases its lock" <<'UPDATES_TEST_CASE'
+setup_self_update_case lock
+# shellcheck disable=SC2016
+write_stub_to_dir "${su_dir}/bin" brew 'cat "$XDG_CACHE_HOME/updates/run.lock/owner" >>"$CALL_LOG"'
+: >"$CALL_LOG"
+"${su_env[@]}" "$su_script" --only brew --no-color >/dev/null 2>&1
+[ "$("$su_script" --version)" = "$SELF_UPDATE_NEXT_TEST_VERSION" ]
+[ -s "$CALL_LOG" ]
+[ ! -e "${su_dir}/xdg/updates/run.lock" ]
 
 UPDATES_TEST_CASE
 
