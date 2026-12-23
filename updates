@@ -782,15 +782,16 @@ command_remove_temp() {
 # nothing when it has none.
 terminal_job() {
 	local groups="" tpgid="" pgid=""
-	if { read -r groups <"/proc/$$/stat"; } 2>/dev/null; then
+	groups="$(ps -o tpgid= -o pgid= -p "$$" 2>/dev/null)" || groups=""
+	if [ -z "$groups" ] && { read -r groups <"/proc/$$/stat"; } 2>/dev/null; then
 		# On Linux ps can be missing, or be a BusyBox that cannot tell. After
 		# the command name: state, parent, group, session, terminal, and the
 		# group in the terminal's foreground.
 		read -r _ _ pgid _ _ tpgid _ <<<"${groups##*) }" || true
-	else
-		groups="$(ps -o tpgid= -o pgid= -p "$$" 2>/dev/null)" || return 0
-		read -r tpgid pgid <<<"$groups" || true
+		groups="${tpgid} ${pgid}"
 	fi
+	[ -n "$groups" ] || return 0
+	read -r tpgid pgid <<<"$groups" || true
 	# Accept only two positive group IDs; no terminal shows as 0 or -1.
 	case "${tpgid}:${pgid}" in
 	[1-9]*:[1-9]*) ;;
