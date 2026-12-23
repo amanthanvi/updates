@@ -7,8 +7,35 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Added
+
+- `CLAUDE_CHANNEL=latest` or `stable` in `~/.updatesrc` makes the `claude` module install that release channel.
+- `SKILLS_PROJECT=1` and `SKILLS_NPX=1` in `~/.updatesrc` turn on project-scope skill updates and running the skills CLI through `npx`.
+- A run without `--only` in which every module was skipped now ends with a warning to check `PATH`. The exit code is still `0`.
+
+### Changed
+
+- `claude` runs `claude update` instead of `claude install latest`, so it follows the release channel chosen in Claude Code and updates package-manager installs through their package manager. For the v2.2.1 behavior, set `CLAUDE_CHANNEL=latest`.
+- `skills` updates only global skills, and only through an installed `skills` command. It no longer edits the project in the current directory or downloads the CLI through `npx` unless you turn those on (see Added).
+- `python` skips when a virtual environment is active, instead of upgrading every package in that project's environment. Deactivate it to upgrade global packages.
+
 ### Fixed
 
+- `--log-file` no longer accepts an option as its path. `updates --log-file --dry-run` used to log to a file named `--dry-run` and run real updates; it is now a usage error (exit `2`). Use `./--name` for a file that really starts with `--`.
+- `uv` and `mise` no longer fail when a package manager installed the tool and it refuses to update itself, and any other self-update failure no longer stops the tools it manages from being upgraded.
+- `mas` under `--non-interactive` fails with an explanation instead of asking for a password when App Store updates are waiting.
+- `zypper` works under `--non-interactive`: the option used to be placed where zypper rejects it, so every such run failed. Runs that finish but ask for a restart, or that skip a repository, now succeed with a warning.
+- Self-update of a system-wide install tests the new copy before it replaces the old one. It also no longer replaces a newer version that another run installed in the meantime, and Ctrl+C during its download cleans up.
+- `--json` escapes every control character, so a color code in a message no longer makes the line invalid JSON.
+- A background process started by a tool no longer keeps a pipeline such as `updates | tee log` open after `updates` exits.
+- New `pip check` problems are no longer reported as pre-existing when the check before the upgrade failed without listing any.
+- `--parallel` and `PARALLEL` accept `1` to `999`. A number too large for the shell used to make the `python` module wait forever.
+- An exported `CDPATH` no longer sends a relative `REPOS_DIR` to another directory.
+- Native Windows: `--only`, `--skip`, and `SKIP_MODULES` match module names in any case. `--skip WINGET` used to be accepted and then ignored.
+- Native Windows: `winget` exit codes for "nothing to upgrade" and "restart to finish" no longer count as failures, and other failures show the code.
+- Native Windows: a tool that cannot start fails only its own module instead of ending the whole run.
+- Native Windows: `go` and `python` keep going after one package fails, as on macOS and Linux.
+- Native Windows: reinstalling or self-updating to the same version repairs a damaged payload instead of keeping it, and a new version that cannot start is rolled back to the one that was running.
 - On macOS and Linux, an argument after `--` is now a usage error (exit `2`), as the CLI contract already required, instead of being silently ignored: `updates -- --dry-run` used to run real updates. A trailing `--` is still accepted.
 - The native Windows bootstrap (`updates.ps1`) no longer lets PowerShell consume `--` or claim arguments such as `-o` and `-Verbose`, so `updates -- --dry-run` is a usage error rather than a dry run, `updates --dry-run --` works, and `-o` is reported as an unknown option. Self-update does not replace `updates.ps1` or `updates.cmd`, so existing installs get this fix by re-running `install-windows.ps1`.
 - After a native Windows self-update, the restarted run's output is shown and its exit code is returned. Previously its standard output was swallowed and the command then failed with `payload launch failed`. The restart also no longer goes through `cmd.exe`, so arguments containing `&`, `%`, `^`, quotes, or a trailing backslash reach it unchanged. The self-update *to* this release is still restarted by the old code, so that one run can end with `payload launch failed` even though the update was applied.

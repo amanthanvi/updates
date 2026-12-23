@@ -126,7 +126,7 @@ Output:
 - `--json`: emit JSONL events to stdout; human-readable output goes to stderr.
 - `--no-emoji`: disable emoji in output.
 - `--no-color`: disable ANSI colors.
-- `--log-file <path>`: append all output to a log file (colors disabled in file); the path must be non-empty.
+- `--log-file <path>`: append all output to a log file (colors disabled in file); the path must be non-empty and must not be an option (see §3.7).
 
 Self-update:
 
@@ -158,7 +158,7 @@ Module presets:
 Python:
 
 - `--pip-force`: bypass the guarded user-site fallback in PEP 668 environments and pass `--break-system-packages` to `pip` system-scope installs (unsafe).
-- `--parallel <N>`: parallelism for non-guarded Bash pip upgrades (default `4`, minimum `1`). Native Windows rejects the CLI flag and warns+ignores `PARALLEL` in config.
+- `--parallel <N>`: parallelism for non-guarded Bash pip upgrades (default `4`, from `1` to `999`). Native Windows rejects the CLI flag and warns+ignores `PARALLEL` in config.
 
 **Deprecated flags (accepted with WARN in 0.9.0; removed in 1.0.0):**
 
@@ -212,10 +212,10 @@ Module lists are parsed from a **single argument**:
 - CSV is recommended: `--only brew,node`
 - Whitespace inside the argument is supported, but must be quoted: `--only "brew node"`
 
-If `--only`/`--skip` includes an unknown module, the CLI **MUST** exit with code `2`.
+If `--only`/`--skip` includes an unknown module, the CLI **MUST** exit with code `2`. Names are lowercase; native Windows also accepts them in any case.
 If `--only` includes a module that is not supported on the current platform, the CLI **MUST** exit with code `2`.
 
-Repeated `--only` flags do not accumulate: the last one wins and replaces any earlier list, so appending the retry hint's `--only <csv>` reruns just those modules. An `--only` or `--skip` value that names no modules (for example `--only ""` or `--skip " , "`) **MUST** exit with code `2`, as must an empty `--log-file` path. Repeated `--skip` flags accumulate.
+Repeated `--only` flags do not accumulate: the last one wins and replaces any earlier list, so appending the retry hint's `--only <csv>` reruns just those modules. An `--only` or `--skip` value that names no modules (for example `--only ""` or `--skip " , "`) **MUST** exit with code `2`, as must an empty `--log-file` path, or one that starts with `--` or is `-n` or `-h`: that is a forgotten path, not a file name (`./--name` still works). Repeated `--skip` flags accumulate.
 
 Precedence: `--skip` overrides `--only`.
 
@@ -239,7 +239,7 @@ When `--json` is passed:
 | `doctor_check` | `event`, `check`, `status` (`ok`\|`warn`\|`fail`), `message`, `timestamp` | A doctor check completes                       |
 | `doctor_summary` | `event`, `ok`, `warn`, `fail`, `timestamp`                              | Doctor completes                               |
 
-`timestamp` is ISO 8601 UTC (e.g. `2026-02-07T12:00:00Z`).
+Control characters in strings are escaped, so every line is valid JSON. `timestamp` is ISO 8601 UTC (e.g. `2026-02-07T12:00:00Z`).
 
 Modules that cannot parse upgrade details (e.g., `brew`, `rustup`) emit `module_start`/`module_end` but no `upgrade` events. The `upgrade` event is best-effort for modules where output is parseable (e.g., `node`, `python`, `uv`).
 
@@ -273,6 +273,9 @@ The file is skipped if it does not exist. Pass `--no-config` to ignore it entire
 | `GO_BINARIES`   | CSV (module[@version]) | go module binary list       | `GO_BINARIES="golang.org/x/tools/gopls,github.com/go-delve/delve/cmd/dlv"` |
 | `REPOS_DIR`     | path                   | repos module base directory | `REPOS_DIR=/home/user/projects`                                            |
 | `NODE_NPM_INSTALL_FLAGS` | string (whitespace-separated flags) | extra flags for `npm install -g` | `NODE_NPM_INSTALL_FLAGS="--legacy-peer-deps"` |
+| `CLAUDE_CHANNEL` | `latest` or `stable` | release channel for the `claude` module (default: the channel set in Claude Code) | `CLAUDE_CHANNEL=latest` |
+| `SKILLS_PROJECT` | 0/1 | also update skills in the current project | `SKILLS_PROJECT=1` |
+| `SKILLS_NPX` | 0/1 | run the skills CLI through `npx` when it is not installed | `SKILLS_NPX=1` |
 
 Unknown keys are silently ignored (forward compatibility).
 
@@ -312,6 +315,7 @@ Closing recap (additive; the boundary and summary lines above are unchanged):
 - At `info`/`debug`, a `Results` block (`Results (dry run)` under `--dry-run`) is printed immediately before the `SUMMARY` line: one line per module that ran, in execution order, with a status marker (`✓`/`✗`/`–`, or `ok`/`FAIL`/`skip` with `--no-emoji`), the module name, its duration (omitted for skips), and an optional note. Notes are the skip reason, the module's last error or failed command (`<command> exited <N>`, Unix only), and/or a warning count. On Unix, paths under `$HOME` are shown as `~/...`. Native Windows uses the ASCII markers unless the console encoding is UTF-8.
 - If any warnings were emitted, a `Warnings (<N>)` block repeats them as `<module>: <message>` (`updates:` for warnings outside a module). When a skipped module has no explicit skip reason and emitted exactly one warning, that warning is shown on the module's recap line instead.
 - When modules failed, the final line after `ERROR: Completed ...` is `Retry just the failures: re-run the same command with --only <csv>`. Under `--strict`, it is preceded by `Stopped at the first failure (--strict).` Both are human-only and hidden at `--log-level warn` and below.
+- When a run without `--only` skipped every selected module, it warns `no module ran: all <N> selected modules were skipped; if this is a scheduled run, check its PATH` before the recap. The exit code stays `0`.
 - The recap goes to the human stream (stderr under `--json`) and never to JSONL.
 
 ### 5.2 JSONL event stream contract
@@ -330,7 +334,8 @@ When `--json` is active, the log file receives the human-readable stderr output,
 
 ### 5.4 Unix command execution and cancellation
 
-- Shared Bash 3.2-compatible execution and capture helpers preserve command exit statuses and foreground interactive stdin.
+- Shared Bash 3.2-compatible execution and capture helpers preserve command exit statuses and foreground interactive stdin. Commands do not inherit the script's private file descriptors, so a process a tool leaves running does not hold a caller's pipeline open.
+- An inherited `CDPATH` is ignored.
 - SIGINT/SIGTERM interrupt waits, terminate and reap owned children and output helpers, clean temporary resources, and exit `130`/`143`, respectively. No later module runs after cancellation; cleanup never uses broad process-name kills.
 - Long installations continue until completion or cancellation; no automatic installation timeout is added. Cancellation does not roll back changes already made by an underlying tool.
 
@@ -383,9 +388,9 @@ Execution order: `brew`, `shell`, `repos`, `linux`, `winget`, `node`, `bun`, `py
 | `mas`    |  Yes  |  No   | No  |   No    | Requires `mas` (opt-in) |
 | `pipx`   |  Yes  |  Yes  | Yes |   Yes   | Requires `pipx` |
 | `rustup` |  Yes  |  Yes  | Yes |   Yes   | Requires `rustup` |
-| `claude` |  Yes  |  Yes  | Yes |   Yes   | Requires `claude`; runs `claude install latest` |
+| `claude` |  Yes  |  Yes  | Yes |   Yes   | Requires `claude`; runs `claude update` |
 | `pi`     |  Yes  |  Yes  | Yes |   Yes   | Requires `pi`; runs `pi update --all` |
-| `skills` |  Yes  |  Yes  | Yes |   Yes   | Requires `skills` or `npx`; runs `skills update` for project + global scopes |
+| `skills` |  Yes  |  Yes  | Yes |   Yes   | Requires `skills` (or `npx` with `SKILLS_NPX=1`); updates global skills |
 | `mise`   |  Yes  |  Yes  | Yes |   No    | Requires `mise` |
 | `go`     |  Yes  |  Yes  | Yes |   Yes   | Requires `go`; binary list from config |
 | `macos`  |  Yes  |  No   | No  |   No    | Requires `softwareupdate` (opt-in) |
@@ -474,7 +479,7 @@ Purpose: upgrade Linux system packages using the host distro package manager.
   - `dnf`: `dnf upgrade [-y]`
   - `yum`: `yum update [-y]`
   - `pacman`: `pacman -Syu [--noconfirm]`
-  - `zypper`: `zypper refresh [--non-interactive]` + `zypper update [--non-interactive]`
+  - `zypper`: `zypper [--non-interactive] refresh` + `zypper [--non-interactive] update`. Exit codes `102` (restart the computer), `103` (run again), and `106` (repositories skipped) succeed with a warning.
   - `apk`: `apk update` + `apk upgrade`
 - Side effects: upgrades OS-managed packages.
 
@@ -485,6 +490,7 @@ Purpose: upgrade installed Windows packages and applications via Windows Package
 - Runs only on native Windows.
 - Requires: `winget`
 - Non-dry-run: `winget upgrade --all --silent --accept-source-agreements --accept-package-agreements`
+- Exit codes `0x8A150014` and `0x8A15002B` (nothing to upgrade) succeed; `0x8A150109` and `0x8A15010B` (restart to finish) succeed with a warning; any other non-zero code fails and is shown in the error.
 - `--dry-run`: prints the command that would run; no package-manager preview parsing is required.
 - Side effects: upgrades winget-managed packages/apps.
 
@@ -526,12 +532,13 @@ Purpose: upgrade Bun global packages and, when safe, the Bun CLI itself.
 Purpose: upgrade global Python packages with `pip`.
 
 - Requires: a resolved Python launcher with a working `pip` module. Resolution order is `py -3`, then `python`, then `python3`.
+- Skips, also under `--only`, `--dry-run`, and `--pip-force`, when the interpreter runs in a virtual environment (`sys.prefix` differs from `sys.base_prefix`): that belongs to a project, not to the machine.
 - PEP 668 detection: if externally-managed, Bash defaults to guarded `--user` scope; native Windows defaults to `--user` scope.
 - `--pip-force`: skips the guarded user-site fallback and passes `--break-system-packages` to system-scope pip installs.
 - Non-dry-run:
   - Bash implementation, normal or `--pip-force`: `<launcher> -m pip list --outdated --format=json [--user]`, then `<launcher> -m pip install -U <pkg>` in parallel batches of `--parallel <N>`.
-  - Bash implementation, externally-managed default: `<launcher> -m pip list --outdated --format=json --user`, then per-package `pip install -U --user [--break-system-packages if supported] --only-binary=:all: --dry-run --report <report> <pkg>` guard checks. If pip lacks `--dry-run --report`, this path errors under `--only` and skips otherwise. Packages are skipped if the report would install packages absent from the user site, use source distributions, or violate installed/planned dependency requirements. The safe subset is checked again in one combined dry-run, installed in one wheel-only user-site transaction only if that combined plan is safe, then `pip check` runs. If post-install `pip check` failures were already present before install, the guarded path warns instead of failing on the pre-existing environment issue.
-  - Native Windows PowerShell implementation: same discovery/install flow as the normal path, but upgrades run sequentially and `--parallel <N>` is rejected.
+  - Bash implementation, externally-managed default: `<launcher> -m pip list --outdated --format=json --user`, then per-package `pip install -U --user [--break-system-packages if supported] --only-binary=:all: --dry-run --report <report> <pkg>` guard checks. If pip lacks `--dry-run --report`, this path errors under `--only` and skips otherwise. Packages are skipped if the report would install packages absent from the user site, use source distributions, or violate installed/planned dependency requirements. The safe subset is checked again in one combined dry-run, installed in one wheel-only user-site transaction only if that combined plan is safe, then `pip check` runs. If post-install `pip check` failures were already present before install, the guarded path warns instead of failing on the pre-existing environment issue; a problem that the earlier check did not list is new and fails.
+  - Native Windows PowerShell implementation: same discovery/install flow as the normal path, but upgrades run sequentially, continue after one package fails, and `--parallel <N>` is rejected.
 - With `-n`: disables pip input, including Unix discovery and planning calls. Unix background pip installations always disable input, even without `-n`; foreground interactive commands retain input otherwise.
 - On Unix, guarded pip installation output streams live. Parallel workers retain separate package logs, identify active packages, and replay each package log when that worker completes, preserving its exit status.
 - Side effects: upgrades Python packages; does not upgrade the Python interpreter itself.
@@ -545,6 +552,7 @@ Purpose: update the `uv` tool itself and all uv-managed tools.
   - `uv self update` on macOS/Linux/WSL
   - `uv self update` on Windows only when `uv` appears standalone-installed
   - `uv tool upgrade --all`
+- When a package manager installed uv, its refusal to update itself is logged and is not a failure. Any other self-update failure fails the module, but the tools are still upgraded.
 - Side effects: updates uv binary and all uv-installed tools.
 
 ### 8.10 `mas`
@@ -554,6 +562,7 @@ Purpose: upgrade Mac App Store apps.
 - Disabled by default (enable with `--mas-upgrade`, `--full`, or `--only mas`).
 - Requires: `mas`
 - Non-dry-run: `mas upgrade`
+- mas 4 and later run `sudo` themselves to install an update. With `-n`, when `sudo -n true` fails and `mas outdated` lists updates, the module fails with an explanation instead of letting that `sudo` ask for a password.
 - Side effects: upgrades App Store apps.
 
 ### 8.11 `pipx`
@@ -574,11 +583,12 @@ Purpose: update Rust toolchains.
 
 ### 8.13 `claude`
 
-Purpose: update the Claude Code CLI to the latest release channel.
+Purpose: update the Claude Code CLI.
 
 - Requires: `claude`
-- Non-dry-run: `claude install latest`
-- Side effects: installs/updates the Claude Code native build on the latest channel.
+- Non-dry-run: `claude update`, which follows the release channel set in Claude Code and updates package-manager installs through their package manager.
+- With `CLAUDE_CHANNEL=latest` or `stable`: `claude install <channel>`, which installs the native build on that channel.
+- Side effects: updates Claude Code.
 
 ### 8.14 `pi`
 
@@ -590,19 +600,15 @@ Purpose: update the `pi` AI coding CLI and its installed extensions (pinned sour
 
 ### 8.15 `skills`
 
-Purpose: update agent skills in the caller's current project directory and global scope. This does not scan other projects on the machine.
+Purpose: update globally installed agent skills and, optionally, those of the project in the current directory. This does not scan other projects on the machine.
 
-- Requires: the `skills` CLI (`npx skills`), or `npx` as a fallback adapter.
-  - Resolution order: a direct `skills` command on `PATH` first, then `npx --yes skills`.
-  - If neither is available, default runs log and skip; explicit `--only skills` fails.
-- Scope: runs `skills update --project --global`, which the skills CLI resolves to its interactive "Both" scope without prompting.
-- Working directory: preserve the caller's directory on Bash and native Windows, including when using the `npx` fallback; never substitute the `updates` installation directory.
-- Non-dry-run:
-  - Bash: `<skills|npx --yes skills> update --project --global [--yes]`
-  - Native Windows: `skills update --project --global` or `npx --yes skills update --project --global`
-- With `-n` / `--non-interactive`: appends `--yes` so upstream-deletion prompts inside the skills CLI are skipped gracefully.
+- Requires: an installed `skills` command. With `SKILLS_NPX=1`, `npx --yes skills` is used when it is missing.
+  - Without either, default runs log and skip; explicit `--only skills` fails.
+- Non-dry-run: `skills update --global [--yes]`, or `skills update --project --global [--yes]` with `SKILLS_PROJECT=1`.
+- Working directory: preserve the caller's directory on Bash and native Windows; never substitute the `updates` installation directory.
+- With `-n` / `--non-interactive`: appends `--yes` so prompts inside the skills CLI are skipped.
 - Dry run: prints the resolved command; executes nothing.
-- Side effects: refreshes project-scoped and globally tracked skills from their recorded sources (local/node_modules-sourced skills are skipped by the skills CLI itself).
+- Side effects: refreshes tracked skills from their recorded sources (local/node_modules-sourced skills are skipped by the skills CLI itself).
 
 ### 8.16 `mise`
 
@@ -610,8 +616,9 @@ Purpose: update mise itself and upgrade all installed tool versions.
 
 - Requires: `mise`
 - Non-dry-run commands:
-  - `mise self-update`
+  - `mise self-update` (with `--yes` under `-n`)
   - `mise upgrade`
+- When `mise self-update` fails and `mise doctor` reports `self_update_available: no`, a package manager owns mise; that is logged and is not a failure. Any other self-update failure fails the module, but the tools are still upgraded.
 - Side effects: updates mise binary and installed tool versions to latest matching constraints.
 - Native Windows remains deferred: the official Windows installation paths are Scoop and winget, while `mise self-update` is unavailable for package-managed installs. `updates` has no reliable ownership signal that would distinguish those installs from a manually downloaded binary without adding manager-specific coupling.
 
@@ -677,8 +684,9 @@ Purpose: list available macOS software updates.
   - verify the installed payload version before re-exec/relaunch
 - Unix/macOS/Linux/WSL self-update:
   - download `updates`
-  - replace the installed script in place
-  - reopen the installed copy and verify its embedded version before re-exec
+  - copy it next to the installed script, using `sudo` (`sudo -n` with `-n`) when that directory is not writable
+  - run that copy to verify its version, then rename it over the installed script; a copy that fails is removed and the installed script stays
+  - if another run installed the same or a newer version meanwhile, keep that one
   - re-exec once, guarded by `UPDATES_SELF_UPDATED=1`
 - Native Windows self-update is supported only for official standalone installs rooted at `%LOCALAPPDATA%\\Programs\\updates`.
 - `install-windows.ps1` creates the official native Windows standalone layout from the authenticated published `updates-windows.zip` release asset, or from a local `-SourceZip`/repository `-SourceRoot` for verification. `-SourceZipSha256` authenticates a local ZIP; v2.1 permits omission with a prominent trust warning as a compatibility bridge.
@@ -709,7 +717,8 @@ Purpose: list available macOS software updates.
   - atomically commit the receipt (self-update never rewrites `updates.cmd` or `updates.ps1`; the installer does)
   - preserve the actually runnable version in `previous.txt`
   - atomically switch `current.txt` last, then relaunch once with `UPDATES_SELF_UPDATED=1`: start the installed `updates.ps1` in `pwsh` directly (not through `updates.cmd`, so `cmd.exe` cannot reinterpret `&`, `%`, `^`, or quotes) with the same arguments, each passed unchanged, and the same current directory, console, and standard streams, and return its exit code
-- Any receipt, trust, digest, checksum, manifest, extraction, staging, or relaunch failure leaves the current version active and prints a warning. The run stays non-fatal unless another selected module fails.
+- An existing `versions\<semver>` folder is reused only when it is byte-identical to the verified payload. Otherwise it is moved aside, replaced, and restored if the replacement fails; `install-windows.ps1` does the same.
+- Any receipt, trust, digest, checksum, manifest, extraction, staging, or relaunch failure leaves the current version active and prints a warning. If the new version cannot be started, `current.txt` returns to the version that was running and the run continues on it. The run stays non-fatal unless another selected module fails.
 
 ## 10) Security & Privacy
 
@@ -720,7 +729,7 @@ Purpose: list available macOS software updates.
   - Malicious or tampered GitHub release asset: mitigated by immutable releases, GitHub asset digests, `SHA256SUMS`, manifest validation, and HTTPS.
   - pip parallel upgrades retain separate package logs; replay happens as each worker completes.
   - `--pip-force` is explicitly opt-in and documented as unsafe.
-- **Privilege escalation:** `sudo` is only used for Linux system package upgrades. Native Windows self-update never elevates; unknown or non-writable layouts warn and skip.
+- **Privilege escalation:** `updates` uses `sudo` for Linux system package upgrades and to self-update a copy installed in a directory you cannot write to. `mas` runs `sudo` itself. Native Windows self-update never elevates; unknown or non-writable layouts warn and skip.
 
 ## 11) Reliability & Failure Modes
 
@@ -730,7 +739,7 @@ Purpose: list available macOS software updates.
 | --------------------------------------- | ------------------------------- | ------------------- | -------------------------------- | ---------------------------- | ----------------------------- |
 | Module dep missing (auto)               | `command -v` / command probe    | Module skipped      | Return `2`, continue             | None needed                  | Single module                 |
 | Module dep missing (`--only`)           | `command -v` / command probe    | Error message       | Return `1`, module fails         | Install the dep              | Single module                 |
-| Module command fails                    | Non-zero exit                   | Module marked FAIL  | Continue (or stop if `--strict`) | Re-run or fix manually       | Single module                 |
+| Module command fails or cannot start    | Non-zero exit                   | Module marked FAIL  | Continue (or stop if `--strict`) | Re-run or fix manually       | Single module                 |
 | Self-update download fails              | HTTP/tool non-zero              | Warning printed     | Continues without update         | Re-run later                 | None                          |
 | Self-update digest/checksum mismatch    | Digest or SHA256 compare        | Warning printed     | Continues without update         | Report issue                 | None                          |
 | Windows install receipt missing/invalid | Receipt validation              | Warning printed     | Continues without update         | Reinstall from official zip  | None                          |
@@ -919,6 +928,9 @@ The Unix `updates` script exceeds the project's 500-line guideline. This is an i
 | 2026-04-26 | Windows uses receipt-gated standalone self-update                 | Delegate to package managers         | Avoids overwriting unknown installs; first-party ownership  | Manual copies and non-official layouts skip self-update                                  |
 | 2026-04-26 | Immutable releases + asset digests required for runtime updates   | SHA256 only                          | Stronger supply-chain guarantees without adding local deps  | Release pipeline must verify/publish in a stricter order                                 |
 | 2026-11-11 | Last `--only` wins; empty `--only`/`--skip`/`--log-file` exit `2` (v2.3.0) | Keep accumulating; ship in 3.0.0 | Neither behavior was documented; the change can only run fewer modules; invalid values already exit `2` (§3.1, §3.2); rule recorded in §3.7 | Minor release; CHANGELOG gives migration advice (`--only a,b`) |
+| 2026-12-23 | `claude` follows the user's channel; `CLAUDE_CHANNEL` overrides (v2.3.1) | Keep `claude install latest` | Respects a deliberate `stable` choice and package-manager installs | Reverses the v2.2.1 default; one config key restores it |
+| 2026-12-23 | `skills` updates global skills through an installed CLI only (v2.3.1) | Keep project scope and the `npx` fallback on | A machine-wide run should not edit the current project or download a tool nobody installed | `SKILLS_PROJECT=1` and `SKILLS_NPX=1` restore both |
+| 2026-12-23 | Self-update keeps using `sudo` for system-wide installs (v2.3.1) | Warn and ask for a manual update | The tool exists to remove manual update steps | The new copy is tested before it replaces the old one |
 
 ## 18) Assumptions, Open Questions, Risks
 

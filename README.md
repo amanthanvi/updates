@@ -2,7 +2,7 @@
 
 A small, modular CLI to update common macOS, Linux, WSL, and Windows tooling.
 
-The v2 contract uses Bash on macOS/Linux/WSL and PowerShell 7 via `updates.cmd`/`updates.ps1` on native Windows. The v2.2 release adds project/global skill updates and cancellable Unix commands with live progress, preserving existing v2 interfaces.
+It runs as one Bash script on macOS, Linux, and WSL, and on PowerShell 7 via `updates.cmd` on native Windows. Flags, module names, exit codes, and JSON events stay stable across v2.
 
 This script can be disruptive (it updates global environments). Use `--dry-run` and scope with `--only` / `--skip`.
 
@@ -16,7 +16,7 @@ Using the Makefile (macOS/Linux/WSL):
 
 ```bash
 make install
-# Recommended (user-writable; enables self-update without sudo):
+# Recommended (user-writable, so self-update needs no sudo password):
 # make install PREFIX=$HOME/.local
 # or: make install PREFIX=/opt/homebrew
 ```
@@ -111,19 +111,19 @@ Modules are auto-detected: if the underlying command isn’t installed, the modu
 - `winget`: upgrade installed Windows packages/apps via `winget` (Windows only)
 - `node`: plan global npm upgrades via npm-check-updates, verify each candidate against the active Node runtime with npm's engine-strict dry-run, then install compatible candidates one at a time (initializes fnm first when available, with NVM fallback, on macOS/Linux)
 - `bun`: upgrade Bun global packages everywhere; native Windows only self-updates the Bun CLI when it appears standalone-installed
-- `python`: upgrade global/user Python packages via a resolved launcher (`py -3`, `python`, then `python3`); externally-managed Bash environments use a guarded user-site path
+- `python`: upgrade global/user Python packages via a resolved launcher (`py -3`, `python`, then `python3`); externally-managed Bash environments use a guarded user-site path; skipped while a virtual environment is active
 - `uv`: update uv-managed tools everywhere; native Windows only self-updates uv when it appears standalone-installed
 - `mas`: upgrade Mac App Store apps via `mas` (disabled by default; enable with `--mas-upgrade` or `--full`)
 - `pipx`: upgrade pipx-managed apps via `pipx upgrade-all`
 - `rustup`: update Rust toolchains via `rustup update`
-- `claude`: update Claude Code CLI to the latest channel via `claude install latest`
+- `claude`: update Claude Code via `claude update`, on the release channel you chose there; `CLAUDE_CHANNEL=latest` or `stable` picks one explicitly
 - `pi`: update the pi AI CLI and installed extensions via `pi update --all`
-- `skills`: update agent skills in both project and global scopes via `skills update --project --global` (falls back to `npx --yes skills update --project --global`); project scope uses the directory where you run `updates`, not all projects on the machine
+- `skills`: update global agent skills via `skills update --global`; `SKILLS_PROJECT=1` also updates the project in the current directory, and `SKILLS_NPX=1` runs the CLI through `npx` when it is not installed
 - `mise`: update mise and upgrade installed tools (`mise self-update`, `mise upgrade`)
 - `go`: update Go binaries from `GO_BINARIES` in `~/.updatesrc` (entries default to `@latest`)
 - `macos`: list available macOS software updates via `softwareupdate -l` (disabled by default; enable with `--macos-updates` or `--full`)
 
-Native Windows v2.2 default-on modules: `winget`, `node`, `bun`, `python`, `uv`, `pipx`, `rustup`, `claude`, `pi`, `skills`, `go`.
+Native Windows default-on modules: `winget`, `node`, `bun`, `python`, `uv`, `pipx`, `rustup`, `claude`, `pi`, `skills`, `go`.
 On native Windows, `--full` selects every supported Windows module even if `SKIP_MODULES` in config would otherwise omit one; explicit `--skip` still wins.
 
 Platform support summary:
@@ -159,6 +159,9 @@ BREW_CLEANUP=1
 LOG_LEVEL=info
 GO_BINARIES="golang.org/x/tools/gopls,github.com/go-delve/delve/cmd/dlv"
 NODE_NPM_INSTALL_FLAGS="--legacy-peer-deps"
+CLAUDE_CHANNEL=latest
+SKILLS_PROJECT=1
+SKILLS_NPX=1
 ```
 
 For `GO_BINARIES`, entries may be `module` or `module@version`. If `@version` is omitted, it defaults to `@latest`.
@@ -182,7 +185,7 @@ Install what you actually use:
 - `rustup`: from https://rustup.rs
 - `claude` (Claude Code CLI) for the `claude` module
 - `pi` (npm-installed AI coding CLI) for the `pi` module
-- `skills` CLI (or `npx`) for the `skills` module (`npx skills add ...`)
+- `skills` CLI for the `skills` module (`npm install -g skills`), or `npx` with `SKILLS_NPX=1`
 - `go` (for the `go` module)
 - On Linux: a supported system package manager (`apt-get`, `dnf`, `yum`, `pacman`, `zypper`, or `apk`) and `sudo` (if not running as root)
 
