@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Fixed
+
+- On macOS, `updates` could sit idle for 30 seconds, or forever, after a command that finished almost instantly, because the process behind the `still running` messages missed the signal to stop. It is now told through a pipe, where the request cannot be missed.
+
 ## [2.4.0] - 2026-12-23
 
 ### Added

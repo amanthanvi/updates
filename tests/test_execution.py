@@ -43,13 +43,6 @@ def pause():
 if name == 'sleep':
     with (root / 'timer.pids').open('a') as stream:
         stream.write(str(os.getpid()) + '\n')
-    def holds_output(fd):
-        try:
-            return not os.path.samestat(os.fstat(fd), os.stat(os.devnull))
-        except OSError:
-            return False
-    if float(args[0]) >= 1 and any(holds_output(fd) for fd in range(1, 7)):
-        (root / 'timer.holds-output').touch()
     os.execv('/bin/sleep', ['/bin/sleep'] + args)
 elif name == 'uname':
     print('Darwin')
@@ -207,6 +200,22 @@ class ExecutionTests(unittest.TestCase):
             return Path(f'/proc/{pid}/stat').read_text().rpartition(')')[2].split()[0] != 'Z'
         except OSError:
             return Path('/proc/self').exists() is False
+
+    @staticmethod
+    def children(process):
+        if Path('/proc/self/stat').exists():
+            # A small Linux system may have no ps.
+            found = []
+            for path in Path('/proc').glob('[0-9]*/stat'):
+                try:
+                    if path.read_text().rpartition(')')[2].split()[1] == str(process.pid):
+                        found.append(int(path.parent.name))
+                except OSError:
+                    pass
+            return found
+        rows = subprocess.check_output(['ps', '-A', '-o', 'pid=', '-o', 'ppid='], text=True)
+        return [int(pid) for pid, parent in map(str.split, rows.splitlines())
+                if int(parent) == process.pid]
 
     def until(self, predicate, timeout=5):
         end = time.monotonic() + timeout
@@ -439,28 +448,50 @@ class ExecutionTests(unittest.TestCase):
                 (self.root / 'release').touch()
                 self.assertEqual(process.wait(timeout=5), 0)
 
-    def test_heartbeat_is_live_and_quiet_mode_has_no_timer(self):
+    def test_heartbeat_is_live_and_quiet_mode_has_no_helper(self):
         process = self.start('brew', 'brew')
         self.until(lambda: (self.root / 'ready').exists())
         self.until(lambda: 'still running (' in self.output('stdout'), timeout=35)
         self.assertIsNone(process.poll(), 'Heartbeat only appeared after completion')
         self.assertIn('Ctrl+C to cancel', self.output('stdout'))
-        self.assertTrue(self.timer_pids())
-        self.assertFalse((self.root / 'timer.holds-output').exists(),
-                         'A leftover timer could hold a pipeline open')
+        helpers = [pid for pid in self.children(process) if pid != int(self.output('child.pid'))]
+        self.assertEqual(len(helpers), 1, 'Expected one heartbeat helper')
+        # Stopping a timer process takes a signal, which it can miss as it starts.
+        self.assertEqual(self.timer_pids(), [], 'The heartbeat started a timer process')
         (self.root / 'release').touch()
         self.assertEqual(process.wait(timeout=5), 0, self.output('stdout') + self.output('stderr'))
-        self.until(lambda: not any(self.alive(pid) for pid in self.timer_pids()))
-        for name in ('ready', 'release', 'timer.pids'):
+        self.assertFalse(self.alive(helpers[0]), 'The heartbeat helper outlived the run')
+        for name in ('ready', 'release'):
             (self.root / name).unlink(missing_ok=True)
         quiet = self.start('brew', 'brew', ('--log-level', 'warn'))
         self.until(lambda: (self.root / 'ready').exists())
         time.sleep(.15)
-        self.assertEqual(self.timer_pids(), [], 'Quiet command started a heartbeat helper')
+        self.assertEqual(self.children(quiet), [int(self.output('child.pid'))],
+                         'Quiet command started a heartbeat helper')
         (self.root / 'release').touch()
         self.assertEqual(quiet.wait(timeout=5), 0)
         self.assertNotIn('still running', self.output('stdout'))
         self.assertNotIn('still running', self.output('stderr'))
+
+    def test_instant_commands_never_stall_the_run(self):
+        # A command can end before its heartbeat helper has started. Each run
+        # must still exit and close its output at once, not after the interval.
+        brew = self.bin / 'brew'
+        brew.unlink()
+        if Path('/usr/bin/true').exists():
+            brew.symlink_to('/usr/bin/true')
+        else:
+            brew.write_text('#!/bin/sh\n')
+            brew.chmod(0o755)
+        # With SIGINT ignored, as under "updates &" in a script, macOS starts the
+        # command without zsh, so it ends even sooner.
+        for sigint in [signal.SIG_DFL, signal.SIG_IGN] * 25:
+            result = subprocess.run(['/bin/bash', str(self.script), '--no-config', '--no-self-update',
+                                     '--no-emoji', '--no-color', '--only', 'brew'],
+                                    env=dict(self.env, PROBE_MODE='brew'), stdin=subprocess.DEVNULL,
+                                    capture_output=True, text=True, timeout=10,
+                                    preexec_fn=lambda: signal.signal(signal.SIGINT, sigint))
+            self.assertEqual((result.returncode, result.stderr), (0, ''))
 
     def test_live_npm_stderr_and_json_log_file(self):
         logfile = self.root / 'updates.log'

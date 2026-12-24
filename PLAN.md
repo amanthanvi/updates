@@ -1,3 +1,10 @@
+# Fix: progress helper that misses its stop signal
+
+- [x] Stop the `still running` helper by writing to a private pipe it waits on, instead of with a signal it can lose while starting. The wait is also its timer, so it no longer starts a `sleep` process for every command.
+- [x] Tests: 50 runs whose commands end instantly, half of them started with SIGINT ignored, each exit and close their output at once; the helper starts no timer process and is gone when the run ends.
+
+---
+
 # Release preparation: v2.4.0
 
 - [x] Include `--check`, the `Changed` list, the new modules, and the changes for scheduled runs from #31.
