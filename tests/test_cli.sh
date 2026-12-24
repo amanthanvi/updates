@@ -645,18 +645,31 @@ run_test "config defaults + --no-config" <<'UPDATES_TEST_CASE'
 config_home="${tmp_dir}/home-config"
 mkdir -p "$config_home"
 cat >"${config_home}/.updatesrc" <<EOF
-BREW_CLEANUP=0
+BREW_CLEANUP=1
 BREW_MODE=greedy
 EOF
 
 out="$(HOME="$config_home" "$SCRIPT" --dry-run --only brew --no-emoji --no-color)"
+echo "$out" | grep -q '^DRY RUN: brew upgrade --greedy$'
+echo "$out" | grep -q '^DRY RUN: brew cleanup$'
+
+out="$(HOME="$config_home" "$SCRIPT" --dry-run --only brew --no-brew-cleanup --no-emoji --no-color)"
 if echo "$out" | grep -q '^DRY RUN: brew cleanup$'; then
-	echo "Expected BREW_CLEANUP=0 to disable brew cleanup" >&2
+	echo "Expected --no-brew-cleanup to override BREW_CLEANUP=1" >&2
 	exit 1
 fi
-echo "$out" | grep -q '^DRY RUN: brew upgrade --greedy$'
 
-out="$(HOME="$config_home" "$SCRIPT" --dry-run --only brew --no-config --no-emoji --no-color)"
+# Homebrew cleans up what it upgrades, so a full cleanup is opt-in.
+for mode in formula greedy; do
+	out="$(HOME="$config_home" "$SCRIPT" --dry-run --only brew --no-config --brew-mode "$mode" --no-emoji --no-color)"
+	echo "$out" | grep -q '^DRY RUN: brew upgrade'
+	if echo "$out" | grep -q '^DRY RUN: brew cleanup$'; then
+		echo "Expected no brew cleanup by default (--brew-mode ${mode})" >&2
+		exit 1
+	fi
+done
+
+out="$(HOME="$config_home" "$SCRIPT" --dry-run --only brew --no-config --brew-cleanup --no-emoji --no-color)"
 echo "$out" | grep -q '^DRY RUN: brew cleanup$'
 
 out="$(HOME="$config_home" "$SCRIPT" --dry-run --only brew --brew-mode formula --no-emoji --no-color)"

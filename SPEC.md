@@ -149,7 +149,7 @@ Brew:
   - `formula` (default on macOS): upgrade formulae only.
   - `casks`: upgrade formulae + casks.
   - `greedy`: upgrade formulae + casks (greedy).
-- `--brew-cleanup` / `--no-brew-cleanup`: run `brew cleanup` after upgrade (default enabled).
+- `--brew-cleanup` / `--no-brew-cleanup`: run `brew cleanup` after upgrade (default disabled, also with `--full`). Homebrew itself cleans up each formula it upgrades and everything every 30 days, unless `HOMEBREW_NO_INSTALL_CLEANUP` is set.
 
 Module presets:
 
@@ -282,7 +282,7 @@ The file is skipped if it does not exist. Pass `--no-config` to ignore it entire
 | --------------- | ---------------------- | --------------------------- | -------------------------------------------------------------------------- |
 | `SKIP_MODULES`  | CSV                    | `--skip`                    | `SKIP_MODULES=python,mas`                                                  |
 | `BREW_MODE`     | enum                   | `--brew-mode`               | `BREW_MODE=greedy`                                                         |
-| `BREW_CLEANUP`  | 0/1                    | `--[no-]brew-cleanup`       | `BREW_CLEANUP=0`                                                           |
+| `BREW_CLEANUP`  | 0/1                    | `--[no-]brew-cleanup`       | `BREW_CLEANUP=1`                                                           |
 | `MAS_UPGRADE`   | 0/1                    | `--[no-]mas-upgrade`        | `MAS_UPGRADE=1`                                                            |
 | `MACOS_UPDATES` | 0/1                    | `--[no-]macos-updates`      | `MACOS_UPDATES=1`                                                          |
 | `LOG_LEVEL`     | enum                   | `--log-level`               | `LOG_LEVEL=warn`                                                           |
@@ -476,7 +476,7 @@ Purpose: update and upgrade Homebrew formulae (and optionally casks).
   - `--brew-mode formula`: `brew upgrade --formula`
   - `--brew-mode casks`: `brew upgrade`
   - `--brew-mode greedy`: `brew upgrade --greedy`
-  - If `--brew-cleanup` (default): `brew cleanup`
+  - If `--brew-cleanup`: `brew cleanup`
 - On Unix, `-n` / `--non-interactive` sets `HOMEBREW_NO_ASK=1` only for brew commands to disable Homebrew upgrade-table confirmation. Interactive runs retain Homebrew prompts and print an info-level hint before upgrading. No persistent environment or Homebrew configuration changes are made.
 - Side effects: upgrades Homebrew-managed packages.
 
@@ -997,6 +997,7 @@ The Unix `updates` script exceeds the project's 500-line guideline. This is an i
 | 2026-12-23 | `claude` follows the user's channel; `CLAUDE_CHANNEL` overrides (v2.3.1) | Keep `claude install latest` | Respects a deliberate `stable` choice and package-manager installs | Reverses the v2.2.1 default; one config key restores it |
 | 2026-12-23 | `skills` updates global skills through an installed CLI only (v2.3.1) | Keep project scope and the `npx` fallback on | A machine-wide run should not edit the current project or download a tool nobody installed | `SKILLS_PROJECT=1` and `SKILLS_NPX=1` restore both |
 | 2026-12-23 | Self-update keeps using `sudo` for system-wide installs (v2.3.1) | Warn and ask for a manual update | The tool exists to remove manual update steps | The new copy is tested before it replaces the old one |
+| 2026-12-23 | `brew cleanup` is off by default                                  | Keep it on                           | It took seconds on every run, and Homebrew already cleans up what it upgrades | Old downloads can stay until Homebrew's own 30-day cleanup; `BREW_CLEANUP=1` restores it |
 
 ## 18) Assumptions, Open Questions, Risks
 

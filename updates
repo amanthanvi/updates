@@ -41,7 +41,7 @@ LOG_LEVEL_NUM=2
 HUMAN_FD=1
 
 BREW_GREEDY=1
-BREW_CLEANUP=1
+BREW_CLEANUP=0
 BREW_CASKS=1
 BREW_CASKS_EXPLICIT=0
 
@@ -2517,7 +2517,7 @@ Configuration:
 
 Module options:
       --brew-mode <mode>   Homebrew scope: formula, casks, greedy
-      --[no-]brew-cleanup  Run brew cleanup after upgrade (default: enabled)
+      --[no-]brew-cleanup  Run brew cleanup after upgrade (default: disabled)
       --[no-]mas-upgrade   Upgrade Mac App Store apps (default: disabled)
       --[no-]macos-updates List available macOS software updates (default: disabled)
       --parallel <N>       Parallelism for pip upgrades (default: ${PARALLEL})
