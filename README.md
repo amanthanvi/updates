@@ -121,7 +121,7 @@ updates --help
 
 Modules are auto-detected: if the underlying command isn’t installed, the module is skipped (unless you used `--only`, in which case it’s an error).
 
-- `brew`: update/upgrade Homebrew formulae (+ casks when enabled via `--brew-mode casks` / `--brew-mode greedy` / `--full`)
+- `brew`: update/upgrade Homebrew formulae (+ casks when enabled via `--brew-mode casks` / `--brew-mode greedy` / `--full`). Homebrew cleans up the formulae it upgrades; use `--brew-cleanup`, or put `BREW_CLEANUP=1` in `~/.updatesrc`, to run a full `brew cleanup` every time, for example if you set `HOMEBREW_NO_INSTALL_CLEANUP`
 - `shell`: update Oh My Zsh and custom git plugins/themes (auto-detected; detached, missing-upstream, or dirty tracked repos warn and skip)
 - `repos`: pull Git repos under `~/GitRepos` (`aman-*-setup` by default; choose others with `REPOS_PATTERNS`; only clean tracked branches are pulled)
 - `linux`: upgrade Linux system packages (auto-detects `apt-get`/`dnf`/`yum`/`pacman`/`zypper`/`apk`)
@@ -211,7 +211,7 @@ Example:
 # ~/.updatesrc
 SKIP_MODULES=mas,macos
 BREW_MODE=formula
-BREW_CLEANUP=1
+BREW_CLEANUP=0
 LOG_LEVEL=info
 GO_BINARIES="golang.org/x/tools/gopls,github.com/go-delve/delve/cmd/dlv"
 REPOS_PATTERNS=dotfiles,work/*

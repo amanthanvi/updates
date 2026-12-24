@@ -1,3 +1,10 @@
+# Change: `brew cleanup` is opt-in
+
+- [x] Turn `BREW_CLEANUP` off by default, also with `--full`; `--brew-cleanup` and `BREW_CLEANUP=1` still run it.
+- [x] Tests: no cleanup by default in formula and greedy mode; config and flag turn it on, and `--no-brew-cleanup` overrides config.
+
+---
+
 # Fix: progress helper that misses its stop signal
 
 - [x] Stop the `still running` helper by writing to a private pipe it waits on, instead of with a signal it can lose while starting. The wait is also its timer, so it no longer starts a `sleep` process for every command.

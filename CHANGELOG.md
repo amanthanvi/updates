@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Changed
+
+- `brew cleanup` no longer runs after every upgrade. Homebrew already cleans up each formula it upgrades, and everything every 30 days. Use `--brew-cleanup`, or put `BREW_CLEANUP=1` in `~/.updatesrc`, to run it each time, for example if you set `HOMEBREW_NO_INSTALL_CLEANUP`.
+
 ### Fixed
 
 - On macOS, `updates` could sit idle for 30 seconds, or forever, after a command that finished almost instantly, because the process behind the `still running` messages missed the signal to stop. It is now told through a pipe, where the request cannot be missed.
