@@ -1,3 +1,11 @@
+# Release preparation: v2.5.0
+
+- [x] Include the progress helper fix from #34 and the opt-in `brew cleanup` from #35.
+- [x] Align Unix/Windows versions, installer defaults, self-update test fixtures, README, SPEC, and the dated changelog for v2.5.0.
+- Release gates: `./scripts/release.sh 2.5.0`, green cross-platform CI, and the existing GitHub release workflow's artifact and attestation verification.
+
+---
+
 # Change: `brew cleanup` is opt-in
 
 - [x] Turn `BREW_CLEANUP` off by default, also with `--full`; `--brew-cleanup` and `BREW_CLEANUP=1` still run it.

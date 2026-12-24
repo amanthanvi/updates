@@ -625,7 +625,7 @@ function Install-RepoWindowsRuntime {
         [string]$RepoRoot,
         [Parameter(Mandatory = $true)]
         [string]$InstallRoot,
-        [string]$Version = '2.4.0',
+        [string]$Version = '2.5.0',
         [switch]$WithReceipt
     )
 

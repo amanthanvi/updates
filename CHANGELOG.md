@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [2.5.0] - 2026-12-23
+
 ### Changed
 
 - `brew cleanup` no longer runs after every upgrade. Homebrew already cleans up each formula it upgrades, and everything every 30 days. Use `--brew-cleanup`, or put `BREW_CLEANUP=1` in `~/.updatesrc`, to run it each time, for example if you set `HOMEBREW_NO_INSTALL_CLEANUP`.
