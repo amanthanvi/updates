@@ -40,6 +40,9 @@ $script:ConsoleGuarded = $false
 $script:Successes = New-Object System.Collections.Generic.List[string]
 $script:Skipped = New-Object System.Collections.Generic.List[string]
 $script:Failures = New-Object System.Collections.Generic.List[string]
+# Failed modules that running again could fix. A required module that was
+# skipped is not one: its reason needs fixing first.
+$script:Retryable = New-Object System.Collections.Generic.List[string]
 $script:ModuleResults = New-Object System.Collections.Generic.List[object]
 $script:RunWarnings = New-Object System.Collections.Generic.List[object]
 $script:ModuleSkipReason = ''
@@ -73,6 +76,7 @@ $script:CheckNote = ''
 $script:Changes = New-Object System.Collections.Generic.List[object]
 $script:PythonTarget = $null
 $script:PythonUseUser = $false
+$script:PythonVirtualEnvironment = ''
 $script:PipForce = $false
 $script:Parallel = $null
 $script:FullMode = $false
@@ -877,7 +881,8 @@ function Invoke-CapturedProcess {
         [Parameter(Mandatory = $true)]
         [string]$FilePath,
         [string[]]$ArgumentList = @(),
-        [string]$WorkingDirectory = $script:InstallRoot
+        [string]$WorkingDirectory = $script:InstallRoot,
+        [switch]$NoInput
     )
 
     $psi = [System.Diagnostics.ProcessStartInfo]::new()
@@ -886,6 +891,7 @@ function Invoke-CapturedProcess {
     $psi.UseShellExecute = $false
     $psi.RedirectStandardOutput = $true
     $psi.RedirectStandardError = $true
+    $psi.RedirectStandardInput = [bool]$NoInput
     $psi.StandardOutputEncoding = [System.Text.Encoding]::UTF8
     $psi.StandardErrorEncoding = [System.Text.Encoding]::UTF8
     foreach ($arg in $ArgumentList) {
@@ -894,6 +900,7 @@ function Invoke-CapturedProcess {
 
     $isGuardedBatch = $script:ConsoleGuarded -and [System.IO.Path]::GetExtension($FilePath) -in @('.cmd', '.bat')
     $process = [System.Diagnostics.Process]::Start($psi)
+    if ($NoInput) { $process.StandardInput.Close() }
     if ($isGuardedBatch) { [UpdatesConsoleGuard]::BatchStarted($process) }
     $stdoutTask = $process.StandardOutput.ReadToEndAsync()
     $stderrTask = $process.StandardError.ReadToEndAsync()
@@ -938,7 +945,8 @@ function Invoke-LoggedProcess {
         [string]$FilePath,
         [string[]]$ArgumentList = @(),
         [string]$WorkingDirectory = $script:InstallRoot,
-        [switch]$Capture
+        [switch]$Capture,
+        [switch]$NoInput
     )
 
     $commandText = Format-Command (@($FilePath) + $ArgumentList)
@@ -948,7 +956,7 @@ function Invoke-LoggedProcess {
         return [pscustomobject]@{ ExitCode = 0; Stdout = ''; Stderr = ''; Output = '' }
     }
 
-    $result = Invoke-CapturedProcess -FilePath $FilePath -ArgumentList $ArgumentList -WorkingDirectory $WorkingDirectory
+    $result = Invoke-CapturedProcess -FilePath $FilePath -ArgumentList $ArgumentList -WorkingDirectory $WorkingDirectory -NoInput:$NoInput
     if (-not $Capture) {
         Write-ProcessResultOutput -Result $result
     }
@@ -1027,6 +1035,10 @@ function Resolve-MissingDependency {
     return (Skip-Module -ModuleName $ModuleName -Reason $Detail)
 }
 
+# Without --packageManager, an ncu that Bun or pnpm installed lists that manager's
+# packages, which would then be installed into npm.
+$script:NcuArguments = @('-g', '--enginesNode', '--jsonUpgraded', '--packageManager', 'npm')
+
 function Resolve-NcuRunner {
     $script:NcuResolutionReason = 'missing'
     foreach ($candidate in @('ncu.cmd', 'ncu')) {
@@ -1039,8 +1051,8 @@ function Resolve-NcuRunner {
         if ($probe.ExitCode -eq 0 -and $probe.Output -match '--enginesNode') {
             return [pscustomobject]@{
                 FilePath = $path
-                Prefix   = @('-g', '--enginesNode', '--jsonUpgraded')
-                Label    = ((Split-Path -Leaf $path) + ' -g --enginesNode --jsonUpgraded')
+                Prefix   = $script:NcuArguments
+                Label    = ((Split-Path -Leaf $path) + ' ' + ($script:NcuArguments -join ' '))
             }
         }
         $script:NcuResolutionReason = 'incompatible'
@@ -1051,8 +1063,8 @@ function Resolve-NcuRunner {
     if ($npx) {
         return [pscustomobject]@{
             FilePath = $npx
-            Prefix   = @('--yes', 'npm-check-updates', '-g', '--enginesNode', '--jsonUpgraded')
-            Label    = 'npx --yes npm-check-updates -g --enginesNode --jsonUpgraded'
+            Prefix   = @('--yes', 'npm-check-updates') + $script:NcuArguments
+            Label    = 'npx --yes npm-check-updates ' + ($script:NcuArguments -join ' ')
         }
     }
 
@@ -1515,10 +1527,12 @@ function Invoke-ModuleBun {
     return 0
 }
 
-# Find the interpreter whose global packages to manage, and decide whether that
-# means its user site. Returns 0 when PythonTarget is ready.
+# Find the interpreter whose packages to manage, and decide whether that means
+# its user site or an active virtual environment. Returns 0 when PythonTarget is
+# ready.
 function Resolve-PythonTarget {
     $script:PythonUseUser = $false
+    $script:PythonVirtualEnvironment = ''
     $script:PythonTarget = Resolve-PythonLauncher
     $python = $script:PythonTarget
     if (-not $python) {
@@ -1526,18 +1540,28 @@ function Resolve-PythonTarget {
     }
 
     # A project's virtual environment is not a global install, and upgrading
-    # everything in it can break the project's pinned versions.
-    $virtualEnvironment = Get-PythonVirtualEnvironment -Python $python
-    if ($virtualEnvironment) {
-        return (Skip-Module -ModuleName 'python' -Reason ('a virtual environment is active ({0}); deactivate it to upgrade global packages.' -f $virtualEnvironment))
+    # everything in it can break the project's pinned versions. Only --only python
+    # asks for that.
+    $script:PythonVirtualEnvironment = Get-PythonVirtualEnvironment -Python $python
+    if ($script:PythonVirtualEnvironment -and $script:OnlyModules.Count -eq 0) {
+        return (Skip-Module -ModuleName 'python' -Reason ('a virtual environment is active ({0}); deactivate it to upgrade global packages, or use --only python to upgrade this environment.' -f $script:PythonVirtualEnvironment))
     }
 
     $pipVersion = Invoke-CapturedProcess -FilePath $python.FilePath -ArgumentList ($python.Prefix + @('-m', 'pip', '--version'))
     if ($pipVersion.ExitCode -ne 0) {
         return (Resolve-MissingDependency -ModuleName 'python' -Detail ("pip not available ({0} -m pip)." -f $python.Label))
     }
-    $script:PythonUseUser = (-not $script:PipForce -and (Test-ExternallyManagedPython -Python $python))
+    # The marker belongs to the base interpreter, so it does not apply in a
+    # virtual environment, which has no user site either.
+    $script:PythonUseUser = (-not $script:PythonVirtualEnvironment -and -not $script:PipForce -and (Test-ExternallyManagedPython -Python $python))
     return 0
+}
+
+# Say which environment --only python is about to change.
+function Write-PythonEnvironmentWarning {
+    if ($script:PythonVirtualEnvironment) {
+        Write-WarnLine ('python: using the active virtual environment ({0}), not global packages' -f $script:PythonVirtualEnvironment)
+    }
 }
 
 function Invoke-ModulePython {
@@ -1545,9 +1569,12 @@ function Invoke-ModulePython {
     if ($ready -ne 0) {
         return $ready
     }
+    Write-PythonEnvironmentWarning
     $python = $script:PythonTarget
     $useUser = $script:PythonUseUser
-    $listArgs = $python.Prefix + @('-m', 'pip', '--disable-pip-version-check', 'list', '--outdated', '--format=json')
+    # An editable install is a checkout someone works in; upgrading it would
+    # replace the checkout with a published release.
+    $listArgs = $python.Prefix + @('-m', 'pip', '--disable-pip-version-check', 'list', '--outdated', '--format=json', '--exclude-editable')
     $installPrefix = $python.Prefix + @('-m', 'pip', '--disable-pip-version-check', 'install', '-U')
     if ($useUser) {
         Write-LogLine 'python: externally-managed environment detected; upgrading user-site packages.'
@@ -1910,11 +1937,11 @@ function Invoke-ModuleSkills {
         $arguments += '--project'
     }
     $arguments += '--global'
-    if ($script:NonInteractive) {
-        $arguments += '--yes'
-    }
 
-    $result = Invoke-LoggedProcess -FilePath $filePath -ArgumentList $arguments -WorkingDirectory (Get-Location).Path
+    # A question would stay hidden until the command ends. Without input, skills
+    # asks nothing and refuses updates with critical security findings, which
+    # --yes would install.
+    $result = Invoke-LoggedProcess -FilePath $filePath -ArgumentList $arguments -WorkingDirectory (Get-Location).Path -NoInput
     if ($result.ExitCode -ne 0) {
         Write-ErrorLine 'skills: update failed'
         return 1
@@ -2081,7 +2108,8 @@ function Get-CheckBun {
 function Get-CheckPython {
     $ready = Resolve-PythonTarget
     if ($ready -ne 0) { return $ready }
-    $arguments = $script:PythonTarget.Prefix + @('-m', 'pip', '--disable-pip-version-check', 'list', '--outdated', '--format=json', '--no-input')
+    Write-PythonEnvironmentWarning
+    $arguments = $script:PythonTarget.Prefix + @('-m', 'pip', '--disable-pip-version-check', 'list', '--outdated', '--format=json', '--exclude-editable', '--no-input')
     if ($script:PythonUseUser) { $arguments += '--user' }
     $result = Invoke-Query -FilePath $script:PythonTarget.FilePath -ArgumentList $arguments
     if ($result.ExitCode -ne 0) { return (Set-CheckFailure -Result $result) }
@@ -2336,9 +2364,11 @@ function Get-ModuleInventory {
         'node' { return (Get-InventoryNode) }
         'python' {
             $python = Resolve-PythonLauncher
-            if (-not $python -or (Get-PythonVirtualEnvironment -Python $python)) { return $null }
+            if (-not $python) { return $null }
+            $virtualEnvironment = Get-PythonVirtualEnvironment -Python $python
+            if ($virtualEnvironment -and $script:OnlyModules.Count -eq 0) { return $null }
             $arguments = $python.Prefix + @('-m', 'pip', '--disable-pip-version-check', 'list', '--format=freeze', '--no-input')
-            if (-not $script:PipForce -and (Test-ExternallyManagedPython -Python $python)) { $arguments += '--user' }
+            if (-not $virtualEnvironment -and -not $script:PipForce -and (Test-ExternallyManagedPython -Python $python)) { $arguments += '--user' }
             $result = Invoke-Query -FilePath $python.FilePath -ArgumentList $arguments
             if ($result.ExitCode -ne 0) { return $null }
             return (ConvertTo-Inventory -Text $result.Stdout -Pattern '^(?<package>[^=\s]+)==(?<version>\S+)$')
@@ -3291,7 +3321,9 @@ function Write-RetryHint {
     if ($script:StrictStopped) {
         Write-HumanLine 'Stopped at the first failure (--strict).'
     }
-    Write-HumanLine ('Retry just the failures: re-run the same command with --only {0}' -f ($script:Failures -join ','))
+    if ($script:Retryable.Count -gt 0) {
+        Write-HumanLine ('Retry just the failures: re-run the same command with --only {0}' -f ($script:Retryable -join ','))
+    }
 }
 
 function Invoke-SelectedModules {
@@ -3323,6 +3355,8 @@ function Invoke-SelectedModules {
             $reason = if ($script:ModuleSkipReason) { $script:ModuleSkipReason } else { $script:ModuleLastWarning }
             Write-ErrorLine ('{0}: required, but skipped: {1}' -f $moduleName, $reason)
             $rc = 1
+        } elseif ($rc -ne 0 -and $rc -ne 2) {
+            $script:Retryable.Add($moduleName)
         }
         if ($null -ne $before -and $rc -ne 2) {
             try {

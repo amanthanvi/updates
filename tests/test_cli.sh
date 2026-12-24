@@ -1136,7 +1136,7 @@ setup_python_guard_fixture
 : >"$CALL_LOG"
 python_guard_stderr="${tmp_dir}/python-guard-stderr.log"
 PYTHONUSERBASE="$python_user_base" PYTHONPATH="$python_path" "$SCRIPT" --only python --no-emoji >/dev/null 2>"$python_guard_stderr"
-grep -q '^python -m pip list --outdated --format=json --user$' "$CALL_LOG"
+grep -q '^python -m pip list --outdated --format=json --exclude-editable --user$' "$CALL_LOG"
 grep -Eq '^python -m pip install -U --user --break-system-packages --only-binary=:all: --dry-run --report .+ idna$' "$CALL_LOG"
 grep -Eq '^python -m pip install -U --user --break-system-packages --only-binary=:all: --dry-run --report .+ pyelftools$' "$CALL_LOG"
 grep -Eq '^python -m pip install -U --user --break-system-packages --only-binary=:all: --dry-run --report .+ unicorn$' "$CALL_LOG"
@@ -1322,7 +1322,7 @@ run_test "python break-system-packages opt-in (pip-force)" <<'UPDATES_TEST_CASE'
 setup_python_guard_fixture
 : >"$CALL_LOG"
 "$SCRIPT" --only python --pip-force --no-emoji >/dev/null
-grep -q '^python -m pip list --outdated --format=json$' "$CALL_LOG"
+grep -q '^python -m pip list --outdated --format=json --exclude-editable$' "$CALL_LOG"
 grep -q '^python -m pip install -U --break-system-packages --no-input idna$' "$CALL_LOG"
 grep -q '^python -m pip install -U --break-system-packages --no-input pyelftools$' "$CALL_LOG"
 grep -q '^python -m pip install -U --break-system-packages --no-input unicorn$' "$CALL_LOG"
@@ -2196,10 +2196,15 @@ fi
 
 UPDATES_TEST_CASE
 
-run_test "skills module adds --yes in non-interactive mode" <<'UPDATES_TEST_CASE'
+# --yes would also install updates with critical security findings, which skills
+# refuses when it cannot ask.
+run_test "skills gets no input and no --yes in non-interactive mode" <<'UPDATES_TEST_CASE'
+# shellcheck disable=SC2016
+write_stub skills 'echo "skills $* [$(cat)]" >>"$CALL_LOG"'
 : >"$CALL_LOG"
-"$SCRIPT" -n --only skills --no-emoji >/dev/null
-grep -q '^skills update --global --yes$' "$CALL_LOG"
+echo typed | "$SCRIPT" -n --only skills --no-emoji >/dev/null
+echo typed | "$SCRIPT" --only skills --no-emoji >/dev/null
+printf 'skills update --global []\nskills update --global [typed]\n' | diff - "$CALL_LOG"
 
 UPDATES_TEST_CASE
 
@@ -2227,7 +2232,7 @@ write_stub npx 'echo "npx $*" >>"$CALL_LOG"; pwd -P >>"$CALL_LOG"'
 : >"$CALL_LOG"
 out="$(cd "$skills_project" && env HOME="$skills_npx_home" "$SCRIPT" -n --only skills --no-emoji --no-color)"
 echo "$out" | grep -q '^==> skills END (OK)'
-grep -q '^npx --yes skills update --global --yes$' "$CALL_LOG"
+grep -q '^npx --yes skills update --global$' "$CALL_LOG"
 grep -Fxq "$(cd "$skills_project" && pwd -P)" "$CALL_LOG"
 : >"$CALL_LOG"
 out="$(env HOME="$skills_npx_home" "$SCRIPT" --dry-run --only skills --no-emoji --no-color)"
@@ -2293,7 +2298,7 @@ run_test "node requests only upgrades compatible with the active Node engine" <<
 : >"$CALL_LOG"
 out="$("$SCRIPT" --only node --no-emoji --no-color)"
 echo "$out" | grep -q '^==> node END (OK)'
-grep -q '^ncu -g --enginesNode --jsonUpgraded$' "$CALL_LOG"
+grep -q '^ncu -g --enginesNode --jsonUpgraded --packageManager npm$' "$CALL_LOG"
 
 UPDATES_TEST_CASE
 
@@ -2412,14 +2417,14 @@ echo "{\"example-cli\":\"2.0.0\"}"
 write_stub npm 'echo "npm $*" >>"$CALL_LOG"'
 : >"$CALL_LOG"
 out="$("$SCRIPT" --dry-run --only node --no-emoji --no-color)"
-echo "$out" | grep -q 'DRY RUN: npx --yes npm-check-updates -g --enginesNode --jsonUpgraded'
+echo "$out" | grep -q 'DRY RUN: npx --yes npm-check-updates -g --enginesNode --jsonUpgraded --packageManager npm'
 if grep -q '^npx ' "$CALL_LOG"; then
 	echo "Expected node dry-run not to execute the npx fallback" >&2
 	exit 1
 fi
 out="$("$SCRIPT" --only node --no-emoji --no-color)"
 echo "$out" | grep -q '^==> node END (OK)'
-grep -q '^npx --yes npm-check-updates -g --enginesNode --jsonUpgraded$' "$CALL_LOG"
+grep -q '^npx --yes npm-check-updates -g --enginesNode --jsonUpgraded --packageManager npm$' "$CALL_LOG"
 
 UPDATES_TEST_CASE
 
@@ -2883,7 +2888,7 @@ ln -sf "${stub_bin}/npx" "${node_fallback_bin}/npx"
 ln -sf "${stub_bin}/npm" "${node_fallback_bin}/npm"
 : >"$CALL_LOG"
 PATH="${node_fallback_bin}:${BASE_PATH}" "$SCRIPT" --only node --no-emoji --no-color >/dev/null
-grep -q '^npx --yes npm-check-updates -g --enginesNode --jsonUpgraded$' "$CALL_LOG"
+grep -q '^npx --yes npm-check-updates -g --enginesNode --jsonUpgraded --packageManager npm$' "$CALL_LOG"
 grep -q '^npm install -g -- npm@11.8.0$' "$CALL_LOG"
 rm -f "${stub_bin}/npx"
 write_ncu_stub '{"npm":"11.7.0"}'
@@ -3431,25 +3436,51 @@ grep -q '^ran here$' "$CALL_LOG"
 
 UPDATES_TEST_CASE
 
-run_test "python leaves an active virtual environment alone" <<'UPDATES_TEST_CASE'
+run_test "python upgrades an active virtual environment only when asked" <<'UPDATES_TEST_CASE'
 venv_bin="${tmp_dir}/venv-bin"
 mkdir -p "$venv_bin"
+write_stub_to_dir "$venv_bin" uname 'echo Darwin'
+# The base interpreter carries the marker of a system-managed Python.
 # shellcheck disable=SC2016
 write_stub_to_dir "$venv_bin" python '
 echo "python $*" >>"$CALL_LOG"
-case "${2:-}" in
+case "$*" in
 *sys.base_prefix*) echo "venv:/work/project/.venv" ;;
+*EXTERNALLY-MANAGED*) echo 1 ;;
+*json.load*) cat >/dev/null; echo django ;;
 esac'
+venv_others="brew,shell,repos,linux,winget,node,bun,uv,mas,pipx,rustup,gh,claude,codex,opencode,cursor,pi,skills,mise,go,macos"
+run_venv() { PATH="${venv_bin}:${BASE_PATH}" "$SCRIPT" --no-emoji --no-color "$@" 2>&1; }
 for args in '' '--pip-force' '--dry-run'; do
 	: >"$CALL_LOG"
 	# shellcheck disable=SC2086
-	out="$(PATH="${venv_bin}:${PATH}" "$SCRIPT" --only python $args --no-emoji --no-color 2>&1)"
-	grep -Fq 'Skipping python: a virtual environment is active (/work/project/.venv); deactivate it to upgrade global packages.' <<<"$out"
+	out="$(run_venv --skip "$venv_others" $args)"
+	grep -Fq 'Skipping python: a virtual environment is active (/work/project/.venv); deactivate it to upgrade global packages, or use --only python to upgrade this environment.' <<<"$out"
 	if grep -q -- '-m pip' "$CALL_LOG"; then
 		echo "Expected pip not to run in a virtual environment" >&2
 		exit 1
 	fi
 done
+# --only python names the environment once, and does not use the user site.
+: >"$CALL_LOG"
+out="$(run_venv --only python)"
+[ "$(grep -c '^WARN: python: using the active virtual environment (/work/project/.venv), not global packages$' <<<"$out")" -eq 1 ]
+grep -q '^Warnings (1)$' <<<"$out"
+grep -q '^python -m pip --disable-pip-version-check install -U --no-input django$' "$CALL_LOG"
+if grep -q -- '--user' "$CALL_LOG"; then
+	echo "Expected no user-site commands in a virtual environment" >&2
+	exit 1
+fi
+# A required python that was skipped fails the run. Following a retry hint would
+# change the project instead.
+rc=0
+out="$(run_venv --skip "$venv_others" --require python)" || rc=$?
+[ "$rc" -eq 1 ]
+grep -q '^ERROR: python: required, but skipped: a virtual environment is active' <<<"$out"
+if grep -q '^Retry just the failures' <<<"$out"; then
+	echo "Expected no retry hint for a module that was skipped" >&2
+	exit 1
+fi
 
 UPDATES_TEST_CASE
 
@@ -3524,7 +3555,7 @@ esac'
 }
 check_stub brew '"outdated --verbose --formula") printf "jq (1.7) < 1.8\npython@3.13 (3.13.1, 3.13.2) < 3.13.3\nheld (1.0) < 2.0 [pinned at 1.0]\n" ;;'
 check_stub ncu '"--help enginesNode") echo "--enginesNode" ;;
-"-g --enginesNode --jsonUpgraded") echo "{\"@scope/tool\":\"2.0.0\",\"plain\":\"1.1.0\"}" ;;'
+"-g --enginesNode --jsonUpgraded --packageManager npm") echo "{\"@scope/tool\":\"2.0.0\",\"plain\":\"1.1.0\"}" ;;'
 # npm lists everything before it exits 1 for a problem, here in a linked package.
 check_stub npm '"ls -g --depth=0 --parseable --long") printf "/lib:lib@\n/lib/node_modules/@scope/tool:@scope/tool@1.0.0:/src/@scope/tool\n/lib/node_modules/plain:plain@1.0.0:INVALID\n"; echo "npm error code ELSPROBLEMS" >&2; exit 1 ;;'
 check_stub bun '"outdated -g") printf "bun outdated v1.4.5\n| Package | Current | Update | Latest |\n|---|---|---|---|\n│ @s/a (dev) │ 1.0.0 │ 1.1.0 │ 2.0.0 │\n| same | 1.0.0 | 1.0.0 | 2.0.0 |\n" ;;'
@@ -3622,7 +3653,7 @@ grep -q '^==> CHECK packages=1 outdated=0 current=0 unknown=0 skip=0 fail=1$' <<
 # npm-check-updates fails without a word when it finds VOLTA_HOME, and gh needs
 # a login. A run skips both, unless --only asks for them.
 check_stub ncu '"--help enginesNode") echo "--enginesNode" ;;
-"-g --enginesNode --jsonUpgraded") [ -z "${VOLTA_HOME:-}" ] || exit 1; echo "{\"plain\":\"1.1.0\"}" ;;'
+"-g --enginesNode --jsonUpgraded --packageManager npm") [ -z "${VOLTA_HOME:-}" ] || exit 1; echo "{\"plain\":\"1.1.0\"}" ;;'
 export VOLTA_HOME="${tmp_dir}/volta"
 # Without Volta itself, the setting is a leftover that must not get in the way.
 rc=0
@@ -3927,7 +3958,22 @@ chmod u-w "$SU_INSTALL_DIR"
 exit "${rc:-0}"'
 chmod u-w "${su_dir}/install"
 : >"$CALL_LOG"
-SU_INSTALL_DIR="${su_dir}/install" "${su_env[@]}" "$su_script" --only brew -n --no-color >/dev/null 2>&1
+# Without --self-update it only says so, and does not download anything.
+mv "${su_dir}/bin/curl" "${su_dir}/bin/curl-real"
+# shellcheck disable=SC2016
+write_stub_to_dir "${su_dir}/bin" curl 'echo "curl $*" >>"$CALL_LOG"; exec curl-real "$@"'
+out="$(SU_INSTALL_DIR="${su_dir}/install" "${su_env[@]}" "$su_script" --only brew --no-color 2>&1)"
+grep -Fq "WARN: updates: ${SELF_UPDATE_NEXT_TEST_VERSION} is available (you have ${SELF_UPDATE_CURRENT_TEST_VERSION}), but replacing ${su_dir}/install/updates needs administrator rights. Add --self-update to install it with sudo, or reinstall to ~/.local/bin" <<<"$out"
+[ "$("$su_script" --version)" = "$SELF_UPDATE_CURRENT_TEST_VERSION" ]
+[ "$(grep -c '^curl ' "$CALL_LOG")" -eq 1 ]
+grep -q '^brew update$' "$CALL_LOG"
+if grep -q '^sudo' "$CALL_LOG"; then
+	echo "Expected no sudo without --self-update" >&2
+	exit 1
+fi
+mv "${su_dir}/bin/curl-real" "${su_dir}/bin/curl"
+: >"$CALL_LOG"
+SU_INSTALL_DIR="${su_dir}/install" "${su_env[@]}" "$su_script" --only brew -n --self-update --no-color >/dev/null 2>&1
 [ "$("$su_script" --version)" = "$SELF_UPDATE_NEXT_TEST_VERSION" ]
 [ "$(grep -c '^sudo -n ' "$CALL_LOG")" -eq 1 ]
 grep -q '^brew update$' "$CALL_LOG"
@@ -3944,8 +3990,10 @@ restore_old_version() {
 # A failed rename leaves the old version and no extra file.
 restore_old_version
 write_stub_to_dir "${su_dir}/bin" mv 'exit 1'
-SU_INSTALL_DIR="${su_dir}/install" "${su_env[@]}" "$su_script" --only brew --no-color >/dev/null 2>&1
+out="$(SU_INSTALL_DIR="${su_dir}/install" "${su_env[@]}" "$su_script" --only brew --self-update --no-color 2>&1)"
 rm "${su_dir}/bin/mv"
+# The password prompt is announced first.
+grep -Fq "WARN: updates: replacing ${su_dir}/install/updates needs administrator rights, so sudo may ask for your password" <<<"$out"
 [ "$("$su_script" --version)" = "$SELF_UPDATE_CURRENT_TEST_VERSION" ]
 [ "$(ls "${su_dir}/install")" = updates ]
 grep -q '^brew update$' "$CALL_LOG"
@@ -3953,7 +4001,7 @@ grep -q '^brew update$' "$CALL_LOG"
 # A copy that cannot run must never replace the installed one, or ask for sudo.
 restore_old_version
 create_self_update_fixture "${su_dir}/fixture" "$SELF_UPDATE_NEXT_TEST_VERSION" broken-script
-out="$(SU_INSTALL_DIR="${su_dir}/install" "${su_env[@]}" "$su_script" --only brew --no-color 2>&1)"
+out="$(SU_INSTALL_DIR="${su_dir}/install" "${su_env[@]}" "$su_script" --only brew --self-update --no-color 2>&1)"
 grep -q 'self-update downloaded script does not run' <<<"$out"
 [ "$("$su_script" --version)" = "$SELF_UPDATE_CURRENT_TEST_VERSION" ]
 [ "$(ls "${su_dir}/install")" = updates ]
@@ -3967,7 +4015,7 @@ restore_old_version
 create_self_update_fixture "${su_dir}/fixture" "$SELF_UPDATE_NEXT_TEST_VERSION"
 write_stub_to_dir "${su_dir}/bin" sudo 'exit 130'
 rc=0
-"${su_env[@]}" "$su_script" --only brew --no-color >/dev/null 2>&1 || rc=$?
+"${su_env[@]}" "$su_script" --only brew --self-update --no-color >/dev/null 2>&1 || rc=$?
 [ "$rc" -eq 130 ]
 [ ! -s "$CALL_LOG" ]
 chmod u+w "${su_dir}/install"
