@@ -3251,7 +3251,9 @@ function Add-ModuleResult {
 
     $note = ''
     $folded = $false
-    if ($Status -eq 'FAIL') {
+    if ($Status -eq 'OK' -and $script:DryRun) {
+        $note = 'would run'
+    } elseif ($Status -eq 'FAIL') {
         $note = $script:ModuleLastError
     } elseif ($Status -eq 'SKIP') {
         $note = $script:ModuleSkipReason
@@ -3449,7 +3451,11 @@ function Invoke-SelectedModules {
         return 1
     }
 
-    Write-LogLine ("Done in {0}s." -f $totalSeconds)
+    if ($script:DryRun) {
+        Write-LogLine 'Dry run finished. Nothing was changed. To apply it, run the same command without --dry-run.'
+    } else {
+        Write-LogLine ("Done in {0}s." -f $totalSeconds)
+    }
     return 0
 }
 
@@ -3617,7 +3623,7 @@ function Invoke-UpdatesMain {
         }
 
         Write-DebugLine ("log-level: {0}" -f $script:LogLevel)
-        Write-LogLine 'Starting updates...'
+        Write-LogLine $(if ($script:DryRun) { 'Dry run: showing what would run. Nothing will be changed.' } else { 'Starting updates...' })
         return (Invoke-SelectedModules)
     } finally {
         Exit-RunLock

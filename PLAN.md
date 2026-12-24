@@ -1,3 +1,10 @@
+# Fix: flags that beat config, and dry runs that say so
+
+- [x] `--mas-upgrade`, `--macos-updates`, and `--full` run `mas` and `macos` even when `SKIP_MODULES` lists them; the README sample no longer lists them.
+- [x] `--dry-run` opens and ends by saying that nothing is changed, and marks modules `would run`, on Bash and native Windows.
+
+---
+
 # Fix: change only what was asked for
 
 - [x] Self-update uses `sudo` only with an explicit `--self-update`, and announces the password prompt; other runs name the new version and how to install it.
