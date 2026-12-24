@@ -997,7 +997,7 @@ The Unix `updates` script exceeds the project's 500-line guideline. This is an i
 | 2026-12-23 | `claude` follows the user's channel; `CLAUDE_CHANNEL` overrides (v2.3.1) | Keep `claude install latest` | Respects a deliberate `stable` choice and package-manager installs | Reverses the v2.2.1 default; one config key restores it |
 | 2026-12-23 | `skills` updates global skills through an installed CLI only (v2.3.1) | Keep project scope and the `npx` fallback on | A machine-wide run should not edit the current project or download a tool nobody installed | `SKILLS_PROJECT=1` and `SKILLS_NPX=1` restore both |
 | 2026-12-23 | Self-update keeps using `sudo` for system-wide installs (v2.3.1) | Warn and ask for a manual update | The tool exists to remove manual update steps | The new copy is tested before it replaces the old one |
-| 2026-12-23 | `brew cleanup` is off by default                                  | Keep it on                           | It took seconds on every run, and Homebrew already cleans up what it upgrades | Old downloads can stay until Homebrew's own 30-day cleanup; `BREW_CLEANUP=1` restores it |
+| 2026-12-23 | `brew cleanup` is off by default                                  | Keep it on                           | It took seconds on every run, and Homebrew already cleans up what it upgrades | Old downloads can stay until Homebrew's own 30-day cleanup; `BREW_CLEANUP=1` in `~/.updatesrc` restores it |
 
 ## 18) Assumptions, Open Questions, Risks
 
