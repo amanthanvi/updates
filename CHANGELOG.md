@@ -12,6 +12,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 - On macOS and Linux, self-update uses `sudo` only when you pass `--self-update`, and says so before the password prompt. A copy in a directory you cannot write to, such as `/usr/local/bin`, is no longer replaced on ordinary runs; they say that a new version is available. For a scheduled run that should keep replacing it, add `--self-update`.
 - `--only python` upgrades the virtual environment that is active, after a warning that names it. Runs without `--only` still skip it.
 - `--dry-run` opens and ends by saying that nothing is changed, and marks modules `would run`. It used to end with `Done` and a 🎉, like a real run.
+- The closing recap says how many versions each module changed, puts tools that are not installed on one line, and names the modules that never ran after `--strict`.
+- On macOS and Linux, Ctrl+C prints the recap too: what finished, what was interrupted, and what never ran.
+- A module that fails always prints an `ERROR:` line and emits a JSONL `error` event. For npm, Bun, pip, `git pull`, `go install`, and most tools on native Windows, it includes the tool's own reason, such as `bun update -g exited 1: error: ConnectionRefused`.
+- `--log-level warn` keeps the failed modules and the retry hint at the end of a run. It used to drop both.
+- `macos` says in the recap that it only listed updates. `python` no longer suggests the dangerous `--pip-force` on every run with a system-managed Python.
 - The retry hint leaves out a module that failed only because `--require` or `REQUIRE_MODULES` needs it and it was skipped.
 
 ### Fixed
