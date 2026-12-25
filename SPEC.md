@@ -158,7 +158,7 @@ Module presets:
 - `--full`: enable the "everything" preset:
   - sets `--brew-mode greedy`
   - enables `--mas-upgrade` and `--macos-updates`
-  - runs all other auto-detected modules (including `uv`, `mise`, and `go`; `go` still requires `GO_BINARIES` to be configured)
+  - runs all other auto-detected modules (including `uv`, `mise`, and `go`)
   - on native Windows, selects every supported Windows module and ignores `SKIP_MODULES` from config; explicit `--skip` still wins
 - `--mas-upgrade` / `--no-mas-upgrade`: enable the `mas` module (default disabled).
 - `--macos-updates` / `--no-macos-updates`: enable the `macos` module (default disabled).
@@ -900,7 +900,7 @@ Ship all v1.0 features (config file, `--json`, new modules, `--brew-mode`, `--lo
   - Windows Claude/Pi missing dependency, `--only`, dry-run, success, failure, strict, and JSON cases.
   - Release invariant, unsafe output, dirty tree, existing tag, verification failure, and annotated-tag cases.
 - **Edge cases:**
-  - `GO_BINARIES` empty/unset (go module skips).
+  - No `GO_BINARIES` and no binaries from `go install` (go module skips).
   - `--json` + `--log-file` interaction.
   - `--only` with new module names.
   - UTF-8 BOM config files.
