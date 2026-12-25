@@ -112,6 +112,8 @@ C_BLUE=""
 
 # Our lock directory while this run holds it.
 RUN_LOCK=""
+# PIDs of the tee processes that copy our output to --log-file.
+LOG_TEES=""
 
 MODULE_REGISTRY='brew|module_brew|macos,linux|0|Update Homebrew formulae (+ optional casks)
 shell|module_shell|macos,linux|0|Update Oh My Zsh and custom git plugins/themes
@@ -5897,11 +5899,30 @@ acquire_run_lock() {
 	fi
 }
 
+# Copy a stream to the log file and to where it went before. Ctrl+C and a
+# SIGTERM to the whole process group reach tee too, but it still has to copy
+# what this run says about them.
+tee_log() {
+	trap '' INT TERM
+	exec tee -a -- "$LOG_FILE"
+}
+
 exit_cleanup() {
+	local pid
+	local -a STOPPING=()
 	command_cleanup
 	# Only this run's own lock, in case someone deleted it meanwhile.
 	[ -z "$RUN_LOCK" ] || [ "$(cut -d ' ' -f 1 "$RUN_LOCK" 2>/dev/null)" != "$$" ] || rm -f "$RUN_LOCK"
 	RUN_LOCK=""
+	[ -n "$LOG_TEES" ] || return 0
+	# Whoever reads the log next must find the last lines. Not for longer than
+	# two seconds: a process that a tool left running can keep tee alive. When a
+	# signal ends a redirected function, Bash still holds the streams it had
+	# replaced, from descriptor 10 up.
+	exec >/dev/null 2>&1 4>&- 5>&- 6>&- \
+		10>&- 11>&- 12>&- 13>&- 14>&- 15>&- 16>&- 17>&- 18>&- 19>&-
+	for pid in $LOG_TEES; do STOPPING+=("$pid"); done
+	wait_for_exit 20
 }
 
 # command_cleanup [terminal]: "terminal" after a signal that Ctrl+C may have
@@ -5944,7 +5965,10 @@ command_cleanup() {
 		fi
 	fi
 	for pid in ${COMMAND_PIDS[@]+"${COMMAND_PIDS[@]}"}; do
-		wait "$pid" 2>/dev/null || true
+		# A signal at the moment a process exits can make Bash forget that it
+		# exited. Bash would then wait for any other child, such as our tee, so
+		# ask the system whether it is still there.
+		[ -z "$(process_tree "$pid")" ] || wait "$pid" 2>/dev/null || true
 	done
 	COMMAND_PIDS=()
 	COMMAND_TOOL_PIDS=()
@@ -5997,16 +6021,18 @@ main() {
 		mkdir -p -- "$(dirname -- "$LOG_FILE")" || die "Failed to create log dir"
 		export UPDATES_LOG_REDIRECTED=1
 		if [ "$JSON" -eq 1 ]; then
-			exec 2> >(tee -a -- "$LOG_FILE" >&2)
+			exec 2> >(tee_log >&2)
 		else
-			exec > >(tee -a -- "$LOG_FILE") 2>&1
+			exec > >(tee_log) 2>&1
 		fi
+		LOG_TEES="$!"
 		# Bash 3.2 keeps its own end of the tee pipe open until it runs an
 		# external command, and that command inherits it. Spend that on one that
 		# exits at once, not on a tool whose background process would hold tee,
 		# and a pipeline reading our output, open.
 		env true
 	fi
+	trap exit_cleanup EXIT
 
 	exec 4>&"$HUMAN_FD" 5>&1 6>&2
 	init_platform_cache
@@ -6022,7 +6048,6 @@ main() {
 	# that runs "updates &". Commands should then ignore it too.
 	[ -n "$(trap -p INT)" ] || SIGINT_IGNORED=1
 	trap 'on_interrupt 143 SIGTERM' TERM
-	trap exit_cleanup EXIT
 	command_open_stop_pipe
 
 	if [ "$CHECK" -eq 1 ]; then

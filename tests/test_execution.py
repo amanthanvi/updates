@@ -356,6 +356,22 @@ class ExecutionTests(unittest.TestCase):
         self.until(lambda: not any(self.alive(timer) for timer in self.timer_pids()))
         self.assertNotIn('"ncu"', self.output('calls'))
 
+    def test_log_file_keeps_the_end_of_a_cancelled_run(self):
+        log = self.root / 'cancelled.log'
+        for sig, status in ((signal.SIGINT, 130), (signal.SIGTERM, 143)):
+            for extra in ((), ('--json',)):
+                with self.subTest(signal=sig, extra=extra):
+                    for name in ('ready', 'cancelled.log'):
+                        (self.root / name).unlink(missing_ok=True)
+                    # For npm, the output of a whole function is redirected.
+                    process = self.start('npm', 'node', ('--log-file', str(log)) + extra)
+                    self.until(lambda: (self.root / 'ready').exists())
+                    pauses = len(self.timer_pids())
+                    os.killpg(process.pid, sig)
+                    self.assertEqual(process.wait(timeout=5), status)
+                    self.assertIn('ERROR: Interrupted', self.output('cancelled.log'))
+                    self.assertLess(len(self.timer_pids()) - pauses, 20, 'Waited for tee until the limit')
+
     @staticmethod
     def wait_reading(process, master, timeout):
         """Wait for a process while reading its terminal: output that nobody
@@ -437,6 +453,19 @@ class ExecutionTests(unittest.TestCase):
                 self.assertEqual(process.wait(timeout=10), 143)
                 self.until(lambda: not self.alive(int(self.output('child.pid'))), timeout=1)
                 self.assertFalse((self.root / 'worker.finished').exists())
+
+    def test_sigterm_waits_for_a_tool_it_cannot_signal(self):
+        # For a command that sudo started, every kill fails.
+        self.script.write_text('#!/bin/bash\nkill() {\n\tcase " $* " in\n'
+                               '\t*" $(cat "$PROBE_DIR/child.pid" 2>/dev/null) "*) return 1 ;;\n\tesac\n'
+                               '\tbuiltin kill "$@"\n}\n' + self.script.read_text())
+        process = self.start('brew', 'brew')
+        self.until(lambda: (self.root / 'ready').exists())
+        process.send_signal(signal.SIGTERM)
+        with self.assertRaises(subprocess.TimeoutExpired):
+            process.wait(timeout=1)
+        (self.root / 'release').touch()
+        self.assertEqual(process.wait(timeout=5), 143)
 
     def test_child_interrupt_status_stops_later_modules(self):
         process = self.start('brew130', 'brew,node')

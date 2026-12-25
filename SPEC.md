@@ -362,6 +362,8 @@ See [Section 3.8](#38---json-jsonl-streaming-output) for the full event type tab
 
 `--log-file <path>` duplicates output to the given file by teeing **both stdout and stderr** and appending (`tee -a`). The log directory is created if missing (`mkdir -p`). Colors are stripped from the log file.
 
+On macOS and Linux, the file is complete when `updates` returns, also after Ctrl+C or SIGTERM. The only exception is a process that a tool left running and that still holds the output: `updates` waits for it no longer than 2 seconds.
+
 When `--json` is active, the log file receives the human-readable stderr output, not the JSONL stream.
 
 ### 5.4 Unix command execution and cancellation
