@@ -155,6 +155,23 @@ else
 	pass "verification failure leaves no tag"
 fi
 
+build_repo="$TMP_ROOT/build-repo"
+make_release_repo "$build_repo"
+cp "$ROOT/scripts/release-build.sh" "$build_repo/scripts/release-build.sh"
+: >"$build_repo/updates.cmd"
+: >"$build_repo/updates.ps1"
+build_stubs="$TMP_ROOT/build-stubs"
+mkdir "$build_stubs"
+printf '#!/bin/sh\n: >"$3"\n' >"$build_stubs/zip"
+chmod +x "$build_stubs/zip"
+build_release() {
+	PATH="$build_stubs:$PATH" bash "$build_repo/scripts/release-build.sh" 9.8.7
+}
+expect_success "release build succeeds" build_release
+printf '#!/bin/sh\nexit 1\n' >"$build_stubs/sha256sum"
+chmod +x "$build_stubs/sha256sum"
+expect_failure "release build stops when a checksum fails" build_release
+
 if command -v make >/dev/null 2>&1; then
 	expect_success "make install creates the bin folder" make -C "$ROOT" install BINDIR="$TMP_ROOT/prefix/bin"
 fi
