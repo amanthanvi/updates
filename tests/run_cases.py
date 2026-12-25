@@ -24,10 +24,13 @@ SUITES = {
     'execution': [sys.executable, str(ROOT / 'tests' / 'test_execution.py')],
     'release': ['bash', str(ROOT / 'tests' / 'test_release.sh')],
 }
+# This one waits 30 seconds for the default progress interval and does almost no
+# work, so it runs beside the other cases instead of taking the place of one.
+MOSTLY_WAITS = 'test_heartbeat_is_live_and_quiet_mode_has_no_helper'
 # Started first, so that no long case is left running alone at the end. The
 # order changes nothing else, and a name that no longer exists is harmless.
 LONGEST_FIRST = (
-    'test_heartbeat_is_live_and_quiet_mode_has_no_helper',
+    MOSTLY_WAITS,
     'still-running messages pause while a command reads keys',
     'test_parent_signals_stop_active_commands',
     'test_instant_commands_never_stall_the_run',
@@ -120,13 +123,18 @@ def registered(suites):
 
 
 def run(cases, jobs, root):
-    """Run every case, at most `jobs` at a time, and return those that ended."""
+    """Run every case, at most `jobs` at a time (not counting the one that
+    waits, unless jobs is 1), and return those that ended."""
     order = {name: index for index, name in enumerate(LONGEST_FIRST)}
     waiting = sorted(cases, key=lambda case: order.get(case.name, len(order)))
     running, ended = [], []
+
+    def has_room():
+        return len([case for case in running if jobs == 1 or case.name != MOSTLY_WAITS]) < jobs
+
     try:
         while waiting or running:
-            while waiting and len(running) < jobs:
+            while waiting and has_room():
                 case = waiting.pop(0)
                 running.append(case)
                 case.start(root / str(len(ended) + len(running)))

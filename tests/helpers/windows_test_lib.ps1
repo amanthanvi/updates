@@ -1111,7 +1111,7 @@ function Invoke-RegisteredCases {
         $failed = @()
         $ran = 0
         do {
-            Start-Sleep -Milliseconds 100
+            Start-Sleep -Milliseconds 250
             # Look at the workers first: what they wrote before they ended counts.
             $isOver = @($workers | Where-Object { -not $_.Process.HasExited }).Count -eq 0
             foreach ($unit in $units) {
