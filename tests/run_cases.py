@@ -89,8 +89,10 @@ class Case:
             self.process = subprocess.Popen(
                 SUITES[self.suite] + ['--case', self.name, (folder / 'done').as_posix()], cwd=ROOT, env=env,
                 stdin=subprocess.DEVNULL, stdout=output, stderr=subprocess.STDOUT, start_new_session=True)
-        if ON_WINDOWS:
-            KERNEL32.AssignProcessToJobObject(self.job, int(self.process._handle))
+        # Bash takes far longer to start a program of its own than this does.
+        if (ON_WINDOWS and not KERNEL32.AssignProcessToJobObject(self.job, int(self.process._handle))
+                and self.process.poll() is None):
+            sys.exit(f'tests: Windows did not let this script control the case "{self.name}"')
 
     def finished(self):
         status = self.process.poll()
@@ -164,6 +166,12 @@ def registered(suites):
 def run(cases, jobs, root):
     """Run every case, at most `jobs` at a time (not counting the one that
     waits, unless jobs is 1), and return those that ended."""
+    # A signal is only noted here and acted on below. Otherwise it could arrive
+    # between the start of a case and the moment this script knows its process,
+    # or cut the cleanup short.
+    caught = []
+    handlers = {number: signal.signal(number, lambda number, frame: caught.append(number))
+                for number in (signal.SIGINT, signal.SIGTERM) if signal.getsignal(number) != signal.SIG_IGN}
     order = {name: index for index, name in enumerate(LONGEST_FIRST)}
     waiting = sorted(cases, key=lambda case: order.get(case.name, len(order)))
     running, ended = [], []
@@ -173,10 +181,12 @@ def run(cases, jobs, root):
 
     try:
         while waiting or running:
-            while waiting and has_room():
+            while waiting and has_room() and not caught:
                 case = waiting.pop(0)
                 running.append(case)
                 case.start(root / str(len(ended) + len(running)))
+            if caught:
+                raise KeyboardInterrupt if caught[0] == signal.SIGINT else SystemExit(128 + caught[0])
             time.sleep(.01)
             for case in [case for case in running if case.finished()]:
                 running.remove(case)
@@ -190,6 +200,8 @@ def run(cases, jobs, root):
                 KERNEL32.TerminateJobObject(case.job, 1)
         for case in started:
             case.stop()
+        for number, handler in handlers.items():
+            signal.signal(number, handler)
     return ended
 
 

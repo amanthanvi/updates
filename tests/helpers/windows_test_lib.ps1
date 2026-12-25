@@ -1216,12 +1216,15 @@ function Invoke-RegisteredCases {
         }
     } finally {
         foreach ($worker in $workers) {
-            if (-not $worker.Process.HasExited) { $worker.Process.Kill($true) }
+            if (-not $worker.Process.HasExited) {
+                $worker.Process.Kill($true)
+                $null = $worker.Process.WaitForExit(10000)
+            }
         }
         if ($KeepTemp) {
             Write-Host ('Kept {0}' -f $runRoot)
         } else {
-            Remove-Item -LiteralPath $runRoot -Recurse -Force -ErrorAction SilentlyContinue
+            try { Remove-TestRoot -Path $runRoot } catch { Write-Host ('Could not remove {0}: {1}' -f $runRoot, $_.Exception.Message) }
         }
     }
 }
