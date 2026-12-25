@@ -264,7 +264,7 @@ Tests require `python3` with either public `packaging` or pip's vendored packagi
 ./scripts/test.sh --jobs 1   # one at a time, for debugging
 ```
 
-On Windows, run `pwsh ./tests/test_windows_native.ps1`, with `-Filter REGEX` or `-Jobs 1` if needed. `scripts/test.sh` also runs the Unix cases under Git Bash, and some of those need a Unix system to pass.
+On Windows, the suite that counts is `pwsh ./tests/test_windows_native.ps1` (`-Filter REGEX`, `-Jobs 1`). `scripts/test.sh` runs it too, but first runs the Unix cases under Git Bash, and many of those are not expected to pass there.
 
 ## Notes / Safety
 

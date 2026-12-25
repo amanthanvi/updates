@@ -200,9 +200,6 @@ def main():
     root = Path(tempfile.mkdtemp(prefix='updates-tests-'))
     try:
         ended = run(cases, jobs, root)
-    except KeyboardInterrupt:
-        print('Interrupted.', file=sys.stderr)
-        return 130
     finally:
         # Some cases take write permission away from folders of their own.
         for folder, _, _ in os.walk(root):
@@ -220,4 +217,8 @@ def main():
 
 
 if __name__ == '__main__':
-    sys.exit(main())
+    try:
+        sys.exit(main())
+    except KeyboardInterrupt:
+        print('Interrupted.', file=sys.stderr)
+        sys.exit(130)

@@ -28,6 +28,9 @@ $result = [ordered]@{
 }
 
 try {
+    # A program inherits that Ctrl+C is ignored, for example from a shell without
+    # a terminal that started the tests. The one under test must not.
+    Set-IgnoreCtrlC $false
     if ($SignalType -eq 'CtrlBreak') {
         $nativeProcess = Start-BootstrapProcessInNewGroup -InstallRoot $InstallRoot -ArgumentList $bootstrapArgs
     } else {
@@ -52,13 +55,10 @@ try {
         Wait-ForNativeProcessExit -Process $nativeProcess -FailureMessage ("bootstrap did not exit after {0}" -f $SignalType)
         $result.child_exit = Get-NativeProcessExitCode -Process $nativeProcess
     } else {
-        try {
-            Set-IgnoreCtrlC $true
-            Send-CtrlC
-        }
-        finally {
-            Set-IgnoreCtrlC $false
-        }
+        # Windows sends this to every program on the console, this one included,
+        # and may deliver it only later. So this one ignores it until its end.
+        Set-IgnoreCtrlC $true
+        Send-CtrlC
 
         Wait-ForProcessExit -Process $process -FailureMessage ("bootstrap did not exit after {0}" -f $SignalType)
         $result.child_exit = $process.ExitCode

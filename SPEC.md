@@ -873,7 +873,7 @@ Ship all v1.0 features (config file, `--json`, new modules, `--brew-mode`, `--lo
 
 - Lint: `./scripts/lint.sh` (runs `bash -n`, `shellcheck`, `shfmt -d`).
 - Tests: `./scripts/test.sh [--jobs N] [FILTER]` (runs the Unix suites through `tests/run_cases.py`, and the native Windows suite when available; exits `5` if no case matches; requires `python3` with public `packaging` or pip's vendored packaging module available).
-- Windows tests: `./tests/test_windows_native.ps1 [-Jobs N] [-Filter REGEX]`. This is the check that has to pass on Windows. There, `./scripts/test.sh` needs Git Bash: it skips the execution suite, which needs Unix terminals, runs the other Unix cases, some of which fail because they rely on Unix signals, and then runs the Windows suite. It succeeds only if both parts do.
+- Windows tests: `./tests/test_windows_native.ps1 [-Jobs N] [-Filter REGEX]`. This is the check that has to pass on Windows. There, `./scripts/test.sh` needs Git Bash: it skips the execution suite, which needs Unix terminals, runs the other Unix cases, and then runs the Windows suite, and it succeeds only if both do. The Unix cases are not expected to pass on Windows: many need Unix signals, paths, or terminals.
 - Cases run side by side, by default one per CPU. `UPDATES_TEST_JOBS` sets another number; `1` runs them one at a time. Each case has its own temp folder, home folder, cache, and lock. A run fails if a case fails, crashes, stops early, hangs, or does not run, and its summary gives the number of cases that ran and the number registered.
 - Release guards: `bash ./tests/test_release.sh` (isolated temporary repositories and paths).
 - Tests use temporary `PATH` stubs to avoid modifying the developer's machine.

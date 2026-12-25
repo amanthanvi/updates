@@ -29,10 +29,15 @@ while [ "$#" -gt 0 ]; do
 	shift
 done
 
+# Ctrl+C ends the whole run, whatever the program it interrupted returns.
+trap 'exit 130' INT
+
 # The Windows cases run even if Unix ones fail. The result covers both.
 unix_status=0
 python3 ./tests/run_cases.py "$filter" || unix_status=$?
 no_match=5
+# Ended by a signal, which may not have reached this script.
+[ "$unix_status" -lt 128 ] || exit "$unix_status"
 
 if command -v pwsh >/dev/null 2>&1; then
 	# shellcheck disable=SC2016
@@ -46,7 +51,14 @@ if command -v pwsh >/dev/null 2>&1; then
 		if [ -n "$native_cases" ]; then
 			[ "$unix_status" -ne "$no_match" ] || unix_status=0
 			native_status=0
-			"${native_suite[@]}" || native_status=$?
+			done_file="$(mktemp)"
+			trap 'rm -f "$done_file"' EXIT
+			"${native_suite[@]}" -DoneFile "$done_file" || native_status=$?
+			# PowerShell can return 0 when it is interrupted.
+			if [ "$native_status" -eq 0 ] && [ ! -s "$done_file" ]; then
+				echo "scripts/test.sh: the Windows cases did not run to their end" >&2
+				native_status=1
+			fi
 			if [ "$unix_status" -ne 0 ]; then
 				echo "scripts/test.sh: the Unix cases above failed (exit ${unix_status})" >&2
 			fi

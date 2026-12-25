@@ -4,11 +4,12 @@ param(
     # Cases to run at once. 0 means UPDATES_TEST_JOBS, or one per CPU; use 1 for debugging.
     [int]$Jobs = 0,
     [switch]$List,
+    # Written at the end of a run in which every case passed.
+    [string]$DoneFile,
     # Used by the workers, which run this script again for each case.
     [string]$RunCase,
     [int]$RunPart = 0,
-    [int]$RunParts = 1,
-    [string]$DoneFile
+    [int]$RunParts = 1
 )
 
 Set-StrictMode -Version Latest
@@ -3603,3 +3604,6 @@ Invoke-RegisteredCases -ScriptPath $PSCommandPath -Jobs $Jobs -KeepTemp:$KeepTem
     'native payload --check reports without updating and a run lists its changes'
 )
 Write-Host 'All Windows-native tests passed.'
+if ($DoneFile) {
+    [System.IO.File]::WriteAllText($DoneFile, 'passed')
+}
