@@ -2207,6 +2207,9 @@ function Get-CheckWinget {
         $script:CheckNote = 'could not read the table winget printed'
         return 3
     }
+    if ($script:CheckRows | Where-Object { "$_".Contains([char]0x2026) }) {
+        $script:CheckNote = 'winget cut off what ends in an ellipsis; winget 1.29 and later do not'
+    }
     return 0
 }
 
