@@ -1470,7 +1470,8 @@ case "$*" in
 	[ -z "${PIP_LOG:-}" ] || printf "%b" "$PIP_STUB_LOG" >"$PIP_LOG"
 	echo "[]"
 	;;
-*json.load*) cat >/dev/null ;;
+*"list --editable"*) echo "[]" ;;
+*json.load*) cat >/dev/null; printf "%b" "${PIP_STUB_ROWS:-}" ;;
 esac'
 run_index() { PIP_STUB_LOG="$1" PATH="${index_bin}:${BASE_PATH}" "$SCRIPT" --only python --no-emoji --no-color "${@:2}" 2>&1; }
 no_page='2026-01-01T00:00:00,000 Could not fetch URL https://pypi.org/simple'
@@ -1494,6 +1495,10 @@ for args in '' --check; do
 	out="$(run_index "${unreachable}2026-01-01T00:00:00,000   Found link https://x.invalid/a.whl, version: 1\n" $args)"
 	grep -q 'pip could not read one of its package indexes: connection error: no route' <<<"$out"
 	[ -z "$args" ] || grep -q "python  *can't tell" <<<"$out"
+	# shellcheck disable=SC2086
+	out="$(PIP_STUB_ROWS='idna\t3.1\t3.2\n' run_index "${unreachable}2026-01-01T00:00:00,000   Found link https://x.invalid/a.whl, version: 1\n" $args)" || [ "$args" = --check ]
+	grep -q 'pip could not read one of its package indexes: connection error: no route' <<<"$out"
+	grep -q idna <<<"$out"
 done
 
 UPDATES_TEST_CASE

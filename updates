@@ -4148,28 +4148,30 @@ module_python() {
 		packages+=("$pkg")
 	done <<<"$names"
 
+	index_problem="$(pip_index_problem "${list_log_dir}/log")"
+	command_remove_temp "$list_log_dir"
+	case "$index_problem" in
+	'') ;;
+	*' one of '*)
+		# Not a failure: a private index may be reachable only at work.
+		warn "python: ${index_problem}"
+		;;
+	*)
+		err "python: ${index_problem}"
+		return 1
+		;;
+	esac
+
 	if [ "${#packages[@]}" -eq 0 ]; then
-		index_problem="$(pip_index_problem "${list_log_dir}/log")"
-		case "$index_problem" in
-		'') ;;
-		*' one of '*)
-			# Not a failure: a private index may be reachable only at work.
-			warn "python: ${index_problem}"
+		if [ -n "$index_problem" ]; then
 			return 0
-			;;
-		*)
-			err "python: ${index_problem}"
-			return 1
-			;;
-		esac
-		if [ "$use_user" -eq 1 ]; then
+		elif [ "$use_user" -eq 1 ]; then
 			log "All user-site Python packages are up-to-date. $(emoji "✅")"
 		else
 			log "All Python packages are up-to-date. $(emoji "✅")"
 		fi
 		return 0
 	fi
-	command_remove_temp "$list_log_dir"
 
 	# pip would also replace an editable install when another package's new release
 	# needs a newer version of it, so hold each one at the version it has. The
@@ -5051,16 +5053,14 @@ for p in json.load(sys.stdin): print("%s\t%s\t%s" % (p["name"], p.get("version",
 		CHECK_NOTE="could not parse the pip output"
 		return 1
 	fi
-	if [ -z "$rows" ]; then
-		CHECK_NOTE="$(pip_index_problem "${log_dir}/log")"
-		case "$CHECK_NOTE" in
-		'') ;;
-		*' one of '*) return 3 ;;
-		*) return 1 ;;
-		esac
-	fi
+	CHECK_NOTE="$(pip_index_problem "${log_dir}/log")"
 	command_remove_temp "$log_dir"
 	check_add "$rows"
+	case "$CHECK_NOTE" in
+	'') ;;
+	*' one of '*) [ -n "$rows" ] || return 3 ;;
+	*) return 1 ;;
+	esac
 }
 
 check_uv() {
