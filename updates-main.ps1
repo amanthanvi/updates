@@ -1234,36 +1234,10 @@ function Test-NpmCandidateEngine {
         $preflightOptionList.RemoveAt($preflightOptionList.Count - 1)
     }
     $preflightOptions = @($preflightOptionList)
-    $preflightOptions += @('--dry-run', '--ignore-scripts', '--engine-strict', '--loglevel=error') + $lastOption
+    # Flags win over npmrc files and variables.
+    $preflightOptions += @('--dry-run', '--ignore-scripts', '--engine-strict', '--no-force', '--loglevel=error') + $lastOption
     $preflightArgs = New-NpmInstallArguments -Options $preflightOptions -Packages @($Package)
-    $forceWasSet = Test-Path Env:NPM_CONFIG_FORCE
-    $engineStrictWasSet = Test-Path Env:NPM_CONFIG_ENGINE_STRICT
-    $loglevelWasSet = Test-Path Env:NPM_CONFIG_LOGLEVEL
-    $previousForce = $env:NPM_CONFIG_FORCE
-    $previousEngineStrict = $env:NPM_CONFIG_ENGINE_STRICT
-    $previousLoglevel = $env:NPM_CONFIG_LOGLEVEL
-    try {
-        $env:NPM_CONFIG_FORCE = 'false'
-        $env:NPM_CONFIG_ENGINE_STRICT = 'true'
-        $env:NPM_CONFIG_LOGLEVEL = 'error'
-        $result = Invoke-LoggedProcess -FilePath $Npm -ArgumentList $preflightArgs -Capture
-    } finally {
-        if ($forceWasSet) {
-            $env:NPM_CONFIG_FORCE = $previousForce
-        } else {
-            Remove-Item Env:NPM_CONFIG_FORCE -ErrorAction SilentlyContinue
-        }
-        if ($engineStrictWasSet) {
-            $env:NPM_CONFIG_ENGINE_STRICT = $previousEngineStrict
-        } else {
-            Remove-Item Env:NPM_CONFIG_ENGINE_STRICT -ErrorAction SilentlyContinue
-        }
-        if ($loglevelWasSet) {
-            $env:NPM_CONFIG_LOGLEVEL = $previousLoglevel
-        } else {
-            Remove-Item Env:NPM_CONFIG_LOGLEVEL -ErrorAction SilentlyContinue
-        }
-    }
+    $result = Invoke-LoggedProcess -FilePath $Npm -ArgumentList $preflightArgs -Capture
     if ($result.Output -match 'EBADENGINE') {
         return (ConvertTo-CommandOutcome -Status skip -Reason incompatible-engine -Message 'package is incompatible with the active Node runtime')
     }

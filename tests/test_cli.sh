@@ -2450,7 +2450,7 @@ write_ncu_stub '{"npm":"12.0.1","example-cli":"2.0.0"}'
 write_stub npm '
 echo "npm $*" >>"$CALL_LOG"
 case " $* " in
-*" --dry-run --ignore-scripts --engine-strict --loglevel=error -- npm@12.0.1 "*)
+*" --dry-run --ignore-scripts --engine-strict --no-force --loglevel=error -- npm@12.0.1 "*)
 	echo "npm error code EBADENGINE" >&2
 	echo "npm error notsup Required: {\"node\":\"^24.15.0\"}" >&2
 	echo "npm error notsup Actual: {\"node\":\"v24.13.0\"}" >&2
@@ -2466,7 +2466,7 @@ esac
 node_filter_stderr="${tmp_dir}/node-filter-stderr.log"
 out="$("$SCRIPT" --only node --no-emoji --no-color 2>"$node_filter_stderr")"
 echo "$out" | grep -q '^==> node END (OK)'
-grep -q '^npm install -g --dry-run --ignore-scripts --engine-strict --loglevel=error -- npm@12.0.1$' "$CALL_LOG"
+grep -q '^npm install -g --dry-run --ignore-scripts --engine-strict --no-force --loglevel=error -- npm@12.0.1$' "$CALL_LOG"
 grep -q '^npm install -g -- example-cli@2.0.0$' "$CALL_LOG"
 if grep -q '^npm install -g -- npm@12.0.1$' "$CALL_LOG"; then
 	echo "Expected engine-incompatible npm candidate to be skipped" >&2
@@ -2501,19 +2501,13 @@ mkdir -p "$config_home_node_engine_flags"
 cat >"${config_home_node_engine_flags}/.updatesrc" <<EOF
 NODE_NPM_INSTALL_FLAGS=--registry=https://registry.example.invalid --force false -f=true -fg --silent
 EOF
-# Like npm, refuse a package only when nothing overrides the engine check. A
-# check that merely failed would be inconclusive, and hide a missing protection.
+# Like npm, refuse a package only when nothing overrides the engine check: flags
+# win over npmrc files and variables, which npm reads in any mix of cases.
 # shellcheck disable=SC2016
 write_stub npm '
 echo "npm $*" >>"$CALL_LOG"
 case " $* " in
-*" --dry-run "*" bad-cli@2.0.0 "*)
-	[ "${NPM_CONFIG_FORCE:-}" = "false" ] || exit 0
-	[ "${NPM_CONFIG_ENGINE_STRICT:-}" = "true" ] || exit 0
-	[ "${NPM_CONFIG_LOGLEVEL:-}" = "error" ] || exit 0
-	[ "${npm_config_force:-}" = "false" ] || exit 0
-	[ "${npm_config_engine_strict:-}" = "true" ] || exit 0
-	[ "${npm_config_loglevel:-}" = "error" ] || exit 0
+*" --dry-run --ignore-scripts --engine-strict --no-force --loglevel=error -- bad-cli@2.0.0 "*)
 	echo "npm error code EBADENGINE" >&2
 	exit 1
 	;;
@@ -2531,13 +2525,13 @@ esac
 : >"$CALL_LOG"
 out="$(npm_config_force=true npm_config_loglevel=silent HOME="$config_home_node_engine_flags" "$SCRIPT" --only node --no-emoji --no-color)"
 echo "$out" | grep -q '^==> node END (OK)'
-grep -q '^npm install -g --registry=https://registry.example.invalid --dry-run --ignore-scripts --engine-strict --loglevel=error -- example-cli@2.0.0$' "$CALL_LOG"
+grep -q '^npm install -g --registry=https://registry.example.invalid --dry-run --ignore-scripts --engine-strict --no-force --loglevel=error -- example-cli@2.0.0$' "$CALL_LOG"
 grep -q '^npm install -g --registry=https://registry.example.invalid --force false -f=true -fg --silent -- example-cli@2.0.0$' "$CALL_LOG"
 if grep 'bad-cli@2.0.0$' "$CALL_LOG" | grep -qv -- '--dry-run'; then
 	echo "Expected the engine check to skip bad-cli whatever the configuration says" >&2
 	exit 1
 fi
-if grep -- '--dry-run' "$CALL_LOG" | grep -q -- '--force'; then
+if grep -- '--dry-run' "$CALL_LOG" | grep -q -- ' --force'; then
 	echo "Expected engine preflight to ignore --force" >&2
 	exit 1
 fi
@@ -2559,14 +2553,14 @@ for flag in --prefix --registry; do
 	echo "NODE_NPM_INSTALL_FLAGS=--legacy-peer-deps ${flag}" >"${config_home_node_flag_value}/.updatesrc"
 	: >"$CALL_LOG"
 	HOME="$config_home_node_flag_value" "$SCRIPT" --only node --no-emoji --no-color >/dev/null 2>&1
-	grep -q -- "^npm install -g --legacy-peer-deps --dry-run --ignore-scripts --engine-strict --loglevel=error ${flag} -- example-cli@2.0.0$" "$CALL_LOG"
+	grep -q -- "^npm install -g --legacy-peer-deps --dry-run --ignore-scripts --engine-strict --no-force --loglevel=error ${flag} -- example-cli@2.0.0$" "$CALL_LOG"
 	grep -q -- "^npm install -g --legacy-peer-deps ${flag} -- example-cli@2.0.0$" "$CALL_LOG"
 done
 # A flag that needs no value must not get the last word.
 echo "NODE_NPM_INSTALL_FLAGS=--no-dry-run" >"${config_home_node_flag_value}/.updatesrc"
 : >"$CALL_LOG"
 HOME="$config_home_node_flag_value" "$SCRIPT" --only node --no-emoji --no-color >/dev/null 2>&1
-grep -q -- '^npm install -g --no-dry-run --dry-run --ignore-scripts --engine-strict --loglevel=error -- example-cli@2.0.0$' "$CALL_LOG"
+grep -q -- '^npm install -g --no-dry-run --dry-run --ignore-scripts --engine-strict --no-force --loglevel=error -- example-cli@2.0.0$' "$CALL_LOG"
 
 UPDATES_TEST_CASE
 

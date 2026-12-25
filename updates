@@ -1284,10 +1284,9 @@ npm_preflight_candidate_engine() {
 	}
 
 	npm_err_log="$npm_log_dir/stderr"
-	debug "+ npm install -g ${preflight_options[*]} --dry-run --ignore-scripts --engine-strict --loglevel=error ${last_option:+${last_option} }-- ${package}"
-	npm_config_force=false npm_config_engine_strict=true npm_config_loglevel=error \
-		NPM_CONFIG_FORCE=false NPM_CONFIG_ENGINE_STRICT=true NPM_CONFIG_LOGLEVEL=error \
-		command_execute "node: checking engine compatibility for ${package}" npm install -g "${preflight_options[@]}" --dry-run --ignore-scripts --engine-strict --loglevel=error ${last_option:+"$last_option"} -- "$package" >/dev/null 2>"$npm_err_log"
+	debug "+ npm install -g ${preflight_options[*]} --dry-run --ignore-scripts --engine-strict --no-force --loglevel=error ${last_option:+${last_option} }-- ${package}"
+	# Flags win over npmrc files and variables, which npm reads in any mix of cases.
+	command_execute "node: checking engine compatibility for ${package}" npm install -g "${preflight_options[@]}" --dry-run --ignore-scripts --engine-strict --no-force --loglevel=error ${last_option:+"$last_option"} -- "$package" >/dev/null 2>"$npm_err_log"
 	if grep -q 'EBADENGINE' "$npm_err_log"; then
 		command_outcome_set skip incompatible-engine "package is incompatible with the active Node runtime"
 	else

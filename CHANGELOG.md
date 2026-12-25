@@ -26,6 +26,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 - `--non-interactive` no longer lets `skills` install updates with critical security findings. It passed `--yes`, which approves them; such an update now fails the module. The same applies to every run on native Windows, where the question would stay hidden.
 - `node` always looks at npm's own packages. When npm-check-updates was installed with Bun or pnpm, it listed that manager's packages, so `updates` installed them into npm and missed npm's own updates.
 - `node` never installs anything while it checks a package. When `NODE_NPM_INSTALL_FLAGS` ended with a flag that lacks its value, such as `--prefix`, npm took `--dry-run` for the value, and the check became an install.
+- On macOS and Linux, a mixed-case variable such as `Npm_Config_Force=true` no longer turns off the check for packages that do not support your Node version.
 - On macOS and Linux, stopping a run at the moment it starts a tool no longer leaves that tool or a progress helper running. The helper could go on printing `still running` and keep a pipeline open.
 
 ## [2.5.0] - 2026-12-23
