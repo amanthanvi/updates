@@ -1,8 +1,12 @@
 # Release preparation: v2.6.0
 
-- [x] Include the safer defaults from #40, the flag and dry-run fixes from #45, the faster runs from #41 and #42, and the release gate from #37.
+- [x] Include the safer defaults from #40, the flag and dry-run fixes from #45, the faster runs from #41 and #42, the helper process fix from #47, and the release gate from #37.
 - [x] Align Unix/Windows versions, installer defaults, self-update test fixtures, README, SPEC, and the dated changelog for v2.6.0.
 - Release gates: `./scripts/release.sh 2.6.0`, green cross-platform CI on `main` for the release commit, and the existing GitHub release workflow's artifact and attestation verification.
+# Fix: helpers that outlive a killed run
+
+- [x] The `still running` helper and the one that copies a tool's output end when the run they belong to is gone, for example after `kill -9`.
+- [x] Tests: each helper is gone soon after its run is killed, while the tool it was following still runs.
 
 ---
 
