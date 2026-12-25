@@ -56,6 +56,9 @@ config_required_modules=()
 successes=()
 skipped=()
 failures=()
+# Failed modules that running again could fix. A required module that was
+# skipped is not one: its reason needs fixing first.
+retryable=()
 only_modules_count=0
 skip_modules_count=0
 config_skip_modules_count=0
@@ -158,6 +161,9 @@ NCU_RESOLVED=0
 NCU_MODE=""
 NCU_CMD=""
 NCU_RESOLUTION_REASON=""
+# Without --packageManager, an ncu that Bun or pnpm installed lists that
+# manager's packages, which would then be installed into npm.
+NCU_ARGS=(-g --enginesNode --jsonUpgraded --packageManager npm)
 NODE_TOOLS_READY=0
 COMMAND_OUTCOME_STATUS=""
 COMMAND_OUTCOME_REASON=""
@@ -168,6 +174,7 @@ COMMAND_STDERR=""
 COMMAND_QUIET=0
 GIT_REPOS=()
 PYTHON_USE_USER=0
+PYTHON_VENV=""
 # Filled by check_<module>: "<package>\t<installed>\t<newest>" rows, a remark.
 CHECK_ROWS=()
 CHECK_NOTE=""
@@ -1498,8 +1505,8 @@ ncu_command_label() {
 	fi
 
 	case "$NCU_MODE" in
-	cmd) stdout_print "${NCU_CMD} -g --enginesNode --jsonUpgraded" ;;
-	npx) stdout_print "npx --yes npm-check-updates -g --enginesNode --jsonUpgraded" ;;
+	cmd) stdout_print "${NCU_CMD} ${NCU_ARGS[*]}" ;;
+	npx) stdout_print "npx --yes npm-check-updates ${NCU_ARGS[*]}" ;;
 	*) return 1 ;;
 	esac
 }
@@ -2210,6 +2217,25 @@ maybe_self_update() {
 		return 0
 	fi
 
+	# Replacing the script needs write access to its directory, not to the file.
+	local self_dir=""
+	local -a elevate=()
+	self_dir="$(cd "$(dirname "$self_path")" && pwd)"
+	if [ ! -w "$self_dir" ]; then
+		if ! cmd_exists sudo; then
+			warn "updates: ${latest} is available (you have ${UPDATES_VERSION}), but self-update requires write access to ${self_dir} (try installing to ~/.local/bin)"
+			return 0
+		fi
+		# A password prompt nobody asked for is a surprise, so sudo needs an
+		# explicit --self-update.
+		if [ "$SELF_UPDATE_FORCE_REFRESH" -ne 1 ]; then
+			warn "updates: ${latest} is available (you have ${UPDATES_VERSION}), but replacing ${self_dir}/$(basename "$self_path") needs administrator rights. Add --self-update to install it with sudo, or reinstall to ~/.local/bin"
+			return 0
+		fi
+		elevate=(sudo)
+		[ "$NON_INTERACTIVE" -eq 0 ] || elevate=(sudo -n)
+	fi
+
 	warn "updates: self-update available (${UPDATES_VERSION} -> ${latest})"
 
 	local tmp_dir=""
@@ -2301,18 +2327,8 @@ maybe_self_update() {
 		exec "$self_path" "${ORIGINAL_ARGS[@]}"
 	fi
 
-	# Replacing the script needs write access to its directory, not to the file.
-	local self_dir=""
-	local -a elevate=()
-	self_dir="$(cd "$(dirname "$self_path")" && pwd)"
-	if [ ! -w "$self_dir" ]; then
-		if ! cmd_exists sudo; then
-			warn "updates: self-update requires write access to ${self_dir} (try installing to ~/.local/bin)"
-			command_remove_temp "$tmp_dir"
-			return 0
-		fi
-		elevate=(sudo)
-		[ "$NON_INTERACTIVE" -eq 0 ] || elevate=(sudo -n)
+	if [ "${#elevate[@]}" -gt 0 ] && [ "$NON_INTERACTIVE" -eq 0 ]; then
+		warn "updates: replacing ${self_dir}/$(basename "$self_path") needs administrator rights, so sudo may ask for your password"
 	fi
 
 	# Copy next to the installed script, then rename, so an interrupted copy
@@ -2398,7 +2414,7 @@ run_doctor() {
 		elif [ -w "$(dirname "$self_path")" ]; then
 			doctor_record self_update_path ok "installed copy is writable"
 		elif cmd_exists sudo; then
-			doctor_record self_update_path warn "installed copy is not writable; self-update will use sudo (reinstall to ~/.local/bin to avoid it)"
+			doctor_record self_update_path warn "installed copy is not writable; it updates only with --self-update, which uses sudo (reinstall to ~/.local/bin to avoid it)"
 		else
 			doctor_record self_update_path warn "installed copy is not writable; update through its package manager or reinstall to ~/.local/bin"
 		fi
@@ -2580,6 +2596,17 @@ config_parse_module_list() {
 # beyond 64 bits, and the pip worker loop would then never start a worker.
 parallel_in_range() {
 	[ "${#1}" -le 3 ] && [ "$1" -ge 1 ]
+}
+
+# A flag that turns a module on wins over SKIP_MODULES in the config file.
+config_unskip() {
+	local m
+	local -a kept=()
+	for m in ${config_skip_modules[@]+"${config_skip_modules[@]}"}; do
+		contains_word "$m" "$@" || kept+=("$m")
+	done
+	config_skip_modules=(${kept[@]+"${kept[@]}"})
+	config_skip_modules_count="${#config_skip_modules[@]}"
 }
 
 config_set_bool() {
@@ -2795,6 +2822,7 @@ parse_args() {
 			set_brew_mode greedy
 			MAS_UPGRADE=1
 			MACOS_UPDATES=1
+			config_unskip mas macos
 			;;
 		--log-file)
 			shift
@@ -2869,12 +2897,14 @@ parse_args() {
 			;;
 		--mas-upgrade)
 			MAS_UPGRADE=1
+			config_unskip mas
 			;;
 		--no-mas-upgrade)
 			MAS_UPGRADE=0
 			;;
 		--macos-updates)
 			MACOS_UPDATES=1
+			config_unskip macos
 			;;
 		--no-macos-updates)
 			MACOS_UPDATES=0
@@ -3817,7 +3847,7 @@ module_node() {
 	local json
 	local -a ncu_args=("$NCU_CMD")
 	if [ "$NCU_MODE" = npx ]; then ncu_args+=(--yes npm-check-updates); fi
-	if ! command_capture json "node: checking global package updates" "${ncu_args[@]}" -g --enginesNode --jsonUpgraded; then
+	if ! command_capture json "node: checking global package updates" "${ncu_args[@]}" "${NCU_ARGS[@]}"; then
 		err "node: ncu failed"
 		return 1
 	fi
@@ -3881,10 +3911,11 @@ module_bun() {
 	return 0
 }
 
-# Find the interpreter whose global packages to manage, and decide whether that
-# means its user site (PYTHON_USE_USER).
+# Find the interpreter whose packages to manage, and decide whether that means
+# its user site (PYTHON_USE_USER) or an active virtual environment (PYTHON_VENV).
 python_prepare() {
 	PYTHON_USE_USER=0
+	PYTHON_VENV=""
 	if ! python_launcher_resolve; then
 		if missing_dependency_is_error; then
 			err "python: required command not found: py, python, or python3"
@@ -3895,12 +3926,16 @@ python_prepare() {
 	fi
 
 	# A project's virtual environment is not a global install, and upgrading
-	# everything in it can break the project's pinned versions.
+	# everything in it can break the project's pinned versions. Only --only python
+	# asks for that.
 	local venv_prefix=""
 	python_capture venv_prefix "python: checking for a virtual environment" -c 'import sys; print("" if sys.prefix == sys.base_prefix else "venv:" + sys.prefix)' 2>/dev/null || venv_prefix=""
 	if [[ "$venv_prefix" = venv:* ]]; then
-		module_skip_note python "a virtual environment is active (${venv_prefix#venv:}); deactivate it to upgrade global packages"
-		return 2
+		PYTHON_VENV="${venv_prefix#venv:}"
+		if [ "$only_modules_count" -eq 0 ]; then
+			module_skip_note python "a virtual environment is active (${PYTHON_VENV}); deactivate it to upgrade global packages, or use --only python to upgrade this environment"
+			return 2
+		fi
 	fi
 
 	# Captured only to discard version output while retaining the exit status.
@@ -3915,14 +3950,22 @@ python_prepare() {
 		return 2
 	fi
 
-	if [ "$PYTHON_BREAK_SYSTEM_PACKAGES" -eq 0 ] && python_externally_managed; then
+	# The marker belongs to the base interpreter, so it does not apply in a
+	# virtual environment, which has no user site either.
+	if [ -z "$PYTHON_VENV" ] && [ "$PYTHON_BREAK_SYSTEM_PACKAGES" -eq 0 ] && python_externally_managed; then
 		PYTHON_USE_USER=1
 	fi
+}
+
+# Say which environment --only python is about to change.
+python_warn_venv() {
+	[ -z "$PYTHON_VENV" ] || warn "python: using the active virtual environment (${PYTHON_VENV}), not global packages"
 }
 
 module_python() {
 	log "Python globals $(emoji "🐍")"
 	python_prepare || return $?
+	python_warn_venv
 
 	local use_user="$PYTHON_USE_USER" break_system="$PYTHON_BREAK_SYSTEM_PACKAGES"
 	if [ "$use_user" -eq 1 ]; then
@@ -3934,7 +3977,9 @@ module_python() {
 	if [ -n "$PYTHON_CMD_ARG" ]; then
 		python_args+=("$PYTHON_CMD_ARG")
 	fi
-	local -a pip_list_args=("${python_args[@]}" -m pip --disable-pip-version-check list --outdated --format=json)
+	# An editable install is a checkout someone works in; upgrading it would
+	# replace the checkout with a published release.
+	local -a pip_list_args=("${python_args[@]}" -m pip --disable-pip-version-check list --outdated --format=json --exclude-editable)
 	local -a pip_install_args=("${python_args[@]}" -m pip --disable-pip-version-check install -U)
 	if [ "$NON_INTERACTIVE" -eq 1 ]; then
 		pip_install_args+=(--no-input)
@@ -4005,6 +4050,36 @@ module_python() {
 			log "All Python packages are up-to-date. $(emoji "✅")"
 		fi
 		return 0
+	fi
+
+	# pip would also replace an editable install when another package's new release
+	# needs a newer version of it, so hold each one at the version it has. The
+	# minimums stop pip from going back to older releases that fit it instead.
+	local editables="" installed="" constraints="" constraints_dir=""
+	if ! python_capture editables "python: listing editable installs" -m pip --disable-pip-version-check list --editable --format=json --no-input; then
+		err "python: failed to list editable installs"
+		return 1
+	fi
+	if [ "$editables" != "[]" ]; then
+		if ! python_capture installed "python: listing installed packages" -m pip --disable-pip-version-check list --exclude-editable --format=json --no-input ||
+			! python_capture constraints "python: reading installed packages" -c '
+import json, re, sys
+text = sys.stdin.read().strip()
+editable, end = json.JSONDecoder().raw_decode(text)
+for p in editable:
+    print(p["name"] + "==" + p["version"])
+for p in json.loads(text[end:]):
+    # Not for a prerelease, which would allow others, or a version pip cannot compare.
+    final = re.match(r"((\d+!)?\d+(\.\d+)*(\.post\d+)?)(\+|$)", p["version"])
+    if final:
+        print(p["name"] + ">=" + final.group(1))
+' <<<"${editables} ${installed}" ||
+			! command_temp_dir constraints_dir || ! printf '%s\n' "$constraints" >"${constraints_dir}/constraints.txt"; then
+			err "python: failed to write the pip constraints that protect editable installs"
+			return 1
+		fi
+		pip_install_args+=(-c "${constraints_dir}/constraints.txt")
+		pip_guard_install_args+=(-c "${constraints_dir}/constraints.txt")
 	fi
 
 	if [ "$use_user" -eq 1 ]; then
@@ -4441,15 +4516,18 @@ module_skills() {
 	argv+=(update)
 	[ "$SKILLS_PROJECT" -eq 0 ] || argv+=(--project)
 	argv+=(--global)
-	if [ "$NON_INTERACTIVE" -eq 1 ]; then
-		argv+=(--yes)
-	fi
 
 	if [ "$DRY_RUN" -eq 1 ]; then
 		log "DRY RUN: ${argv[*]}"
 		return 0
 	fi
 
+	if [ "$NON_INTERACTIVE" -eq 1 ]; then
+		# Not --yes: that also installs updates with critical security findings.
+		# Without a terminal, skills asks nothing and refuses those.
+		run "${argv[@]}" </dev/null || return 1
+		return 0
+	fi
 	run "${argv[@]}" || return 1
 	return 0
 }
@@ -4808,7 +4886,7 @@ check_node() {
 	local raw="" pairs=""
 	local -a ncu=("$NCU_CMD")
 	[ "$NCU_MODE" != npx ] || ncu+=(--yes npm-check-updates)
-	query raw "${ncu[@]}" -g --enginesNode --jsonUpgraded || check_failed || return 1
+	query raw "${ncu[@]}" "${NCU_ARGS[@]}" || check_failed || return 1
 	if ! json_pairs pairs <<<"$raw"; then
 		CHECK_NOTE="could not parse the npm-check-updates output"
 		return 1
@@ -4837,8 +4915,9 @@ check_bun() {
 
 check_python() {
 	python_prepare || return $?
+	python_warn_venv
 	local raw="" rows=""
-	local -a args=(-m pip --disable-pip-version-check list --outdated --format=json --no-input)
+	local -a args=(-m pip --disable-pip-version-check list --outdated --format=json --exclude-editable --no-input)
 	[ "$PYTHON_USE_USER" -eq 0 ] || args+=(--user)
 	query raw "$PYTHON_CMD" ${PYTHON_CMD_ARG:+"$PYTHON_CMD_ARG"} "${args[@]}" || check_failed || return 1
 	if ! python_capture rows "python: reading outdated package list" -c 'import sys, json
@@ -5335,6 +5414,9 @@ recap_trim_note() {
 record_module_result() {
 	local module="$1" status="$2" seconds="$3" note="" folded=0
 	case "$status" in
+	OK)
+		[ "$DRY_RUN" -eq 0 ] || note="would run"
+		;;
 	FAIL)
 		note="${MODULE_LAST_ERROR:-$MODULE_LAST_FAILED_COMMAND}"
 		;;
@@ -5467,17 +5549,19 @@ print_run_recap() {
 
 # Human-only next step after failures; never emitted as JSONL.
 print_retry_hint() {
-	local failures_csv="$1"
-	[ "$LOG_LEVEL_NUM" -ge 2 ] && [ -n "$failures_csv" ] || return 0
+	local retry_csv="$1"
+	[ "$LOG_LEVEL_NUM" -ge 2 ] || return 0
 	[ "$STRICT_STOPPED" -eq 0 ] || print "Stopped at the first failure (--strict)."
+	[ -n "$retry_csv" ] || return 0
 	# Plain instruction; exact replay of the invocation isn't reliable.
-	print "Retry just the failures: re-run the same command with --only ${failures_csv}"
+	print "Retry just the failures: re-run the same command with --only ${retry_csv}"
 }
 
 run_selected_modules() {
 	successes=()
 	skipped=()
 	failures=()
+	retryable=()
 	successes_count=0
 	skipped_count=0
 	failures_count=0
@@ -5506,10 +5590,11 @@ run_selected_modules() {
 		MODULE_LAST_WARNING=""
 		MODULE_WARNING_COUNT=0
 		debug "Running module: $m"
-		local rc=0
+		local rc=0 skipped_required=0
 		module_dispatch "$m"
 		rc=$?
 		if [ "$rc" -eq 2 ] && module_required "$m"; then
+			skipped_required=1
 			err "${m}: required, but skipped: ${MODULE_SKIP_REASON:-${MODULE_LAST_WARNING:-no reason given}}"
 			rc=1
 		fi
@@ -5539,6 +5624,7 @@ run_selected_modules() {
 		fi
 
 		failures+=("$m")
+		[ "$skipped_required" -eq 1 ] || retryable+=("$m")
 		failures_count=$((failures_count + 1))
 		record_module_result "$m" FAIL "$dur"
 		json_emit_module_end "$m" fail "$dur"
@@ -5821,7 +5907,11 @@ main() {
 
 	debug "log-level: ${LOG_LEVEL}"
 
-	log "Starting updates..."
+	if [ "$DRY_RUN" -eq 1 ]; then
+		log "Dry run: showing what would run. Nothing will be changed."
+	else
+		log "Starting updates..."
+	fi
 	SECONDS=0
 
 	local rc=0
@@ -5831,7 +5921,11 @@ main() {
 		print_run_recap
 		json_emit_summary "$successes_count" "$skipped_count" "$failures_count" "$total"
 		progress "$(format_summary "$successes_count" "$skipped_count" "$failures_count" "$total")"
-		log "Done in ${total}s. $(emoji "🎉")"
+		if [ "$DRY_RUN" -eq 1 ]; then
+			log "Dry run finished. Nothing was changed. To apply it, run the same command without --dry-run."
+		else
+			log "Done in ${total}s. $(emoji "🎉")"
+		fi
 		return 0
 	fi
 
@@ -5846,7 +5940,7 @@ main() {
 	fi
 	progress "$(format_summary "$successes_count" "$skipped_count" "$failures_count" "$total" "$failures_csv")"
 	err "Completed in ${total}s with failures: ${failures_csv}"
-	print_retry_hint "$failures_csv"
+	print_retry_hint "$(csv_join ${retryable[@]+"${retryable[@]}"})"
 	return 1
 }
 

@@ -102,6 +102,8 @@ elif name in ('python', 'python3'):
             if mode == 'pip-version':
                 pause()
             print('pip 25.0')
+        elif '--editable' in args:
+            print('[]')
         elif 'list' in args:
             if mode in ('pip-scheduler', 'pip-nested'):
                 print(json.dumps([{'name': name} for name in ('first', 'second', 'third')]))
