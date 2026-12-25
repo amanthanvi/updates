@@ -2365,6 +2365,7 @@ if (Should-RunTest 'native payload self-update skips on release digest mismatch'
                         default { throw "Unexpected download URI: $Uri" }
                     }
                 }
+                function Invoke-SelfUpdatedRelaunch { throw 'a release with the wrong digest must not be relaunched' }
 
                 Ensure-LogFileReady
                 $null = Invoke-WindowsSelfUpdate -OriginalArgs @('--self-update')
@@ -2448,6 +2449,7 @@ if (Should-RunTest 'native payload self-update skips when extracted payload mani
                         default { throw "Unexpected download URI: $Uri" }
                     }
                 }
+                function Invoke-SelfUpdatedRelaunch { throw 'a release with an invalid manifest must not be relaunched' }
 
                 Ensure-LogFileReady
                 $null = Invoke-WindowsSelfUpdate -OriginalArgs @('--self-update')
