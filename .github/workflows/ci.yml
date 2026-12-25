@@ -1,8 +1,19 @@
 name: CI
 
+# A branch is tested through its pull request, so a pushed commit runs once. A
+# release tag points at a commit that main already tested, and release.yml runs
+# lint and the tests on it again. Use workflow_dispatch for a branch without a PR.
 on:
   push:
+    branches: [main]
   pull_request:
+  workflow_dispatch:
+
+# A new push to a pull request stops the run for the commit it replaces. Each
+# main commit has its own group, so its run always finishes.
+concurrency:
+  group: ci-${{ github.event_name == 'pull_request' && github.ref || github.run_id }}
+  cancel-in-progress: true
 
 jobs:
   unix-lint-and-test:
