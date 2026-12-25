@@ -4579,12 +4579,12 @@ go_installed_binaries() {
 			if (path != "" && sum ~ /^h1:/ && version !~ /-/) print name, path, module, version, tags
 			path = module = version = sum = tags = ""
 		}
-		# "/home/me/go/bin/tool: go1.25.7"
+		# "/home/me/go/bin/tool: go1.25.7 X:nodwarf5"
 		/^[^\t]/ {
 			flush()
 			name = $0
-			sub(/: [^:]*$/, "", name)
 			sub(/.*\//, "", name)
+			sub(/: .*/, "", name)
 			gsub(/ /, "_", name)
 		}
 		$1 == "path" { path = $2 }

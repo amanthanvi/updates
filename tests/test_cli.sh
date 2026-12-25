@@ -1681,7 +1681,7 @@ case "$1 $2" in
 "env GOBIN") ;;
 "env GOPATH") echo "${GO_STUB_PATH:+$GO_STUB_PATH:/second}" ;;
 "version -m")
-	bin() { printf "%s: go1.25.7\n\tpath\t%s\n\tmod\t%s\t%s\t%s\n\tbuild\t-compiler=gc\n%b" "$@"; }
+	bin() { printf "%s: go1.25.7 X:nodwarf5\n\tpath\t%s\n\tmod\t%s\t%s\t%s\n\tbuild\t-compiler=gc\n%b" "$@"; }
 	bin /b/old example.com/tools/old example.com/tools v1.9.0 h1:x= ""
 	bin /b/current example.com/current example.com/current v2.0.0 h1:x= ""
 	bin /b/tagged example.com/tagged example.com/tagged v0.1.0 h1:x= "\tbuild\t-tags=extended,fast\n"
