@@ -941,8 +941,8 @@ Maintainer workflow:
 
 - `./scripts/release.sh X.Y.Z` (validates invariants, runs lint/tests, creates annotated tag).
 - Local release orchestration and the GitHub release workflow **MUST** call the same `release_validate_invariants` implementation.
-- Create a draft release, upload `updates`, `updates-windows.zip`, `updates-release.json`, and `SHA256SUMS`, verify uploaded asset digests and downloaded smoke artifacts, then publish.
-- Post-publish, run `gh release verify <tag>` and `gh release verify-asset <tag> <artifact-path>`.
+- Create a draft release, upload `updates`, `updates-windows.zip`, `updates-release.json`, and `SHA256SUMS`, verify uploaded asset digests, then publish.
+- Post-publish, download the assets and verify them again, then run `gh release verify <tag>` and `gh release verify-asset <tag> <artifact-path>`.
 
 ## 16) Internal Structure
 
