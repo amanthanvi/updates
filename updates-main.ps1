@@ -1617,19 +1617,25 @@ function Invoke-ModulePython {
     }
 
     # pip would also replace an editable install when another package's new release
-    # needs a newer version of it, so hold each one at the version it has.
-    $editables = Invoke-LoggedProcess -FilePath $python.FilePath -ArgumentList ($python.Prefix + @('-m', 'pip', '--disable-pip-version-check', 'list', '--editable', '--format=freeze', '--no-input')) -Capture
-    if ($editables.ExitCode -ne 0) {
+    # needs a newer version of it, so hold each one at the version it has. The
+    # minimums stop pip from installing an older release of a package instead.
+    $result = Invoke-LoggedProcess -FilePath $python.FilePath -ArgumentList ($python.Prefix + @('-m', 'pip', '--disable-pip-version-check', 'list', '--editable', '--format=json', '--no-input')) -Capture
+    try {
+        if ($result.ExitCode -ne 0) { throw 'pip list failed' }
+        $constraints = @($result.Stdout | ConvertFrom-Json | ForEach-Object { '{0}=={1}' -f $_.name, $_.version })
+    } catch {
         Write-ErrorLine 'python: failed to list editable installs'
         return 1
     }
-    $constraints = ''
+    $constraintsFile = ''
     $failed = $false
     try {
-        if ($editables.Stdout.Trim()) {
-            $constraints = [System.IO.Path]::GetTempFileName()
-            [System.IO.File]::WriteAllText($constraints, $editables.Stdout)
-            $installPrefix += @('-c', $constraints)
+        if ($constraints.Count -gt 0) {
+            # A minimum cannot have a local version, and a prerelease would allow others.
+            $constraints += @($packages | Where-Object { $_.version -notmatch '\d(a|b|rc)\d|dev' } | ForEach-Object { '{0}>={1}' -f $_.name, ($_.version -split '\+')[0] })
+            $constraintsFile = [System.IO.Path]::GetTempFileName()
+            [System.IO.File]::WriteAllLines($constraintsFile, [string[]]$constraints)
+            $installPrefix += @('-c', $constraintsFile)
         }
         foreach ($package in $packages) {
             if ($package.name) {
@@ -1641,7 +1647,7 @@ function Invoke-ModulePython {
             }
         }
     } finally {
-        if ($constraints) { Remove-Item -LiteralPath $constraints -Force -ErrorAction SilentlyContinue }
+        if ($constraintsFile) { Remove-Item -LiteralPath $constraintsFile -Force -ErrorAction SilentlyContinue }
     }
     return [int]$failed
 }

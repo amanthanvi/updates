@@ -2734,7 +2734,8 @@ if (Should-RunTest 'native payload upgrades an active virtual environment only w
             Write-CmdStub -Path (Join-Path $stubDir 'python.cmd') -Lines @(
                 'if "%~1"=="-c" (echo venv:C:\work\project\.venv& exit /b 0)',
                 ('echo python:%*>>"{0}"' -f $log),
-                'if "%~4"=="list" echo [{"name":"django","version":"5.2","latest_version":"6.1"}]'
+                'if "%~5"=="--outdated" echo [{"name":"django","version":"5.2","latest_version":"6.1"}]',
+                'if "%~5"=="--editable" echo []'
             )
             foreach ($extra in @(@(), @('--dry-run'), @('--pip-force'), @('--require', 'python'))) {
                 $result = Invoke-Bootstrap -InstallRoot $installRoot -ArgumentList (@('--no-self-update', '--no-color', '--no-emoji') + $extra) -Environment @{ PATH = $stubDir; HOME = $installRoot }
@@ -2770,8 +2771,8 @@ if (Should-RunTest 'native modules continue after one part fails') {
                 param([string]$FilePath, [string[]]$ArgumentList = @(), [string]$WorkingDirectory, [switch]$Capture)
                 $command = (@($FilePath) + $ArgumentList) -join ' '
                 $script:Calls.Add($command)
-                $stdout = if ($command -match 'list --outdated') { '[{"name":"one","version":"1","latest_version":"2"},{"name":"two","version":"1","latest_version":"2"}]' } elseif ($command -match 'list --editable') { "mylib==1.0`r`n" } else { '' }
-                if ($command -match ' -c (\S+) ') { $script:Constraints = (Get-Content -LiteralPath $Matches[1] -Raw).Trim() }
+                $stdout = if ($command -match 'list --outdated') { '[{"name":"one","version":"1","latest_version":"2"},{"name":"two","version":"1+cu","latest_version":"2"},{"name":"beta","version":"2.0rc1","latest_version":"2"}]' } elseif ($command -match 'list --editable') { '[{"name":"mylib","version":"1.0.dev1+g1a2b"}]' } else { '' }
+                if ($command -match ' -c (\S+) ') { $script:Constraints = (Get-Content -LiteralPath $Matches[1]) -join ' ' }
                 return [pscustomobject]@{ ExitCode = (& $script:Reply $command); Stdout = $stdout; Stderr = ''; Output = $script:ReplyText }
             }
 
@@ -2801,8 +2802,8 @@ if (Should-RunTest 'native modules continue after one part fails') {
             $script:Reply = { param($Command) if ($Command -match ' one$') { 1 } else { 0 } }
             Assert-Equal -Expected 1 -Actual (Invoke-ModulePython) -Message 'a failed pip upgrade should fail the module'
             Assert-Match -Text $script:Calls[0] -Pattern 'list --outdated --format=json --exclude-editable --no-input$' -Message '-n should keep pip list from prompting'
-            Assert-Match -Text $script:Calls[-1] -Pattern ' -c (\S+) two$' -Message 'later packages should still be upgraded'
-            Assert-Equal -Expected 'mylib==1.0' -Actual $script:Constraints -Message 'editable installs should be held at their version'
+            Assert-Match -Text $script:Calls[-1] -Pattern ' -c (\S+) beta$' -Message 'later packages should still be upgraded'
+            Assert-Equal -Expected 'mylib==1.0.dev1+g1a2b one>=1 two>=1' -Actual $script:Constraints -Message 'editable installs should be held at their version'
             $null = $script:Calls[-1] -match ' -c (\S+) '
             Assert-Equal -Expected $false -Actual (Test-Path -LiteralPath $Matches[1]) -Message 'the constraints file should be removed'
 

@@ -4039,19 +4039,32 @@ module_python() {
 	fi
 
 	# pip would also replace an editable install when another package's new release
-	# needs a newer version of it, so hold each one at the version it has.
-	local editables="" editable_dir=""
-	if ! python_capture editables "python: listing editable installs" -m pip --disable-pip-version-check list --editable --format=freeze --no-input; then
+	# needs a newer version of it, so hold each one at the version it has. The
+	# minimums stop pip from installing an older release of a package instead.
+	local editables="" constraints="" constraints_dir=""
+	if ! python_capture editables "python: listing editable installs" -m pip --disable-pip-version-check list --editable --format=json --no-input ||
+		! python_capture constraints "python: reading editable installs" -c '
+import json, re, sys
+text = sys.stdin.read().strip()
+editable, end = json.JSONDecoder().raw_decode(text)
+if editable:
+    for p in editable:
+        print(p["name"] + "==" + p["version"])
+    for p in json.loads(text[end:]):
+        # A minimum cannot have a local version, and a prerelease would allow others.
+        if not re.search(r"\d(a|b|rc)\d|dev", p["version"]):
+            print(p["name"] + ">=" + p["version"].split("+")[0])
+' <<<"${editables} ${outdated_json}"; then
 		err "python: failed to list editable installs"
 		return 1
 	fi
-	if [ -n "$editables" ]; then
-		if ! command_temp_dir editable_dir || ! printf '%s\n' "$editables" >"${editable_dir}/constraints.txt"; then
+	if [ -n "$constraints" ]; then
+		if ! command_temp_dir constraints_dir || ! printf '%s\n' "$constraints" >"${constraints_dir}/constraints.txt"; then
 			err "python: failed to create the pip constraints file"
 			return 1
 		fi
-		pip_install_args+=(-c "${editable_dir}/constraints.txt")
-		pip_guard_install_args+=(-c "${editable_dir}/constraints.txt")
+		pip_install_args+=(-c "${constraints_dir}/constraints.txt")
+		pip_guard_install_args+=(-c "${constraints_dir}/constraints.txt")
 	fi
 
 	if [ "$use_user" -eq 1 ]; then
