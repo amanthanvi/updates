@@ -1220,6 +1220,22 @@ fi
 
 UPDATES_TEST_CASE
 
+run_test "a checkout in the current directory does not affect Python" <<'UPDATES_TEST_CASE'
+setup_python_guard_fixture
+checkout="${tmp_dir}/python-checkout"
+mkdir -p "${checkout}/project.egg-info" "${checkout}/tmp"
+printf 'Metadata-Version: 2.1\nName: project\nVersion: 1.0\nRequires-Dist: idna<3.11\n' >"${checkout}/project.egg-info/PKG-INFO"
+# The helpers still find their files when TMPDIR is relative.
+run_in_checkout() { (cd "$checkout" && TMPDIR=tmp PYTHONUSERBASE="$python_user_base" PYTHONPATH="$python_path" "$SCRIPT" --only "$1" --no-emoji >/dev/null 2>&1); }
+: >"$CALL_LOG"
+run_in_checkout python
+grep -q '^python -m pip install -U --user --break-system-packages --only-binary=:all: idna pyelftools$' "$CALL_LOG"
+echo 'raise SystemExit("imported from the current directory")' >"${checkout}/json.py"
+run_in_checkout python
+run_in_checkout node
+
+UPDATES_TEST_CASE
+
 run_test "python guarded user-site ignores superseded planned-owner requirements" <<'UPDATES_TEST_CASE'
 setup_python_guard_fixture
 : >"$CALL_LOG"
@@ -4115,6 +4131,8 @@ UPDATES_TEST_CASE
 
 run_test "Unix self-update works when started as a bare file name" <<'UPDATES_TEST_CASE'
 setup_self_update_case bare-name
+# Python must not import this instead of its own json module.
+echo 'raise SystemExit(1)' >"${su_dir}/install/json.py"
 (cd "${su_dir}/install" && "${su_env[@]}" /bin/bash updates --only brew --no-color >/dev/null 2>&1)
 [ "$("$su_script" --version)" = "$SELF_UPDATE_NEXT_TEST_VERSION" ]
 

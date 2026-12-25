@@ -797,6 +797,7 @@ Purpose: update AI coding CLIs that a package manager does not own.
   - Malicious or tampered GitHub release asset: mitigated by immutable releases, GitHub asset digests, `SHA256SUMS`, manifest validation, and HTTPS.
   - pip parallel upgrades retain separate package logs; replay happens as each worker completes.
   - `--pip-force` is explicitly opt-in and documented as unsafe.
+  - Untrusted current directory: on Unix, Python and pip run from `/`, so a checkout cannot supply modules to them or appear as an installed package.
 - **Privilege escalation:** `updates` uses `sudo` for Linux system package upgrades and, only with an explicit `--self-update`, to replace a copy installed in a directory you cannot write to. `mas` runs `sudo` itself. Native Windows self-update never elevates; unknown or non-writable layouts warn and skip.
 
 ## 11) Reliability & Failure Modes
