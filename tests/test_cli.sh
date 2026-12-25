@@ -1179,7 +1179,12 @@ mkdir -p "$date_dir"
 write_stub_to_dir "$date_dir" date 'echo "date $*" >>"$CALL_LOG"; exec /bin/date "$@"'
 : >"$CALL_LOG"
 started="$SECONDS"
-events="$(PATH="${date_dir}:${PATH}" "$SCRIPT" --json --dry-run --no-config 2>/dev/null | grep -c '"timestamp":"20[0-9-]*T[0-9:]*Z"')"
+PATH="${date_dir}:${PATH}" "$SCRIPT" --json --dry-run --no-config >"${tmp_dir}/date-events" 2>/dev/null
+if grep -v '"timestamp":"20[0-9-]*T[0-9:]*Z"' "${tmp_dir}/date-events" >&2; then
+	echo "Expected a timestamp in every event" >&2
+	exit 1
+fi
+events="$(grep -c . "${tmp_dir}/date-events")"
 # One for each second the run touched, and one after the timer restarts.
 allowed=$((SECONDS - started + 3))
 launches="$(grep -c '^date -u ' "$CALL_LOG")"

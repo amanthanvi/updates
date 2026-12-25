@@ -244,7 +244,7 @@ json_enabled() {
 }
 
 # Put the current time in JSON_TIMESTAMP, starting date at most once a second.
-# Call it directly: inside $(...) the saved value would be lost.
+# It prints nothing. Call it directly: inside $(...) the saved value would be lost.
 json_timestamp() {
 	local now="$SECONDS"
 	[ "$JSON_TIMESTAMP_SECONDS" != "$now" ] || return 0
