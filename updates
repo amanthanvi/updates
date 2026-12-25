@@ -4543,7 +4543,8 @@ module_gh() {
 command_manager() {
 	local path="" real=""
 	path="$(command -v "$1" 2>/dev/null)" || return 0
-	real="$(readlink -f "$path" 2>/dev/null)" || real="$path"
+	# readlink has no -f before macOS 12.3.
+	real="$(readlink -f "$path" 2>/dev/null || readlink "$path")" || real="$path"
 	case "$real" in
 	*/.bun/*) stdout_print Bun ;;
 	*/pnpm/*) stdout_print pnpm ;;

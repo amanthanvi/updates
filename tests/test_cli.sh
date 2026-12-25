@@ -1961,6 +1961,12 @@ mv "${ai_dir}/bin/codex" "${ai_dir}/lib/node_modules/codex/codex"
 mv "${ai_dir}/bin/opencode" "${ai_dir}/Cellar/opencode/opencode"
 ln -s "${ai_dir}/lib/node_modules/codex/codex" "${ai_dir}/bin/codex"
 ln -s "${ai_dir}/Cellar/opencode/opencode" "${ai_dir}/bin/opencode"
+# readlink has no -f before macOS 12.3.
+mkdir "${ai_dir}/old-macos"
+write_stub_to_dir "${ai_dir}/old-macos" readlink '[ "$1" != -f ] || { echo "readlink: illegal option -- f" >&2; exit 1; }
+exec /usr/bin/readlink "$@"'
+out="$(PATH="${ai_dir}/old-macos:${PATH}" run_ai A=1)"
+[ "$(grep -c '^Skipping .*, which updates it\.$' <<<"$out")" -eq 2 ]
 : >"$CALL_LOG"
 out="$(run_ai A=1)"
 grep -q '^Skipping codex: installed by npm, which updates it\.$' <<<"$out"
