@@ -186,6 +186,10 @@ COMMAND_REASON=""
 # 1 hides the line that names each command; "still running" messages remain.
 COMMAND_QUIET=0
 GIT_REPOS=()
+# Filled by git_look_and_fetch for each of GIT_REPOS: ok, skip, fail, or fetched,
+# and why it cannot be pulled.
+GIT_STATES=()
+GIT_MESSAGES=()
 PYTHON_USE_USER=0
 PYTHON_VENV=""
 # Filled by check_<module>: "<package>\t<installed>\t<newest>" rows, a remark.
@@ -3467,13 +3471,83 @@ git_repo_preflight() {
 	command_outcome_set ok eligible ""
 }
 
-run_git_pull() {
-	local repo="$1"
-	if [ "$NON_INTERACTIVE" -eq 1 ]; then
-		run_keeping_stderr env GIT_TERMINAL_PROMPT=0 git -C "$repo" pull --ff-only
+# Run a command, or a function of ours, whose Git must not ask for anything on
+# the terminal or in a password dialog. An empty GIT_ASKPASS also overrides
+# core.askPass and SSH_ASKPASS. The last two are for the dialogs of SSH itself
+# and of Git Credential Manager. Stored credentials and SSH agents still work.
+git_without_prompts() {
+	local -x GIT_TERMINAL_PROMPT=0 GIT_ASKPASS="" SSH_ASKPASS_REQUIRE=never GCM_INTERACTIVE=never
+	"$@"
+}
+
+# Run a command, or a function of ours, whose Git ends its automatic maintenance
+# before it exits. Left in the background, maintenance can hold locks while a
+# post-pull script uses the repo, and Ctrl+C cannot stop it. The variables are
+# "git -c" for everything below; Git before 2.31 ignores them.
+git_with_maintenance() {
+	local next="${GIT_CONFIG_COUNT:-0}" setting
+	# Git also reads counts such as "01", which cannot name the next variables.
+	[[ "$next" =~ ^(0|[1-9][0-9]*)$ ]] || {
+		"$@"
 		return $?
-	fi
-	run_keeping_stderr git -C "$repo" pull --ff-only
+	}
+	local -x GIT_CONFIG_COUNT="$((next + 2))"
+	for setting in gc.autoDetach maintenance.autoDetach; do
+		local -x "GIT_CONFIG_KEY_${next}" "GIT_CONFIG_VALUE_${next}"
+		printf -v "GIT_CONFIG_KEY_${next}" %s "$setting"
+		printf -v "GIT_CONFIG_VALUE_${next}" %s false
+		next=$((next + 1))
+	done
+	"$@"
+}
+
+run_git_pull() {
+	local -a run=(git_with_maintenance run_keeping_stderr)
+	[ "$NON_INTERACTIVE" -eq 0 ] || run=(git_without_prompts "${run[@]}")
+	"${run[@]}" git -C "$1" pull --ff-only
+}
+
+# git_uses_plain_ssh <repo>: whether no custom SSH command is configured for it.
+git_uses_plain_ssh() {
+	[ -z "${GIT_SSH_COMMAND:-}${GIT_SSH:-}" ] && ! git -C "$1" config core.sshCommand >/dev/null 2>&1
+}
+
+# Look at each of GIT_REPOS, then fetch those that can be pulled in the
+# background, at most four at a time. A fetch that fails, for example because it
+# would have to ask for something, leaves the repo ok: fetch it again in the
+# foreground. A single repo is left to that at once.
+git_look_and_fetch() {
+	local limit=4 i next oldest ssh
+	local -a fetch=() pids=()
+	GIT_STATES=()
+	GIT_MESSAGES=()
+	for i in "${!GIT_REPOS[@]}"; do
+		git_repo_preflight "${GIT_REPOS[$i]}"
+		GIT_STATES[i]="$COMMAND_OUTCOME_STATUS"
+		GIT_MESSAGES[i]="$COMMAND_OUTCOME_MESSAGE"
+		[ "$COMMAND_OUTCOME_STATUS" != ok ] || fetch+=("$i")
+	done
+	[ "${#fetch[@]}" -gt 1 ] || return 0
+	for ((next = 0; next < ${#fetch[@]} + limit; next++)); do
+		# Bash 3.2 cannot wait for whichever ends first, so wait for the oldest.
+		# If it hangs, the "still running" message names it.
+		oldest=$((next - limit))
+		if [ "$oldest" -ge 0 ]; then
+			i="${fetch[$oldest]}"
+			! command_wait "${pids[$oldest]}" "$CURRENT_MODULE: git -C ${GIT_REPOS[$i]} fetch" || GIT_STATES[i]=fetched
+		fi
+		[ "$next" -lt "${#fetch[@]}" ] || continue
+		i="${fetch[$next]}"
+		# SSH asks on the terminal itself, except in batch mode. A custom command
+		# may not know that option, or may undo it, so it does not run here.
+		ssh=false
+		! git_uses_plain_ssh "${GIT_REPOS[$i]}" || ssh="ssh -o BatchMode=yes"
+		GIT_SSH_COMMAND="$ssh" git_without_prompts git_with_maintenance exec_interruptible \
+			git -C "${GIT_REPOS[$i]}" fetch </dev/null >/dev/null 2>&1 3<&- 4>&- 5>&- 6>&- 8>&- &
+		pids+=("$!")
+		COMMAND_TOOL_PIDS+=("$!")
+		COMMAND_PIDS+=("$!")
+	done
 }
 
 # Run the repo's post-pull script with live output. On failure, set
@@ -4813,26 +4887,25 @@ check_brew() {
 git_fetch_quietly() {
 	# shellcheck disable=SC2034 # fetch prints nothing useful to keep
 	local repo="$1" unused=""
-	local -a settings=(GIT_TERMINAL_PROMPT=0)
-	if [ -z "${GIT_SSH_COMMAND:-}${GIT_SSH:-}" ] && ! git -C "$repo" config core.sshCommand >/dev/null 2>&1; then
-		settings+=("GIT_SSH_COMMAND=ssh -o BatchMode=yes")
+	if git_uses_plain_ssh "$repo"; then
+		local -x GIT_SSH_COMMAND="ssh -o BatchMode=yes"
 	fi
-	query unused env "${settings[@]}" git -C "$repo" fetch --quiet
+	git_without_prompts git_with_maintenance query unused git -C "$repo" fetch --quiet
 }
 
 check_git_repos() {
-	local repo behind="" from="" to="" eligible=0 failed=""
-	for repo in "${GIT_REPOS[@]}"; do
-		# Look before fetching, so that a repo a run would skip cannot fail
-		# here, and again after, because the fetch can reveal a divergence.
-		git_repo_preflight "$repo"
-		if [ "$COMMAND_OUTCOME_STATUS" = ok ]; then
-			if ! git_fetch_quietly "$repo"; then
-				check_failed 1 || failed="${failed}${failed:+; }${repo##*/}: ${CHECK_NOTE}"
-				continue
-			fi
-			git_repo_preflight "$repo"
+	local i repo behind="" from="" to="" eligible=0 failed=""
+	# Look before fetching, so that a repo a run would skip cannot fail here, and
+	# again after, because the fetch can reveal a divergence.
+	git_look_and_fetch
+	for i in "${!GIT_REPOS[@]}"; do
+		repo="${GIT_REPOS[$i]}"
+		if [ "${GIT_STATES[$i]}" = ok ] && ! git_fetch_quietly "$repo"; then
+			check_failed 1 || failed="${failed}${failed:+; }${repo##*/}: ${CHECK_NOTE}"
+			continue
 		fi
+		command_outcome_set "${GIT_STATES[$i]}" "" "${GIT_MESSAGES[$i]}"
+		case "$COMMAND_OUTCOME_STATUS" in ok | fetched) git_repo_preflight "$repo" ;; esac
 		case "$COMMAND_OUTCOME_STATUS" in
 		skip) continue ;;
 		fail)
