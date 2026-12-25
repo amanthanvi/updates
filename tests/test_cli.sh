@@ -989,6 +989,7 @@ if [ "${1:-}" = "-m" ] && [ "${2:-}" = "pip" ]; then
 	cmd="${1:-}"
 	shift || true
 		if [ "$cmd" = "install" ] && [ "${1:-}" = "--help" ]; then
+			echo "pip help" >>"$CALL_LOG"
 			echo "  --dry-run"
 			if [ "${PYTHON_GUARD_NO_REPORT_HELP:-0}" != "1" ]; then
 				echo "  --report <file>"
@@ -1130,6 +1131,24 @@ exit 1
 '
 }
 
+run_test "--json starts date at most once a second" <<'UPDATES_TEST_CASE'
+date_dir="${tmp_dir}/date-bin"
+mkdir -p "$date_dir"
+# shellcheck disable=SC2016
+write_stub_to_dir "$date_dir" date 'echo "date $*" >>"$CALL_LOG"; exec /bin/date "$@"'
+: >"$CALL_LOG"
+started="$SECONDS"
+events="$(PATH="${date_dir}:${PATH}" "$SCRIPT" --json --dry-run --no-config 2>/dev/null | grep -c '"timestamp":"20[0-9-]*T[0-9:]*Z"')"
+# One for each second the run touched, and one after the timer restarts.
+allowed=$((SECONDS - started + 3))
+launches="$(grep -c '^date -u ' "$CALL_LOG")"
+if [ "$launches" -gt "$allowed" ] || [ "$events" -le "$allowed" ]; then
+	echo "Expected at most ${allowed} date launches for ${events} events, got ${launches}" >&2
+	exit 1
+fi
+
+UPDATES_TEST_CASE
+
 run_test "python guards externally-managed user-site upgrades" <<'UPDATES_TEST_CASE'
 setup_python_guard_fixture
 
@@ -1148,6 +1167,10 @@ if grep -q '^python -m pip install -U --user --break-system-packages --only-bina
 	exit 1
 fi
 grep -q '^WARN: python: skipping unicorn: pwntools requires unicorn!=2\.1\.3,!=2\.1\.4,>=2\.0\.1, planned unicorn==2\.1\.4$' "$python_guard_stderr"
+if [ "$(grep -c '^pip help$' "$CALL_LOG")" -ne 1 ]; then
+	echo "Expected one pip help call for all capability checks" >&2
+	exit 1
+fi
 
 UPDATES_TEST_CASE
 
