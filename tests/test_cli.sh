@@ -4210,6 +4210,25 @@ fi
 
 UPDATES_TEST_CASE
 
+run_test "Unix self-update installs nothing whose digest or checksum is wrong" <<'UPDATES_TEST_CASE'
+setup_self_update_case checksums
+sums="${su_dir}/fixture/SHA256SUMS"
+sums_digest="$(sha256_file_test "$sums")"
+# The digest in the release belongs to another script.
+echo '# changed' >>"${su_dir}/fixture/updates"
+out="$("${su_env[@]}" "$su_script" --only brew --no-color 2>&1)"
+grep -q 'self-update script digest mismatch; continuing' <<<"$out"
+[ "$("$su_script" --version)" = "$SELF_UPDATE_CURRENT_TEST_VERSION" ]
+# The digests match, but SHA256SUMS lists another script.
+create_self_update_fixture "${su_dir}/fixture" "$SELF_UPDATE_NEXT_TEST_VERSION"
+printf '%064d  updates\n' 0 >"$sums"
+sed -i.bak "s/${sums_digest}/$(sha256_file_test "$sums")/" "${su_dir}/fixture/release.json"
+out="$("${su_env[@]}" "$su_script" --only brew --no-color 2>&1)"
+grep -q 'self-update checksum mismatch; continuing' <<<"$out"
+[ "$("$su_script" --version)" = "$SELF_UPDATE_CURRENT_TEST_VERSION" ]
+
+UPDATES_TEST_CASE
+
 run_test "a self-updated run keeps and releases its lock" <<'UPDATES_TEST_CASE'
 setup_self_update_case lock
 # shellcheck disable=SC2016
