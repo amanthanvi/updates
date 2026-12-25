@@ -973,7 +973,7 @@ Native Windows uses:
 
 ### Config helpers
 
-- `config_set_bool <CONFIG_KEY> <value> <VARIABLE>` — validates and sets boolean config values. Used by `read_config()` for 7 boolean keys.
+- `config_set_bool <CONFIG_KEY> <value> <VARIABLE>` — validates and sets boolean config values. Used by `read_config()`.
 
 ### File size convention
 
