@@ -697,7 +697,8 @@ function Test-FileOnPath {
         if (-not [System.IO.Path]::IsPathFullyQualified($directory)) { return $true }
         if (-not [System.IO.Directory]::Exists($directory)) { continue }
         try {
-            if ([System.IO.Directory]::GetFiles($directory, "$Name*").Length -gt 0) { return $true }
+            # "name.*" also finds a file without an extension.
+            if ([System.IO.Directory]::GetFiles($directory, "$Name.*").Length -gt 0) { return $true }
         }
         catch {
             # Cannot list this directory, so let Get-Command decide.

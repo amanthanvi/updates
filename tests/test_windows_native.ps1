@@ -2775,7 +2775,7 @@ if (Should-RunTest 'native payload skips the slow lookup for tools missing from 
                     Microsoft.PowerShell.Core\Get-Command $Name -ErrorAction $ErrorAction
                 }
                 Assert-Equal -Expected (Join-Path $root 'script-tool.ps1') -Actual (Resolve-ApplicationCommand @('missing.exe', 'script-tool')) -Message 'a tool on PATH should resolve'
-                Assert-True -Condition ($null -eq (Resolve-ApplicationCommand @('missing.exe', 'missing', 'folder-tool'))) -Message 'a missing tool should not resolve'
+                Assert-True -Condition ($null -eq (Resolve-ApplicationCommand @('missing.exe', 'missing', 'folder-tool', 'script'))) -Message 'a missing tool should not resolve'
                 $null = Resolve-ApplicationCommand @('quoted-tool')
                 Assert-Equal -Expected 'script-tool,quoted-tool' -Actual ($asked -join ',') -Message 'only names with a file on PATH should reach Get-Command'
                 $env:PATH = ''
