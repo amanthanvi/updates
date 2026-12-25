@@ -4962,16 +4962,17 @@ check_mas() {
 
 check_pipx() {
 	ensure_cmd_or_skip pipx pipx || return $?
-	local raw=""
+	local raw="" failed=0
 	if ! query raw pipx list --outdated; then
 		[[ "$COMMAND_STDERR" != *'unrecognized arguments'* ]] || {
 			CHECK_NOTE="this pipx has no pipx list --outdated"
 			return 3
 		}
-		check_failed || return 1
+		check_failed || failed=1
 	fi
 	# "pycowsay: 0.0.0.1 -> 0.0.0.2"
 	check_add "$(awk '$3 == "->" { sub(/:$/, "", $1); print $1 "\t" $2 "\t" $4 }' <<<"$raw")"
+	return "$failed"
 }
 
 check_rustup() {
@@ -4994,7 +4995,7 @@ check_rustup() {
 
 check_gh() {
 	ensure_cmd_or_skip gh gh || return $?
-	local raw=""
+	local raw="" failed=0
 	if ! query raw gh extension list; then
 		gh_extensions_unavailable
 		return $?
@@ -5003,9 +5004,10 @@ check_gh() {
 		module_skip_note gh "no gh extensions installed"
 		return 2
 	fi
-	query raw gh extension upgrade --all --dry-run || check_failed || return 1
+	query raw gh extension upgrade --all --dry-run || check_failed || failed=1
 	# "[ stack]: would have upgraded from v0.1.1 to v0.3.0"
 	check_add "$(sed -nE 's/^ *\[ *([^]]*)\]: would have upgraded from ([^ ]+) to ([^ ]+).*$/\1	\2	\3/p' <<<"${raw}"$'\n'"${COMMAND_STDERR}")"
+	return "$failed"
 }
 
 # check_cannot_tell <module> <command>

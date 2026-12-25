@@ -3813,6 +3813,19 @@ check_stub uv '*) echo "error: unexpected argument found" >&2; exit 2 ;;'
 out="$(run_check_cli --only uv 2>&1)"
 grep -q "^  uv        can't tell (this uv has no uv tool list --outdated)$" <<<"$out"
 
+# pipx and gh list what they found before they fail for another package.
+check_stub pipx '"list --outdated") echo "pycowsay: 0.0.0.1 -> 0.0.0.2"; echo "black: no index" >&2; exit 1 ;;'
+check_stub gh '"extension list") printf "gh stack\tgithub/gh-stack\tv0.1.1\n" ;;
+"extension upgrade --all --dry-run") printf "[stack]: would have upgraded from v0.1.1 to v0.3.0\n[ dash]: HTTP 404\n"; echo "X Failed upgrading extensions" >&2; exit 1 ;;'
+rc=0
+out="$(run_check_cli --only pipx,gh 2>&1)" || rc=$?
+[ "$rc" -eq 1 ]
+grep -q '^  pipx      failed (black: no index)$' <<<"$out"
+grep -q '^              pycowsay 0.0.0.1 -> 0.0.0.2$' <<<"$out"
+grep -q '^  gh        failed (X Failed upgrading extensions)$' <<<"$out"
+grep -q '^              stack v0.1.1 -> v0.3.0$' <<<"$out"
+grep -q '^==> CHECK packages=2 outdated=0 current=0 unknown=0 skip=0 fail=2$' <<<"$out"
+
 # mise: a package manager updates its own copy, and a failed lookup is no answer.
 for case in '\"2026.12.16\"|no|up to date' '\"2026.11.0\"|yes|up to date' "null|yes|can't tell (could not find the newest version of mise)"; do
 	IFS='|' read -r latest available expected <<<"$case"
