@@ -1530,6 +1530,13 @@ bun_is_standalone_install() {
 	"${home_dir}/.bun/bin/bun" | "${home_dir}/.bun/bin/bun.exe")
 		return 0
 		;;
+	"${BUN_INSTALL:-${home_dir}/.bun}/bin/bun")
+		# BUN_INSTALL can also name the folder of a Bun that a manager installed.
+		case "$(readlink -f "$bun_path" 2>/dev/null)" in
+		'' | */Cellar/* | */mise/* | */node_modules/*) ;;
+		*) return 0 ;;
+		esac
+		;;
 	esac
 
 	return 1

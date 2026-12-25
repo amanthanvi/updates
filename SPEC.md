@@ -574,7 +574,7 @@ Purpose: upgrade Bun global packages and, when safe, the Bun CLI itself.
 - Requires: `bun`
 - Non-dry-run:
   - `bun update -g`; Bun's "No package.json, so nothing to update" failure (no global packages installed) is reported as up to date
-  - `bun upgrade` only when Bun appears standalone-installed; if Bun appears package-managed or ownership is unclear, CLI self-update is skipped on native Windows
+  - `bun upgrade` only when Bun appears standalone-installed, in `~/.bun/bin` or `$BUN_INSTALL/bin`; if Bun appears package-managed or ownership is unclear, CLI self-update is skipped
 - Side effects: upgrades Bun global packages; may upgrade the Bun CLI when ownership is clearly standalone.
 
 ### 8.8 `python`

@@ -1515,10 +1515,32 @@ mkdir -p "${own_bun_home}/.bun/bin"
 # shellcheck disable=SC2016
 write_stub_to_dir "${own_bun_home}/.bun/bin" bun 'echo "bun $*" >>"$CALL_LOG"
 [ "$*" != "outdated -g" ] || { echo "error: missing package.json, nothing outdated" >&2; exit 1; }'
-run_own_bun() { PATH="${own_bun_home}/.bun/bin:${PATH}" "$SCRIPT" --only bun --no-emoji --no-color "$@" 2>&1; }
+own_bun_dir="${own_bun_home}/.bun"
+run_own_bun() { PATH="${own_bun_dir}/bin:${PATH}" "$SCRIPT" --only bun --no-emoji --no-color "$@" 2>&1; }
 : >"$CALL_LOG"
 HOME="$own_bun_home" run_own_bun >/dev/null
 grep -q '^bun upgrade$' "$CALL_LOG"
+# The installer puts it into BUN_INSTALL when that is set.
+for case in "${own_bun_dir}|1" "${tmp_dir}/elsewhere|0" '|0'; do
+	: >"$CALL_LOG"
+	BUN_INSTALL="${case%|*}" run_own_bun >/dev/null
+	[ "$(grep -c '^bun upgrade$' "$CALL_LOG")" -eq "${case#*|}" ]
+done
+# Some set BUN_INSTALL to the folder of a Bun that a package manager installed.
+for dir in data Cellar mise npm/lib/node_modules; do
+	mkdir -p "${own_bun_home}/${dir}"
+	cp -R "${own_bun_home}/.bun" "${own_bun_home}/${dir}/bun"
+done
+mkdir "${own_bun_home}/opt" "${own_bun_home}/npm/bin"
+ln -s ../Cellar/bun "${own_bun_home}/opt/bun"
+ln -s ../lib/node_modules/bun/bin/bun "${own_bun_home}/npm/bin/bun"
+for case in 'data/bun|1' 'opt/bun|0' 'mise/bun|0' 'npm|0'; do
+	own_bun_dir="${own_bun_home}/${case%|*}"
+	: >"$CALL_LOG"
+	BUN_INSTALL="$own_bun_dir" run_own_bun >/dev/null
+	[ "$(grep -c '^bun upgrade$' "$CALL_LOG")" -eq "${case#*|}" ]
+done
+own_bun_dir="${own_bun_home}/.bun"
 # Bun cannot say whether it would update itself, so a check does not either.
 out="$(HOME="$own_bun_home" run_own_bun --check)"
 grep -q "^  bun       can't tell (bun cannot check for its own update)$" <<<"$out"
