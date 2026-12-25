@@ -40,9 +40,10 @@ LOG_LEVEL="info"
 LOG_LEVEL_NUM=2
 HUMAN_FD=1
 
-BREW_GREEDY=1
+BREW_GREEDY=0
 BREW_CLEANUP=0
-BREW_CASKS=1
+# Cask upgrades change apps, and macOS 26+ asks for permission first.
+BREW_CASKS=0
 BREW_CASKS_EXPLICIT=0
 
 MAS_UPGRADE=0
@@ -665,14 +666,6 @@ platform_list_contains() {
 	*",${needle},"*) return 0 ;;
 	esac
 	return 1
-}
-
-apply_platform_defaults() {
-	# macOS 26+ introduces App Management prompts for app bundle updates (/Applications).
-	# Default to formula upgrades only unless explicitly opted in.
-	if is_macos && [ "$BREW_CASKS_EXPLICIT" -eq 0 ]; then
-		BREW_CASKS=0
-	fi
 }
 
 set_brew_mode() {
@@ -3358,8 +3351,8 @@ module_brew() {
 	ensure_cmd_or_skip brew brew || return $?
 	log "Homebrew $(emoji "🍺")"
 
-	if is_macos && [ "$BREW_CASKS" -eq 0 ] && [ "$BREW_CASKS_EXPLICIT" -eq 0 ] && [ "$BREW_FORMULA_DEFAULT_HINT_EMITTED" -eq 0 ]; then
-		log "Defaulting to brew formula upgrades only on macOS. Enable casks with --brew-mode casks (or --full)."
+	if [ "$BREW_CASKS" -eq 0 ] && [ "$BREW_CASKS_EXPLICIT" -eq 0 ] && [ "$BREW_FORMULA_DEFAULT_HINT_EMITTED" -eq 0 ]; then
+		log "Defaulting to brew formula upgrades only. Enable casks with --brew-mode casks (or --full)."
 		BREW_FORMULA_DEFAULT_HINT_EMITTED=1
 	fi
 
@@ -3415,7 +3408,7 @@ shell_git_is_repo() {
 
 shell_detect_omz_dir() {
 	if [ -n "${ZSH:-}" ] && [ -d "${ZSH}" ]; then
-		stdout_print "$ZSH"
+		stdout_print "${ZSH%"${ZSH##*[!/]}"}"
 		return 0
 	fi
 	local home_dir=""
@@ -3447,8 +3440,9 @@ git_repo_preflight() {
 	# One porcelain v2 status call reports branch, upstream, divergence, and
 	# tracked changes; untracked files never block a fast-forward pull.
 	local status_out=""
-	if ! command_capture status_out "git: inspecting $repo" git -C "$repo" status --porcelain=v2 --branch --untracked-files=no 2>/dev/null; then
-		command_outcome_set fail pull-failed "git: ${repo}: failed to inspect worktree state"
+	[ "$COMMAND_QUIET" -eq 1 ] || command_progress "git: inspecting $repo"
+	if ! query status_out git -C "$repo" status --porcelain=v2 --branch --untracked-files=no; then
+		check_failed 1 || command_outcome_set fail pull-failed "git: ${repo}: failed to inspect worktree state: ${CHECK_NOTE}"
 		return 0
 	fi
 
@@ -3763,8 +3757,8 @@ module_linux() {
 	local -a sudo_prefix=()
 	if [ "$(id -u)" -ne 0 ]; then
 		if ! cmd_exists sudo; then
-			err "linux: requires root or sudo"
-			return 1
+			module_unavailable linux "requires root or sudo"
+			return $?
 		fi
 		sudo_prefix=(sudo)
 		if [ "$NON_INTERACTIVE" -eq 1 ]; then
@@ -4487,32 +4481,40 @@ module_gh() {
 	return 0
 }
 
-# Name the package manager that owns a command, judged by its real path, or
-# print nothing. That manager updates it, so its own updater must not.
-command_manager() {
-	local path="" real=""
+# Say which package manager owns a command, judged by its real path, or print
+# nothing. That manager updates it, so its own updater must not.
+command_manager_note() {
+	local path="" real="" manager=""
 	path="$(command -v "$1" 2>/dev/null)" || return 0
 	real="$(readlink -f "$path" 2>/dev/null)" || real="$path"
 	case "$real" in
-	*/.bun/*) stdout_print Bun ;;
-	*/pnpm/*) stdout_print pnpm ;;
-	*/node_modules/*) stdout_print npm ;;
-	*/Cellar/* | */Caskroom/*) stdout_print Homebrew ;;
-	*/mise/*) stdout_print mise ;;
-	/usr/bin/* | /nix/store/* | /snap/*) stdout_print "the system package manager" ;;
+	*/.bun/*) manager=Bun ;;
+	*/pnpm/*) manager=pnpm ;;
+	*/node_modules/*) manager=npm ;;
+	*/Cellar/*) manager=Homebrew ;;
+	*/Caskroom/*)
+		if [ "$BREW_CASKS" -eq 0 ]; then
+			stdout_print "installed as a Homebrew cask; upgrade casks with --brew-mode casks or --full"
+			return 0
+		fi
+		manager=Homebrew
+		;;
+	*/mise/*) manager=mise ;;
+	/usr/bin/* | /nix/store/* | /snap/*) manager="the system package manager" ;;
 	esac
+	[ -z "$manager" ] || stdout_print "installed by ${manager}, which updates it"
 }
 
 # update_standalone_cli <module> <title> <command> [args...]
 update_standalone_cli() {
-	local module="$1" manager=""
+	local module="$1" note=""
 	log "$2 $(emoji "🤖")"
 	shift 2
 	ensure_cmd_or_skip "$1" "$module" || return $?
 
-	manager="$(command_manager "$1")"
-	if [ -n "$manager" ]; then
-		module_skip_note "$module" "installed by ${manager}, which updates it"
+	note="$(command_manager_note "$1")"
+	if [ -n "$note" ]; then
+		module_skip_note "$module" "$note"
 		return 2
 	fi
 
@@ -4927,11 +4929,18 @@ check_linux() {
 		[ "$status" -eq 0 ] || [ "$status" -eq 100 ] || check_failed || return 1
 		local installed=""
 		query installed rpm -qa --qf '%{NAME}.%{ARCH}\t%{VERSION}-%{RELEASE}\n' || installed=""
-		check_add "$(awk -F '\t' '
+		# "bash.x86_64 5.1.8-9.el9 baseos". An indented line continues a row that
+		# is too wide, or names a package that the one above it replaces.
+		check_add "$(awk '
 			NR == FNR { version[$1] = $2; next }
-			/^Obsoleting/ { exit }
-			{ if (split($0, field, " ") == 3) print field[1] "\t" version[field[1]] "\t" field[2] }
+			/^ / { $0 = row $0 }
+			{ row = $0 }
+			NF == 3 && !listed[$1]++ { print $1 "\t" version[$1] "\t" $2 }
 		' <(printf '%s\n' "$installed") <(printf '%s\n' "$raw"))"
+		if [ "$status" -ne 0 ] && [ "${#CHECK_ROWS[@]}" -eq 0 ]; then
+			CHECK_NOTE="could not parse the ${pm} output"
+			return 1
+		fi
 		;;
 	pacman)
 		if cmd_exists checkupdates; then
@@ -4944,9 +4953,16 @@ check_linux() {
 		check_add "$(awk '$3 == "->" && !/\[ignored\]/ { print $1 "\t" $2 "\t" $4 }' <<<"$raw")"
 		;;
 	zypper)
-		query raw env LC_ALL=C zypper --non-interactive --quiet list-updates || check_failed || return 1
+		# 106: zypper skipped repositories that it could not use.
+		query raw env LC_ALL=C zypper --non-interactive --quiet list-updates || status=$?
+		[ "$status" -eq 0 ] || [ "$status" -eq 106 ] || check_failed || return 1
 		# "v | Repository | Name | Current Version | Available Version | Arch"
 		check_add "$(awk -F ' *[|] *' '$1 == "v" { print $3 "\t" $4 "\t" $5 }' <<<"$raw")"
+		CHECK_NOTE="as of the last zypper refresh"
+		if [ "$status" -eq 106 ]; then
+			CHECK_NOTE="${CHECK_NOTE}; zypper skipped repositories it could not use"
+			[ "${#CHECK_ROWS[@]}" -gt 0 ] || return 3
+		fi
 		;;
 	apk)
 		query raw env LC_ALL=C apk version -l '<' || check_failed || return 1
@@ -5089,11 +5105,11 @@ check_cannot_tell() {
 }
 
 check_standalone_cli() {
-	local manager=""
+	local note=""
 	ensure_cmd_or_skip "$2" "$1" || return $?
-	manager="$(command_manager "$2")"
-	if [ -n "$manager" ]; then
-		module_skip_note "$1" "installed by ${manager}, which updates it"
+	note="$(command_manager_note "$2")"
+	if [ -n "$note" ]; then
+		module_skip_note "$1" "$note"
 		return 2
 	fi
 	check_cannot_tell "$1" "$2"
@@ -6041,7 +6057,6 @@ main() {
 	exec 4>&"$HUMAN_FD" 5>&1 6>&2
 	init_platform_cache
 	init_colors
-	apply_platform_defaults
 
 	require_supported_platform
 	validate_only_modules_supported

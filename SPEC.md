@@ -146,7 +146,7 @@ Configuration:
 Brew:
 
 - `--brew-mode <mode>`: Homebrew upgrade scope. Modes:
-  - `formula` (default on macOS): upgrade formulae only.
+  - `formula` (default): upgrade formulae only.
   - `casks`: upgrade formulae + casks.
   - `greedy`: upgrade formulae + casks (greedy).
 - `--brew-cleanup` / `--no-brew-cleanup`: run `brew cleanup` after upgrade (default disabled, also with `--full`). Homebrew itself cleans up each formula it upgrades and everything every 30 days, unless `HOMEBREW_NO_INSTALL_CLEANUP` is set.
@@ -187,11 +187,9 @@ If you previously used `--brew-casks --no-brew-greedy`, the equivalent is `--bre
 
 | Mode      | `brew update` | `brew upgrade` args                     | Notes                                          |
 | --------- | :-----------: | --------------------------------------- | ---------------------------------------------- |
-| `formula` |      Yes      | `--formula`                             | Default on macOS. Safe; no app bundle changes. |
+| `formula` |      Yes      | `--formula`                             | Default. Safe; no app bundle changes.          |
 | `casks`   |      Yes      | _(no flag — upgrades formulae + casks)_ | Includes cask upgrades.                        |
 | `greedy`  |      Yes      | `--greedy`                              | Includes greedy cask upgrades.                 |
-
-On non-macOS platforms, the default is `formula` (casks are irrelevant on Linux).
 
 `--full` sets `--brew-mode greedy` (among other things).
 
@@ -261,7 +259,7 @@ Lists what a run with the same options would update. It installs nothing, never 
 - A check that failed partway still lists what it found, and counts it in `packages`.
 - Exit code: `1` if any query failed, otherwise `3` if anything is outdated, otherwise `0`. "Can't tell" does not affect it.
 - Human output is one line per module, up to 20 packages each (all at `debug`), and a closing `==> CHECK packages=<N> outdated=<N> current=<N> unknown=<N> skip=<N> fail=<N>`. `--json` emits the `outdated`, `check_result`, and `check_summary` events instead of module events.
-- System package managers answer from their last index refresh, because refreshing needs root; the module's remark names the command that refreshes it.
+- System package managers answer from their last index refresh, because refreshing needs root; the module's remark names the command that refreshes it. When zypper skipped repositories (exit code `106`), the remark says so, and an empty list is "can't tell".
 - A repo that a run would skip is not fetched, and one whose history has diverged is a failure, as in a run. Fetches use SSH in batch mode unless a custom SSH command is configured.
 - Candidates are what the tool reports. Guards that run at upgrade time, such as the npm engine check, can still skip one.
 
@@ -402,7 +400,7 @@ If `UPDATES_SELF_UPDATE_REPO` is set, the CLI **MUST** print an error and exit `
 - Each module has a canonical public name; the Unix implementation uses Bash functions named `module_<name>()`, while the native Windows implementation uses PowerShell functions with the same public module names.
 - Modules are run sequentially in a fixed order.
 - Some modules are **opt-in** in default runs for safety (`mas`, `macos`).
-- On macOS, `--brew-mode` defaults to `formula` (safe).
+- `--brew-mode` defaults to `formula` (safe).
 - Modules are command-driven and auto-detected.
 - Unsupported modules auto-skip in default runs; `--only <module>` against an unsupported module **MUST** exit `2`.
 
@@ -712,7 +710,7 @@ Purpose: upgrade GitHub CLI extensions; `gh` itself belongs to its package manag
 Purpose: update AI coding CLIs that a package manager does not own.
 
 - Non-dry-run: `codex update`, `opencode upgrade`, `cursor-agent update`
-- Skips when the command's real path belongs to a package manager (npm, Bun, pnpm, Homebrew, mise, the system's; on Windows also Scoop, winget, and Chocolatey), because that manager updates it. The path of a wrapper script says nothing, so its tool's updater decides.
+- Skips when the command's real path belongs to a package manager (npm, Bun, pnpm, Homebrew, mise, the system's; on Windows also Scoop, winget, and Chocolatey), because that manager updates it. A Homebrew cask is updated only when the run upgrades casks; otherwise the skip reason names `--brew-mode casks`. The path of a wrapper script says nothing, so its tool's updater decides.
 - `codex update` failing with "Could not detect the Codex installation method" is a skip.
 
 ## 9) Self-Update
