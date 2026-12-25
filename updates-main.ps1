@@ -3522,7 +3522,7 @@ function Write-RetryHint {
 function Invoke-SelectedModules {
     $selected = @(Get-SelectedModules)
     $notRun = @()
-    $startAt = Get-Date
+    $runTime = [System.Diagnostics.Stopwatch]::StartNew()
 
     foreach ($moduleName in $selected) {
         Write-ModuleStartEvent -ModuleName $moduleName
@@ -3534,7 +3534,7 @@ function Invoke-SelectedModules {
         $script:ModuleWarningCount = 0
         $script:ModuleChanged = $null
         $changesBefore = $script:Changes.Count
-        $moduleStart = Get-Date
+        $moduleTime = [System.Diagnostics.Stopwatch]::StartNew()
         try {
             $before = Get-ModuleInventory -ModuleName $moduleName
         } catch {
@@ -3566,7 +3566,7 @@ function Invoke-SelectedModules {
             }
         }
         $script:CurrentModule = 'main'
-        $seconds = [int][Math]::Round(((Get-Date) - $moduleStart).TotalSeconds)
+        $seconds = [int][Math]::Round($moduleTime.Elapsed.TotalSeconds)
         $stopAfterFailure = $false
 
         switch ($rc) {
@@ -3606,7 +3606,7 @@ function Invoke-SelectedModules {
         Write-WarnLine ('no module ran: all {0} selected modules were skipped; if this is a scheduled run, check its PATH' -f $script:Skipped.Count)
     }
 
-    $totalSeconds = [int][Math]::Round(((Get-Date) - $startAt).TotalSeconds)
+    $totalSeconds = [int][Math]::Round($runTime.Elapsed.TotalSeconds)
     Write-SummaryEvent -TotalSeconds $totalSeconds
     Write-RunRecap -NotRun $notRun
     Write-ProgressLine (Format-Summary -Ok $script:Successes.Count -Skip $script:Skipped.Count -Fail $script:Failures.Count -TotalSeconds $totalSeconds)
