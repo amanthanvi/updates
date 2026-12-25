@@ -854,7 +854,7 @@ process_exists() {
 }
 
 command_heartbeat() {
-	local child="$1" label="$2" started="$SECONDS" ticks=0 terminal="" hint="" hint_due=0
+	local child="$1" label="$2" started="$SECONDS" ticks=0 terminal="" hint="" hint_due=0 line
 	# Tests shorten the interval; anything but 1 to 9999 means 30. A number too
 	# large for read would fail at once, over and over.
 	local interval="${UPDATES_PROGRESS_INTERVAL:-30}"
@@ -867,7 +867,12 @@ command_heartbeat() {
 	# the read doubles as the timer. A signal sent while the helper is still
 	# starting can be lost, which left the run waiting for it, sometimes forever.
 	# A line in the pipe waits to be read.
-	while ! IFS= read -r -t "$interval" -u 8; do
+	while :; do
+		if IFS= read -r -t "$interval" -u 8 line; then
+			# Any other line was left by an earlier helper, which ended below.
+			[ "$line" != "$child" ] || return 0
+			continue
+		fi
 		# A killed run cannot ask its helper to stop. And when the timer fires
 		# just as the line arrives, Bash can take the line and still report a
 		# timeout; command_wait has collected the command by then.
@@ -930,7 +935,7 @@ command_wait() {
 	wait "$child" || status=$?
 	command_forget_pid "$child"
 	if [ -n "$heartbeat" ]; then
-		printf '\n' >&8
+		printf '%s\n' "$child" >&8
 		wait "$heartbeat" 2>/dev/null || true
 		command_forget_pid "$heartbeat"
 	fi

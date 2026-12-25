@@ -514,7 +514,7 @@ class ExecutionTests(unittest.TestCase):
         # Bash can take the line and still report a timeout.
         self.override_builtins('read() {\n'
                                '  builtin read "$@" || return\n'
-                               '  case "${*: -1}" in 8) echo >>"$PROBE_DIR/lost"; return 142 ;; esac\n'
+                               '  case "$*" in *-u*8*) echo >>"$PROBE_DIR/lost"; return 142 ;; esac\n'
                                '}\n')
         self.env['UPDATES_PROGRESS_INTERVAL'] = '1'
         process = self.start('brew', 'brew')
@@ -522,6 +522,25 @@ class ExecutionTests(unittest.TestCase):
         (self.root / 'release').touch()
         self.assertEqual(process.wait(timeout=10), 0, self.output('stdout') + self.output('stderr'))
         self.assertNotEqual(self.output('lost'), '', 'No stop line was lost')
+
+    def test_an_unread_stop_line_does_not_silence_later_commands(self):
+        # The first helper's timer fires after its command was collected and
+        # before the stop line is written, so that line stays in the pipe.
+        self.override_builtins('read() {\n'
+                               '  if [[ "$*" == *-u*8* && ! -e "$PROBE_DIR/unread" ]]; then\n'
+                               '    : >"$PROBE_DIR/unread"\n'
+                               '    while kill -0 "$child" 2>/dev/null; do /bin/sleep .02; done\n'
+                               '    return 142\n'
+                               '  fi\n'
+                               '  builtin read "$@"\n'
+                               '}\n')
+        self.env['UPDATES_PROGRESS_INTERVAL'] = '1'
+        process = self.start('npm-fail', 'node')
+        self.until(lambda: (self.root / 'ready').exists())
+        self.assertTrue((self.root / 'unread').exists(), 'No stop line was left unread')
+        self.until(lambda: 'still running (' in self.output('stdout'))
+        (self.root / 'release').touch()
+        self.assertEqual(process.wait(timeout=5), 1)
 
     def test_progress_continues_for_a_command_of_another_user(self):
         # kill -0 fails for a command that sudo runs as root.
