@@ -3336,8 +3336,9 @@ git_repo_preflight() {
 	# One porcelain v2 status call reports branch, upstream, divergence, and
 	# tracked changes; untracked files never block a fast-forward pull.
 	local status_out=""
-	if ! command_capture status_out "git: inspecting $repo" git -C "$repo" status --porcelain=v2 --branch --untracked-files=no 2>/dev/null; then
-		command_outcome_set fail pull-failed "git: ${repo}: failed to inspect worktree state"
+	[ "$COMMAND_QUIET" -eq 1 ] || command_progress "git: inspecting $repo"
+	if ! query status_out git -C "$repo" status --porcelain=v2 --branch --untracked-files=no; then
+		check_failed 1 || command_outcome_set fail pull-failed "git: ${repo}: failed to inspect worktree state: ${CHECK_NOTE}"
 		return 0
 	fi
 

@@ -3949,8 +3949,16 @@ out="$(run_check_repos --check)" || rc=$?
 grep -q '^  repos     failed (aman-apart-setup: local and upstream histories have diverged; reconcile manually; aman-key-setup: Permission denied (publickey).)$' <<<"$out"
 grep -Eq '^              aman-behind-setup [0-9a-f]+ -> [0-9a-f]+$' <<<"$out"
 grep -q '^ssh -o BatchMode=yes ' "$CALL_LOG"
+# When git cannot read a repo at all, both give its reason.
+rm -rf "${check_repo_home}/GitRepos/"aman-{apart,key}-setup
+printf '%064d' 0 >"${check_repo_home}/GitRepos/aman-behind-setup/.git/index"
+unreadable='aman-behind-setup: failed to inspect worktree state: error: bad signature 0x30303030'
+out="$(run_check_repos --check)" && exit 1
+grep -q "^  repos     failed (${unreadable})$" <<<"$out"
+out="$(run_check_repos)" && exit 1
+grep -q "^ERROR: git: .*/${unreadable}$" <<<"$out"
 # When no repo can be pulled, a run skips the module, and so does a check.
-rm -rf "${check_repo_home}/GitRepos/"aman-{apart,key,behind}-setup
+rm -rf "${check_repo_home}/GitRepos/aman-behind-setup"
 out="$(run_check_repos --check)"
 grep -q '^  repos     skipped (Git repo not eligible)$' <<<"$out"
 
