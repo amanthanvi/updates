@@ -2180,6 +2180,8 @@ if [ -n "$SYSTEM_NODE" ]; then
 	write_stub_to_dir "$self_update_node_bin" uname 'echo Darwin'
 	# shellcheck disable=SC2016
 	write_stub_to_dir "$self_update_node_bin" brew 'echo "brew $*" >>"$CALL_LOG"'
+	write_stub_to_dir "$self_update_node_bin" python 'exit 127'
+	write_stub_to_dir "$self_update_node_bin" python3 'exit 127'
 	write_stub_to_dir "$self_update_node_bin" node "exec \"$SYSTEM_NODE\" \"\$@\""
 	write_self_update_curl_stub "$self_update_node_bin"
 	create_self_update_fixture "$self_update_node_fixture" "$SELF_UPDATE_NEXT_TEST_VERSION"
