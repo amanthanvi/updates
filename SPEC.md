@@ -104,6 +104,8 @@ The CLI takes no positional arguments. Unknown options or unexpected arguments *
 
 ### 3.3 Options
 
+Native Windows has no `brew`, `mas`, or `macos` module, so `--brew-mode`, `--[no-]brew-cleanup`, `--[no-]mas-upgrade`, and `--[no-]macos-updates` are unknown options there (exit `2`). The config keys for them have no effect, although an invalid `MAS_UPGRADE` or `MACOS_UPDATES` still causes a warning.
+
 Information:
 
 - `-h`, `--help`: print help and exit `0`.
@@ -156,7 +158,7 @@ Module presets:
 - `--full`: enable the "everything" preset:
   - sets `--brew-mode greedy`
   - enables `--mas-upgrade` and `--macos-updates`
-  - runs all other auto-detected modules (including `uv`, `mise`, and `go`; `go` still requires `GO_BINARIES` to be configured)
+  - runs all other auto-detected modules (including `uv`, `mise`, and `go`)
   - on native Windows, selects every supported Windows module and ignores `SKIP_MODULES` from config; explicit `--skip` still wins
 - `--mas-upgrade` / `--no-mas-upgrade`: enable the `mas` module (default disabled).
 - `--macos-updates` / `--no-macos-updates`: enable the `macos` module (default disabled).
@@ -169,7 +171,7 @@ Python:
 
 **Deprecated flags (accepted with WARN in 0.9.0; removed in 1.0.0):**
 
-| Old flag                         | Replacement           |
+| Old flag                         | Replacement           | Notes                                          |
 | -------------------------------- | --------------------- | ---------------------------------------------- |
 | `--brew-casks`                   | `--brew-mode greedy`  | Matches v0.x default (`--brew-greedy` enabled) |
 | `--no-brew-casks`                | `--brew-mode formula` |                                                |
@@ -322,7 +324,7 @@ Output is intended to be stable and easy to grep.
 - Warnings and errors go to **stderr** and are prefixed:
   - `WARN: ...`
   - `ERROR: ...`
-- `--log-level warn` (and below) suppress normal output but **MUST NOT** suppress `WARN:`/`ERROR:` messages.
+- `--log-level warn` suppresses normal output but **MUST NOT** suppress `WARN:`/`ERROR:` messages. `--log-level error` also hides `WARN:` messages, except those about `~/.updatesrc`, which is read before the flags.
 - Emoji is enabled by default; `--no-emoji` removes emoji.
 - ANSI colors are enabled automatically when output is a TTY; set `NO_COLOR=1` or pass `--no-color` to disable. When `--log-file` is used, colors are disabled in the log file. Human progress and boundary lines are colored only when their own stream (stdout, or stderr under `--json`) is a TTY. On Unix, state-changing command lines are bold and internal check lines are dim.
 
@@ -735,7 +737,7 @@ Purpose: update AI coding CLIs that a package manager does not own.
   - `${XDG_CACHE_HOME}/updates` when `XDG_CACHE_HOME` is set
   - `${HOME}/Library/Caches/updates` on macOS otherwise
   - `${HOME}/.cache/updates` on Linux/WSL otherwise
-  - `%LOCALAPPDATA%\\updates` on native Windows
+  - `%LOCALAPPDATA%\updates` on native Windows
 - The cache stores only release-check metadata (`checked_at`, `latest_tag`) and is ignored if missing or invalid. Cache contents are untrusted scheduling hints: a cached tag never bypasses live release metadata, immutability, digest, checksum, or manifest verification before an update is applied.
 - Passing `--self-update` forces a live metadata refresh even when the cache is fresh.
 - On Unix, when the installed script's directory is not writable, only an explicit `--self-update` replaces it, after a warning that `sudo` may ask for a password. Any other run warns that a new version is available and how to install it, and downloads nothing.
@@ -759,7 +761,7 @@ Purpose: update AI coding CLIs that a package manager does not own.
   - if another run installed the same or a newer version meanwhile, keep that one
   - copy the download next to the installed script and rename it into place, in one `sudo` command (`sudo -n` with `-n`) when that directory is not writable; if either step fails, the copy is removed and the installed script stays
   - re-exec once, guarded by `UPDATES_SELF_UPDATED=1`
-- Native Windows self-update is supported only for official standalone installs rooted at `%LOCALAPPDATA%\\Programs\\updates`.
+- Native Windows self-update is supported only for official standalone installs rooted at `%LOCALAPPDATA%\Programs\updates`.
 - `install-windows.ps1` creates the official native Windows standalone layout from the authenticated published `updates-windows.zip` release asset, or from a local `-SourceZip`/repository `-SourceRoot` for verification. `-SourceZipSha256` authenticates a local ZIP; v2.1 permits omission with a prominent trust warning as a compatibility bridge.
 - Native Windows standalone layout:
   - `updates.cmd`
@@ -825,8 +827,8 @@ Purpose: update AI coding CLIs that a package manager does not own.
 
 ### 11.2 Retries/timeouts
 
-- Self-update: no automatic retries. Metadata checks are throttled with a 24-hour cache; explicit `--self-update` bypasses the cache.
-- Module commands: no retries. Modules run the underlying tool once; if it fails, the module fails.
+- Self-update: no automatic retries, except that native Windows tries each release asset download up to three times, one second apart. Metadata checks are throttled with a 24-hour cache; explicit `--self-update` bypasses the cache.
+- Module commands: no retries, except in `node` (§8.6). Other modules run the underlying tool once; if it fails, the module fails.
 - No circuit breakers (modules are independent and run sequentially).
 
 ## 12) Observability
@@ -836,7 +838,7 @@ Purpose: update AI coding CLIs that a package manager does not own.
 - **Metrics:** JSONL events include per-module timing (`seconds` field) and overall `total_seconds`.
 - **Alerts:** Not applicable (CLI tool, not a service). Users can parse JSONL `summary` events for CI alerting.
 - **Debugging:**
-  - `--log-level debug` prints every command before execution.
+  - `--log-level debug` prints the commands that update something before they run, prefixed with `+`. It does not print the commands of self-update, and shows non-guarded Bash pip upgrades as `python: installing <package>`. Read-only queries may be missing.
   - `--json` provides structured events for programmatic analysis.
   - Self-update logs detailed skip reasons at debug level.
 
@@ -898,7 +900,7 @@ Ship all v1.0 features (config file, `--json`, new modules, `--brew-mode`, `--lo
   - Windows Claude/Pi missing dependency, `--only`, dry-run, success, failure, strict, and JSON cases.
   - Release invariant, unsafe output, dirty tree, existing tag, verification failure, and annotated-tag cases.
 - **Edge cases:**
-  - `GO_BINARIES` empty/unset (go module skips).
+  - No `GO_BINARIES` and no binaries from `go install` (go module skips).
   - `--json` + `--log-file` interaction.
   - `--only` with new module names.
   - UTF-8 BOM config files.
@@ -971,7 +973,7 @@ Native Windows uses:
 
 ### Config helpers
 
-- `config_set_bool <CONFIG_KEY> <value> <VARIABLE>` — validates and sets boolean config values. Used by `read_config()` for 7 boolean keys.
+- `config_set_bool <CONFIG_KEY> <value> <VARIABLE>` — validates and sets boolean config values. Used by `read_config()`.
 
 ### File size convention
 
