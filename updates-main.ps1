@@ -149,7 +149,7 @@ function Write-JsonEvent {
         $Data.timestamp = Get-Timestamp
     }
 
-    [Console]::Out.WriteLine(($Data | ConvertTo-Json -Compress))
+    [Console]::Out.WriteLine(($Data | ConvertTo-Json -Compress -EscapeHandling EscapeNonAscii))
 }
 
 function Write-ProgressLine {

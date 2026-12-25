@@ -249,7 +249,7 @@ When `--json` is passed:
 | `check_summary` | `event`, `packages`, `outdated`, `current`, `unknown`, `skip`, `fail`, `timestamp` | `--check` completes; `packages` counts updates, the rest count modules |
 | `doctor_summary` | `event`, `ok`, `warn`, `fail`, `timestamp`                              | Doctor completes                               |
 
-Control characters in strings are escaped, so every line is valid JSON. `timestamp` is ISO 8601 UTC (e.g. `2026-02-07T12:00:00Z`).
+Control characters in strings are escaped, on native Windows also all non-ASCII characters (`\uXXXX`), so every line is valid JSON whatever the console's code page is. `timestamp` is ISO 8601 UTC (e.g. `2026-02-07T12:00:00Z`).
 
 `upgrade` events come after the module's work and before its `module_end`, from comparing installed versions before and after (§7.5). Modules without an inventory emit none.
 

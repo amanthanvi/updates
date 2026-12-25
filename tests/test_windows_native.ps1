@@ -2919,6 +2919,26 @@ if (Should-RunTest 'native payload refuses an option as the --log-file path') {
     }
 }
 
+if (Should-RunTest 'native JSON lines do not depend on the code page') {
+    Invoke-TestCase 'native JSON lines do not depend on the code page' {
+        & {
+            . (Resolve-RepoWindowsPayloadSource -RepoRoot $repoRoot)
+            $script:JsonMode = $true
+            $savedOut = [Console]::Out
+            $writer = [System.IO.StringWriter]::new()
+            try {
+                [Console]::SetOut($writer)
+                Write-JsonEvent @{ event = 'log'; message = "J$([char]0xFC)rgen" }
+            } finally {
+                [Console]::SetOut($savedOut)
+            }
+            $line = $writer.ToString()
+            Assert-NotMatch -Text $line -Pattern '[^\x00-\x7F]' -Message 'a code page can lose any other character'
+            Assert-Equal -Expected "J$([char]0xFC)rgen" -Actual ($line | ConvertFrom-Json).message -Message 'the message should survive'
+        }
+    }
+}
+
 if (Should-RunTest 'native payload matches module names in any case') {
     Invoke-TestCase 'native payload matches module names in any case' {
         Invoke-WithTempInstall {
