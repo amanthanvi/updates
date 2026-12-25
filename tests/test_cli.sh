@@ -4171,6 +4171,15 @@ run_test "an unusable self-update cache neither stops nor clutters a run" <<'UPD
 setup_self_update_case bad-cache
 cache_file="${su_dir}/xdg/updates/self-update-amanthanvi_updates.cache"
 mkdir "${su_dir}/xdg/updates"
+# Bash would read the first as octal; the second does not fit into a number.
+for checked_at in 0999 99999999999999999999; do
+	printf 'checked_at=%s\nlatest_tag=v%s\n' "$checked_at" "$SELF_UPDATE_CURRENT_TEST_VERSION" >"$cache_file"
+	cp "$SCRIPT" "$su_script"
+	out="$("${su_env[@]}" "$su_script" --only brew --log-level error --no-color 2>&1)"
+	[ "$("$su_script" --version)" = "$SELF_UPDATE_NEXT_TEST_VERSION" ]
+	[ -z "$out" ]
+done
+rm "$cache_file"
 # A cache directory that another user owns, open or closed to others.
 for mode in u-w u-rwx; do
 	cp "$SCRIPT" "$su_script"

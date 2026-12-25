@@ -1986,8 +1986,9 @@ self_update_cache_load() {
 		esac
 	done <"$path"
 
+	# Bash reads a leading zero as octal, and very long numbers overflow.
 	case "$SELF_UPDATE_CACHE_CHECKED_AT" in
-	'' | *[!0-9]*)
+	'' | *[!0-9]* | 0?* | ????????????*)
 		return 2
 		;;
 	esac
