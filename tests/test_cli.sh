@@ -1745,6 +1745,15 @@ long="$(printf 'error: %0192d' 0)"
 
 UPDATES_TEST_CASE
 
+run_test "the recap shortens only paths under the home directory" <<'UPDATES_TEST_CASE'
+recap_home="${tmp_dir}/recap-home"
+mkdir -p "$recap_home"
+echo "CLAUDE_CHANNEL=/mnt${recap_home}/a:${recap_home}/b" >"${recap_home}/.updatesrc"
+out="$(HOME="$recap_home" "$SCRIPT" --only bun --dry-run --no-color 2>/dev/null)"
+grep -Fq "(got: /mnt${recap_home}/a:~/b)" <<<"$out"
+
+UPDATES_TEST_CASE
+
 run_test "mise module runs" <<'UPDATES_TEST_CASE'
 : >"$CALL_LOG"
 "$SCRIPT" --only mise --no-emoji >/dev/null
