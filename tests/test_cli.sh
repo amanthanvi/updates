@@ -1798,6 +1798,16 @@ out="$(run_ai A=1)"
 grep -q '^Skipping codex: installed by npm, which updates it\.$' <<<"$out"
 grep -q '^Skipping opencode: installed by Homebrew, which updates it\.$' <<<"$out"
 [ "$(grep -v -- ' --version$' "$CALL_LOG")" = "cursor-agent update" ]
+# Homebrew leaves casks alone unless the run upgrades them.
+mkdir -p "${ai_dir}/Caskroom/codex"
+mv "${ai_dir}/lib/node_modules/codex/codex" "${ai_dir}/Caskroom/codex/codex"
+ln -sf "${ai_dir}/Caskroom/codex/codex" "${ai_dir}/bin/codex"
+cask_note='installed as a Homebrew cask; upgrade casks with --brew-mode casks or --full'
+grep -q "^Skipping codex: ${cask_note}\.$" <<<"$(run_ai A=1)"
+out="$(PATH="${ai_dir}/bin:${PATH}" "$SCRIPT" --only codex --check --no-color 2>&1)"
+grep -q "^  codex     skipped (${cask_note})$" <<<"$out"
+out="$(PATH="${ai_dir}/bin:${PATH}" "$SCRIPT" --only codex --brew-mode casks --no-emoji --no-color 2>&1)"
+grep -q '^Skipping codex: installed by Homebrew, which updates it\.$' <<<"$out"
 
 UPDATES_TEST_CASE
 

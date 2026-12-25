@@ -704,7 +704,7 @@ Purpose: upgrade GitHub CLI extensions; `gh` itself belongs to its package manag
 Purpose: update AI coding CLIs that a package manager does not own.
 
 - Non-dry-run: `codex update`, `opencode upgrade`, `cursor-agent update`
-- Skips when the command's real path belongs to a package manager (npm, Bun, pnpm, Homebrew, mise, the system's; on Windows also Scoop, winget, and Chocolatey), because that manager updates it. The path of a wrapper script says nothing, so its tool's updater decides.
+- Skips when the command's real path belongs to a package manager (npm, Bun, pnpm, Homebrew, mise, the system's; on Windows also Scoop, winget, and Chocolatey), because that manager updates it. A Homebrew cask is updated only when the run upgrades casks; otherwise the skip reason names `--brew-mode casks`. The path of a wrapper script says nothing, so its tool's updater decides.
 - `codex update` failing with "Could not detect the Codex installation method" is a skip.
 
 ## 9) Self-Update

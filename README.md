@@ -135,7 +135,7 @@ Modules are auto-detected: if the underlying command isn’t installed, the modu
 - `rustup`: update Rust toolchains via `rustup update`
 - `gh`: upgrade GitHub CLI extensions via `gh extension upgrade --all`
 - `claude`: update Claude Code via `claude update`, on the release channel you chose there; `CLAUDE_CHANNEL=latest` or `stable` picks one explicitly
-- `codex`, `opencode`, `cursor`: update those CLIs with their own updaters; skipped when a package manager such as npm or Homebrew installed them
+- `codex`, `opencode`, `cursor`: update those CLIs with their own updaters; skipped when a package manager such as npm or Homebrew installed them (Homebrew casks need `--brew-mode casks` or `--full`)
 - `pi`: update the pi AI CLI and installed extensions via `pi update --all`
 - `skills`: update global agent skills via `skills update --global`; `SKILLS_PROJECT=1` also updates the project in the current directory, and `SKILLS_NPX=1` runs the CLI through `npx` when it is not installed
 - `mise`: update mise and upgrade installed tools (`mise self-update`, `mise upgrade`)
