@@ -1071,7 +1071,8 @@ function Resolve-NcuRunner {
             continue
         }
 
-        $probe = Invoke-CapturedProcess -FilePath $path -ArgumentList @('--help', 'enginesNode')
+        # A bare ncu can be npm's ncu.ps1, which cannot be started as a process.
+        $probe = Invoke-Query -FilePath $path -ArgumentList @('--help', 'enginesNode')
         if ($probe.ExitCode -eq 0 -and $probe.Output -match '--enginesNode') {
             return [pscustomobject]@{
                 FilePath = $path
@@ -1353,11 +1354,12 @@ function Test-BunStandaloneInstall {
     param([string]$BunPath)
 
     $homeDir = Get-HomeDir
-    if (-not $homeDir) {
-        return $false
+    foreach ($root in @($env:BUN_INSTALL, $(if ($homeDir) { "$homeDir\.bun" }))) {
+        if ($root -and [System.IO.Path]::GetFullPath($BunPath).Equals([System.IO.Path]::GetFullPath("$root\bin\bun.exe"), [System.StringComparison]::OrdinalIgnoreCase)) {
+            return $true
+        }
     }
-    $expected = [System.IO.Path]::GetFullPath((Join-Path $homeDir '.bun\bin\bun.exe'))
-    return ([System.IO.Path]::GetFullPath($BunPath)).Equals($expected, [System.StringComparison]::OrdinalIgnoreCase)
+    return $false
 }
 
 function Test-UvStandaloneInstall {
@@ -1497,7 +1499,12 @@ function Invoke-ModuleNode {
     }
 
     $packages = New-Object System.Collections.Generic.List[string]
+    $linked = if ($data.Count -gt 0) { Get-InventoryNode -Options '--link' }
     foreach ($entry in $data.GetEnumerator()) {
+        if ($linked -and $linked.Contains($entry.Key)) {
+            Write-LogLine ('node: leaving {0} alone, because npm link ties it to a local folder.' -f $entry.Key)
+            continue
+        }
         $packages.Add(('{0}@{1}' -f $entry.Key, $entry.Value))
     }
 
@@ -1515,7 +1522,7 @@ function Invoke-ModuleNode {
 }
 
 function Invoke-ModuleBun {
-    $bun = Resolve-ApplicationCommand @('bun.exe', 'bun')
+    $bun = Resolve-ApplicationCommand @('bun.exe', 'bun.cmd', 'bun')
     if (-not $bun) {
         return (Resolve-MissingDependency -ModuleName 'bun' -Detail 'bun not found.')
     }
@@ -1588,6 +1595,27 @@ function Write-PythonEnvironmentWarning {
     }
 }
 
+# pip lists nothing as outdated, and succeeds, when it cannot read its package
+# index. So ask the index for pip itself. Returns why that failed, and whether
+# another index did answer, or nothing. Found says that pip listed something.
+# --no-input also makes pip ignore a login from keyring, so NoInput has to match
+# the list. Nobody would see pip ask for a login, so its input is always closed.
+function Get-PipIndexProblem {
+    param([switch]$NoInput, [bool]$Found)
+
+    $arguments = $script:PythonTarget.Prefix + @('-m', 'pip', '--disable-pip-version-check', 'index', 'versions', 'pip', '-vv')
+    if ($NoInput) { $arguments += '--no-input' }
+    $result = Invoke-Query -FilePath $script:PythonTarget.FilePath -ArgumentList $arguments -NoInput
+    # An index answers 403 or 404 for a package that it does not have.
+    if ($result.Stdout -match '(?m)Could not fetch URL \S+: (?!40[34] Client Error)(.+?)(?: - skipping)?\r?$') {
+        $partial = $Found -or $result.ExitCode -eq 0
+        return [pscustomobject]@{
+            Partial = $partial
+            Message = 'pip could not read {0}: {1}' -f $(if ($partial) { 'one of its package indexes' } else { 'its package index' }), $Matches[1]
+        }
+    }
+}
+
 function Invoke-ModulePython {
     $ready = Resolve-PythonTarget
     if ($ready -ne 0) {
@@ -1611,6 +1639,9 @@ function Invoke-ModulePython {
     if ($useUser) {
         $listArgs += '--user'
         $installPrefix += '--user'
+        # pip refuses an externally managed Python even for the user site.
+        $help = Invoke-CapturedProcess -FilePath $python.FilePath -ArgumentList ($python.Prefix + @('-m', 'pip', 'install', '--help'))
+        if ($help.Stdout -match '--break-system-packages') { $installPrefix += '--break-system-packages' }
     }
     if ($script:PipForce) {
         $installPrefix += '--break-system-packages'
@@ -1635,31 +1666,53 @@ function Invoke-ModulePython {
         return 1
     }
 
+    $problem = Get-PipIndexProblem -NoInput:$script:NonInteractive -Found ($packages.Count -gt 0)
+    if ($problem -and -not $problem.Partial) {
+        Write-ErrorLine ('python: {0}' -f $problem.Message)
+        return 1
+    }
+    if ($problem) {
+        # Not a failure: a private index may be reachable only at work.
+        Write-WarnLine ('python: {0}' -f $problem.Message)
+    }
     if ($packages.Count -eq 0) {
-        Write-LogLine 'All Python packages are up-to-date.'
+        if (-not $problem) { Write-LogLine 'All Python packages are up-to-date.' }
         return 0
     }
 
     # pip would also replace an editable install when another package's new release
     # needs a newer version of it, so hold each one at the version it has. The
     # minimums stop pip from going back to older releases that fit it instead.
+    # A newer copy in the user site would hide a package of the distribution from
+    # every program that uses this Python, so hold those as well.
     $constraints = @()
+    $userPackages = @()
+    $kinds = @('--editable', '--exclude-editable')
+    if ($useUser) { $kinds = @('--user') + $kinds }
     try {
-        foreach ($kind in @('--editable', '--exclude-editable')) {
+        foreach ($kind in $kinds) {
             $result = Invoke-LoggedProcess -FilePath $python.FilePath -ArgumentList ($python.Prefix + @('-m', 'pip', '--disable-pip-version-check', 'list', $kind, '--format=json', '--no-input')) -Capture
-            if ($result.ExitCode -ne 0) { throw 'pip list failed' }
+            if ($result.ExitCode -ne 0) {
+                Write-ProcessResultOutput -Result $result
+                throw 'pip list failed'
+            }
             foreach ($item in @($result.Stdout | ConvertFrom-Json)) {
-                if ($kind -eq '--editable') {
+                if ($kind -eq '--user') {
+                    $userPackages += $item.name
+                } elseif ($kind -eq '--editable') {
                     $constraints += '{0}=={1}' -f $item.name, $item.version
+                } elseif ($useUser -and $item.name -notin $userPackages) {
+                    # A distribution may use version numbers that pip accepts only after ===.
+                    $constraints += '{0}==={1}' -f $item.name, $item.version
                 } elseif ($item.version -match '^((\d+!)?\d+(\.\d+)*(\.post\d+)?)(\+|$)') {
                     # Not for a prerelease, which would allow others, or a version pip cannot compare.
                     $constraints += '{0}>={1}' -f $item.name, $Matches[1]
                 }
             }
-            if ($constraints.Count -eq 0) { break }
+            if (-not $useUser -and $constraints.Count -eq 0) { break }
         }
     } catch {
-        Write-ErrorLine 'python: failed to list editable installs'
+        Write-ErrorLine 'python: failed to list installed packages'
         return 1
     }
     $constraintsFile = ''
@@ -1779,8 +1832,8 @@ function Get-GoInstalledBinaries {
         $module = $Matches[1]
         $version = $Matches[2]
         $tags = if ($block -match '(?m)^\tbuild\t-tags=(\S+)') { $Matches[1] } else { '' }
-        # "C:\Users\me\go\bin\tool.exe: go1.25.7"
-        $name = (($block -split "`r?`n")[0] -replace ': [^:]*$', '' -split '[\\/]')[-1] -replace '\.exe$', ''
+        # "C:\Users\me\go\bin\tool.exe: go1.25.7 X:nodwarf5"
+        $name = (($block -split "`r?`n")[0] -replace ': .*$', '' -split '[\\/]')[-1] -replace '\.exe$', ''
         [pscustomobject]@{ Name = $name; Package = $package; Module = $module; Version = $version; Tags = $tags }
     }
 }
@@ -1790,11 +1843,12 @@ function Get-GoLatestVersions {
     param([string]$Go, [string[]]$Modules)
 
     $queries = @($Modules | Select-Object -Unique | ForEach-Object { '{0}@latest' -f $_ })
-    # A workspace the user works in must not affect the answer.
+    # A workspace the user works in must not affect the answer. For a failed
+    # lookup, .Version is the word "latest".
     $workspace = $env:GOWORK
     try {
         $env:GOWORK = 'off'
-        $result = Invoke-CapturedProcess -FilePath $Go -ArgumentList (@('list', '-m', '-e', '-f', '{{.Path}} {{.Version}}') + $queries)
+        $result = Invoke-CapturedProcess -FilePath $Go -ArgumentList (@('list', '-m', '-e', '-f', '{{.Path}} {{if not .Error}}{{.Version}}{{end}}') + $queries)
     } finally {
         $env:GOWORK = $workspace
     }
@@ -1989,15 +2043,25 @@ function Invoke-ModuleSkills {
         $arguments = @('--yes', 'skills')
     }
     $arguments += 'update'
+    # Only the project needs the current folder. npx would run a copy of skills
+    # that this folder brings along.
+    $location = @{}
     if ($script:SkillsProject) {
-        $arguments += '--project'
+        $folder = (Get-Location -PSProvider FileSystem).ProviderPath
+        if ($folder.StartsWith('\\') -and $filePath -notlike '*.exe') {
+            # cmd.exe cannot start there, and would use the Windows folder.
+            Write-WarnLine 'skills: leaving out the project, because it is in a network folder'
+        } else {
+            $location.WorkingDirectory = $folder
+            $arguments += '--project'
+        }
     }
     $arguments += '--global'
 
     # A question would stay hidden until the command ends. Without input, skills
     # asks nothing and refuses updates with critical security findings, which
     # --yes would install.
-    $result = Invoke-LoggedProcess -FilePath $filePath -ArgumentList $arguments -WorkingDirectory (Get-Location).Path -NoInput
+    $result = Invoke-LoggedProcess -FilePath $filePath -ArgumentList $arguments @location -NoInput
     if ($result.ExitCode -ne 0) {
         Write-ErrorLine 'skills: update failed'
         return 1
@@ -2011,11 +2075,11 @@ function Invoke-ModuleSkills {
 
 # Run a read-only command and return its result.
 function Invoke-Query {
-    param([string]$FilePath, [string[]]$ArgumentList = @())
+    param([string]$FilePath, [string[]]$ArgumentList = @(), [switch]$NoInput)
 
     Write-DebugLine ('+ {0}' -f (Format-Command (@($FilePath) + $ArgumentList)))
     try {
-        return (Invoke-CapturedProcess -FilePath $FilePath -ArgumentList $ArgumentList)
+        return (Invoke-CapturedProcess -FilePath $FilePath -ArgumentList $ArgumentList -NoInput:$NoInput)
     } catch {
         return [pscustomobject]@{ ExitCode = -1; Stdout = ''; Stderr = $_.Exception.GetBaseException().Message; Output = '' }
     }
@@ -2137,18 +2201,19 @@ function Get-CheckNode {
         return 1
     }
     $installed = Get-InventoryNode
+    $linked = if ($latest.Count -gt 0) { Get-InventoryNode -Options '--link' }
     foreach ($name in $latest.Keys) {
+        if ($linked -and $linked.Contains($name)) { continue }
         Add-CheckRow -Package $name -From $(if ($installed -and $installed.Contains($name)) { $installed[$name] } else { '' }) -To ([string]$latest[$name])
     }
     return 0
 }
 
 function Get-CheckBun {
-    $bun = Resolve-ApplicationCommand @('bun.exe', 'bun')
+    $bun = Resolve-ApplicationCommand @('bun.exe', 'bun.cmd', 'bun')
     if (-not $bun) { return (Resolve-MissingDependency -ModuleName 'bun' -Detail 'bun not found.') }
     $result = Invoke-Query -FilePath $bun -ArgumentList @('outdated', '-g')
-    if ($result.ExitCode -ne 0) {
-        if ($result.Stderr -match 'missing package\.json|MissingPackageJSON') { return 0 }
+    if ($result.ExitCode -ne 0 -and $result.Stderr -notmatch 'missing package\.json|MissingPackageJSON') {
         return (Set-CheckFailure -Result $result)
     }
     # "| Package | Current | Update | Latest |"; bun update -g installs Update.
@@ -2157,6 +2222,10 @@ function Get-CheckBun {
         if ($cells.Count -ge 6 -and $cells[1] -and $cells[1] -ne 'Package' -and $cells[1] -notmatch '^-+$' -and $cells[2] -ne $cells[3]) {
             Add-CheckRow -Package ($cells[1] -split ' ')[0] -From $cells[2] -To $cells[3]
         }
+    }
+    if (Test-BunStandaloneInstall -BunPath $bun) {
+        $script:CheckNote = 'bun cannot check for its own update'
+        if ($script:CheckRows.Count -eq 0) { return 3 }
     }
     return 0
 }
@@ -2176,6 +2245,12 @@ function Get-CheckPython {
     } catch {
         $script:CheckNote = 'could not parse the pip output'
         return 1
+    }
+    $problem = Get-PipIndexProblem -NoInput -Found ($script:CheckRows.Count -gt 0)
+    if ($problem) {
+        $script:CheckNote = $problem.Message
+        if (-not $problem.Partial) { return 1 }
+        if ($script:CheckRows.Count -eq 0) { return 3 }
     }
     return 0
 }
@@ -2257,16 +2332,17 @@ function Get-CheckGo {
     }
     if ($binaries.Count -eq 0) { return (Resolve-MissingDependency -ModuleName 'go' -Detail 'no binaries installed with go install found.') }
     $latest = Get-GoLatestVersions -Go $go -Modules @($binaries | ForEach-Object { $_.Module })
+    $missing = @()
     foreach ($binary in $binaries) {
         if (-not $latest.ContainsKey($binary.Module)) {
-            $script:CheckNote = 'could not find the newest version of {0}' -f $binary.Module
-            return 1
-        }
-        if (Test-GoVersionNewer -Installed $binary.Version -Latest $latest[$binary.Module]) {
+            $missing += $binary.Name
+        } elseif (Test-GoVersionNewer -Installed $binary.Version -Latest $latest[$binary.Module]) {
             Add-CheckRow -Package $binary.Name -From $binary.Version -To $latest[$binary.Module]
         }
     }
-    return 0
+    if ($missing.Count -eq 0) { return 0 }
+    $script:CheckNote = 'could not find the newest version of {0}' -f ($missing -join ', ')
+    return 1
 }
 
 function Get-CheckSkills {
@@ -2388,9 +2464,11 @@ function ConvertTo-Inventory {
 }
 
 function Get-InventoryNode {
+    param([string[]]$Options = @())
+
     $npm = Resolve-ApplicationCommand @('npm.cmd', 'npm')
     if (-not $npm) { return $null }
-    $result = Invoke-Query -FilePath $npm -ArgumentList @('ls', '-g', '--depth=0', '--parseable', '--long')
+    $result = Invoke-Query -FilePath $npm -ArgumentList (@('ls', '-g', '--depth=0', '--parseable', '--long') + $Options)
     # npm exits 1 after a complete list when a package has a problem, such as a
     # missing peer dependency.
     if ($result.ExitCode -ne 0 -and -not $result.Stdout) { return $null }
@@ -2447,6 +2525,9 @@ function Get-ModuleInventory {
                 $version = Invoke-Query -FilePath $rustup -ArgumentList @('run', $toolchain, 'rustc', '--version')
                 if ($version.ExitCode -eq 0) { $inventory[$toolchain] = $version.Stdout.Trim() -replace '^rustc ', '' }
             }
+            # The help begins with "rustup 1.29.3 (edbc831ce 2026-11-02)". Unlike it,
+            # rustup --version can install a missing toolchain.
+            if ((Invoke-Query -FilePath $rustup -ArgumentList @('--help')).Stdout -match '^rustup (\S+)') { $inventory['rustup'] = $Matches[1] }
             return $inventory
         }
         { $_ -in @('claude', 'codex', 'opencode', 'cursor', 'pi') } {
