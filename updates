@@ -954,10 +954,7 @@ command_wait() {
 	fi
 	# Some tools consume Ctrl+C and return its status instead of leaving a
 	# pending signal for Bash. Do not mistake that for an ordinary failure.
-	case "$status" in
-	130) on_interrupt 130 SIGINT ;;
-	143) on_interrupt 143 SIGTERM ;;
-	esac
+	[ "$status" -ne 130 ] || on_interrupt 130 SIGINT
 	return "$status"
 }
 
@@ -4307,7 +4304,7 @@ for p in json.loads(text[end:]):
 			status=0
 			wait "$child" || status=$?
 			command_forget_pid "$child"
-			case "$status" in 130) on_interrupt 130 SIGINT ;; 143) on_interrupt 143 SIGTERM ;; esac
+			[ "$status" -ne 130 ] || on_interrupt 130 SIGINT
 			if [ "$status" -ne 0 ]; then
 				COMMAND_REASON="$(failure_reason "${pip_log_dir}/${pkg}.log")"
 				err "python: pip upgrade failed: ${pkg}${COMMAND_REASON:+: ${COMMAND_REASON}}"
