@@ -6019,6 +6019,8 @@ main() {
 
 	if [ -n "$LOG_FILE" ] && [ "${UPDATES_LOG_REDIRECTED:-0}" != "1" ]; then
 		mkdir -p -- "$(dirname -- "$LOG_FILE")" || die "Failed to create log dir"
+		# Closing a named pipe again would end the program that reads it.
+		[ -p "$LOG_FILE" ] || { : >>"$LOG_FILE"; } 2>/dev/null || die "Cannot write to the log file: $LOG_FILE"
 		export UPDATES_LOG_REDIRECTED=1
 		# A pipe to tee could otherwise take the number of a stream that the
 		# caller closed, and tee would then read its own output.

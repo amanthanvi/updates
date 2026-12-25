@@ -3523,6 +3523,16 @@ done
 
 UPDATES_TEST_CASE
 
+run_test "a log file that cannot be written stops the run" <<'UPDATES_TEST_CASE'
+: >"$CALL_LOG"
+rc=0
+out="$("$SCRIPT" --only bun --log-file "$tmp_dir" --no-color 2>&1)" || rc=$?
+[ "$rc" -eq 2 ]
+[ "$out" = "ERROR: Cannot write to the log file: ${tmp_dir}" ]
+[ ! -s "$CALL_LOG" ]
+
+UPDATES_TEST_CASE
+
 run_test "--log-file + --json interaction" <<'UPDATES_TEST_CASE'
 log_file_json="${tmp_dir}/test-log-file-json.log"
 json_log_stderr="${tmp_dir}/json-log-stderr.log"
