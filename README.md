@@ -74,10 +74,13 @@ brew: brew update
 ...
 
 Results
-  ✓ brew     32s
+  ✓ brew     32s  1 changed
   ✓ repos    34s  1 warning
-  ✗ bun       0s  bun update -g exited 1
-  – mise          mise not found
+  ✗ bun       0s  bun update -g exited 1: error: ConnectionRefused
+  – not installed: mise
+
+Changed (1)
+  brew: jq 1.7 -> 1.8
 
 Warnings (1)
   repos: git: ~/GitRepos/aman-opencode-setup: worktree has uncommitted changes
@@ -89,7 +92,7 @@ Retry just the failures: re-run the same command with --only bun
 
 After `Results`, a `Changed` list shows every package whose version changed, such as `brew: jq 1.7 -> 1.8`.
 
-The `Results` recap lists every module with its duration and a short reason for skips and failures, then repeats any warnings that scrolled past. It is human-only (never in JSONL), uses ASCII `ok`/`FAIL`/`skip` markers with `--no-emoji` (and on native Windows unless the console is UTF-8), and is hidden at `--log-level warn` and below. On Unix with a color TTY, commands that change state are bold and internal checks are dim.
+The `Results` recap lists every module with its duration, how many versions changed, and why it was skipped or failed, then repeats any warnings that scrolled past. Tools you do not have share one line. After `--strict` or Ctrl+C (macOS/Linux) it also names the modules that never ran. It is human-only (never in JSONL) and uses ASCII `ok`/`FAIL`/`skip` markers with `--no-emoji` (and on native Windows unless the console is UTF-8). `--log-level warn` shows only failures, and `error` hides it. On Unix with a color TTY, commands that change state are bold and internal checks are dim.
 
 See what is outdated without installing anything:
 

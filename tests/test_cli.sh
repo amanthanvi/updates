@@ -542,7 +542,7 @@ env = os.environ.copy()
 env["PATH"] = signal_bin + os.pathsep + env["PATH"]
 with open(output, "wb") as stream:
     process = subprocess.Popen(
-        ["bash", script, "--only", "python", "--parallel", "1", "--no-emoji"],
+        ["bash", script, "--only", "python,pi", "--parallel", "1", "--no-emoji"],
         env=env,
         start_new_session=True,
         stdout=stream,
@@ -571,7 +571,9 @@ PY
 			kill "$child_pid" 2>/dev/null || true
 			exit 1
 		fi
-		grep -q "Interrupted (SIG${signal})" "$output"
+		grep -Eq '^  FAIL python +[0-9]+s  interrupted; it may be incomplete$' "$output"
+		grep -q '^  skip not run: pi$' "$output"
+		[ "$(tail -n 1 "$output")" = "ERROR: Interrupted (SIG${signal})." ]
 	done
 }
 
@@ -1131,6 +1133,10 @@ JSON
 				exit 1
 			fi
 			echo "pip install human stdout"
+			if [ -n "${PYTHON_GUARD_INSTALL_ERROR:-}" ]; then
+				echo "$PYTHON_GUARD_INSTALL_ERROR" >&2
+				exit 1
+			fi
 			exit 0
 			;;
 		check)
@@ -1262,6 +1268,15 @@ if grep -Eq 'pip (install|check) human stdout' "$python_guard_json_stdout"; then
 fi
 grep -q '^pip install human stdout$' "$python_guard_json_stderr"
 grep -q '^pip check human stdout$' "$python_guard_json_stderr"
+
+UPDATES_TEST_CASE
+
+run_test "python guarded user-site says why pip failed" <<'UPDATES_TEST_CASE'
+setup_python_guard_fixture
+rc=0
+out="$(PYTHON_GUARD_INSTALL_ERROR="ERROR: disk full" PYTHONUSERBASE="$python_user_base" PYTHONPATH="$python_path" "$SCRIPT" --only python --no-emoji --no-color 2>&1)" || rc=$?
+[ "$rc" -eq 1 ]
+grep -q '^ERROR: python: pip upgrade failed: guarded user-site package set: ERROR: disk full$' <<<"$out"
 
 UPDATES_TEST_CASE
 
@@ -1473,7 +1488,7 @@ done
 rc=0
 out="$(UV_STUB_ERROR='error: network down' PATH="${uv_bin}:${PATH}" "$SCRIPT" --only uv --no-emoji --no-color 2>&1)" || rc=$?
 [ "$rc" -eq 1 ]
-grep -q '^ERROR: uv: self update failed; still upgrading uv tools$' <<<"$out"
+grep -q '^ERROR: uv: self update failed (error: network down); still upgrading uv tools$' <<<"$out"
 grep -q '^uv tool upgrade --all$' "$CALL_LOG"
 
 UPDATES_TEST_CASE
@@ -1516,7 +1531,9 @@ rc=0
 BUN_STUB_UPDATE_ERROR="error: boom" "$SCRIPT" "${recap_skip[@]}" --no-color >"$recap_out" 2>&1 || rc=$?
 [ "$rc" -eq 1 ]
 grep -q '^Results$' "$recap_out"
-grep -Eq '^  ✗ bun +[0-9]+s  bun update -g exited 1$' "$recap_out"
+# The tool's own words, right away and again in the recap.
+grep -q '^ERROR: bun: bun update -g exited 1: error: boom$' "$recap_out"
+grep -Eq '^  ✗ bun +[0-9]+s  bun update -g exited 1: error: boom$' "$recap_out"
 grep -Eq '^  – go +no binaries installed with go install found$' "$recap_out"
 # The stable summary stays after the recap, and the retry hint comes last.
 results_line="$(grep -n '^Results$' "$recap_out" | cut -d: -f1)"
@@ -1544,10 +1561,11 @@ rc=0
 BUN_STUB_UPDATE_ERROR="error: boom" "$SCRIPT" --only bun,go --strict --no-color >"$recap_out" 2>&1 || rc=$?
 [ "$rc" -eq 1 ]
 grep -q '^Stopped at the first failure (--strict)\.$' "$recap_out"
-if grep -q ' go ' "$recap_out"; then
+if grep -q '==> go START' "$recap_out"; then
 	echo "Expected --strict to stop before go" >&2
 	exit 1
 fi
+grep -q '^  – not run: go$' "$recap_out"
 
 # The recap and retry hint are human-only; JSONL stdout never carries them.
 rc=0
@@ -1558,16 +1576,70 @@ if grep -Eq 'Retry just|Results' "$recap_json"; then
 	echo "Expected the recap to stay out of JSONL" >&2
 	exit 1
 fi
+grep -q '"event":"error","module":"bun","message":"bun: bun update -g exited 1: error: boom"' "$recap_json"
 [ "$(tail -n 1 "$recap_out")" = "Retry just the failures: re-run the same command with --only bun" ]
 
+# --log-level warn keeps what failed and what to do next, and nothing else.
 rc=0
-"$SCRIPT" --only go --no-color --log-level warn --dry-run >"$recap_out" 2>&1 || rc=$?
+BUN_STUB_UPDATE_ERROR="error: boom" "$SCRIPT" --only bun,rustup --no-color --log-level warn >"$recap_out" 2>&1 || rc=$?
 [ "$rc" -eq 1 ]
-if grep -Eq '^(Results|Retry just)' "$recap_out"; then
-	echo "Expected --log-level warn to suppress the closing recap and retry hint" >&2
+grep -Eq '^  ✗ bun +[0-9]+s  bun update -g exited 1: error: boom$' "$recap_out"
+if grep -Eq '^  ✓|^Changed|^Warnings' "$recap_out"; then
+	echo "Expected --log-level warn to list only failures" >&2
 	exit 1
 fi
 grep -q '^==> SUMMARY ' "$recap_out"
+[ "$(tail -n 1 "$recap_out")" = "Retry just the failures: re-run the same command with --only bun" ]
+"$SCRIPT" --only rustup --no-color --log-level warn >"$recap_out" 2>&1
+if grep -Eq '^(Results|Retry just)' "$recap_out"; then
+	echo "Expected no recap at --log-level warn when nothing failed" >&2
+	exit 1
+fi
+
+UPDATES_TEST_CASE
+
+run_test "closing recap folds missing tools and says what changed" <<'UPDATES_TEST_CASE'
+fold_bin="${tmp_dir}/fold-bin"
+fold_home="${tmp_dir}/home-fold"
+mkdir -p "$fold_bin" "$fold_home"
+write_stub_to_dir "$fold_bin" uname 'echo Darwin'
+# shellcheck disable=SC2016
+write_stub_to_dir "$fold_bin" pipx '
+case "$*" in
+"list --short") if [ -e "$HOME/upgraded" ]; then echo "black 26.3.0"; else echo "black 26.1.0"; fi ;;
+upgrade-all) [ -z "${PIPX_STUB_UPGRADES:-}" ] || touch "$HOME/upgraded" ;;
+esac'
+write_stub_to_dir "$fold_bin" softwareupdate 'echo "* Label: macOS 27.3"'
+# GitHub's Ubuntu image has gh in /usr/bin.
+run_fold() { env HOME="$fold_home" PATH="${fold_bin}:${BASE_PATH}" "$SCRIPT" --skip brew,shell,repos,node,python,go,gh --macos-updates --no-color "$@" 2>&1; }
+out="$(run_fold)"
+grep -q '^  – not installed: bun, uv, rustup, claude, codex, opencode, cursor, pi, skills, mise$' <<<"$out"
+grep -Eq '^  ✓ pipx +[0-9]+s  no changes$' <<<"$out"
+# Listing an update is not installing it.
+grep -Eq '^  ✓ macos +[0-9]+s  listed only; install them in System Settings > General > Software Update$' <<<"$out"
+if grep -Eq '^  – (bun|mise)|^Rust' <<<"$out"; then
+	echo "Expected missing tools to share one line and have no title" >&2
+	exit 1
+fi
+out="$(PIPX_STUB_UPGRADES=1 run_fold --no-emoji)"
+grep -Eq '^  ok   pipx +[0-9]+s  1 changed$' <<<"$out"
+grep -q '^  skip not installed: bun, uv, ' <<<"$out"
+
+UPDATES_TEST_CASE
+
+run_test "failure reasons quote the line that explains a failure" <<'UPDATES_TEST_CASE'
+sed '/^ORIGINAL_ARGS=(/,$d' "$SCRIPT" >"${tmp_dir}/updates-functions"
+reason() { printf "$1" >"${tmp_dir}/reason.log"; "$SYSTEM_BASH" -c '. "$1"; failure_reason "$2"' _ "${tmp_dir}/updates-functions" "${tmp_dir}/reason.log"; }
+[ "$(reason 'npm error code E404\nnpm error 404 Not Found - GET x\nnpm error A complete log of this run can be found in: y\n')" = "npm error 404 Not Found - GET x" ]
+[ "$(reason 'Updating\n\033[31merror\033[0m: no route\n\nTry again later.\n')" = "error: no route" ]
+[ "$(reason 'From host\nfatal: Not possible to fast-forward, aborting.\n')" = "fatal: Not possible to fast-forward, aborting." ]
+[ "$(reason '10%%\r20%%\rcurl: (6) Could not resolve host\n\n')" = "curl: (6) Could not resolve host" ]
+[ "$(reason '\n \n')" = "" ]
+# Bytes that are not UTF-8 would make a JSONL event invalid: Latin-1, an overlong
+# form, a surrogate, and a character that the 200-byte limit cuts in half.
+[ "$(reason 'error: r\351seau \300\257\355\240\200caf\303\251 \342\234\227 \360\237\220\215\n')" = "error: rseau café ✗ 🐍" ]
+long="$(printf 'error: %0192d' 0)"
+[ "$(reason "${long}é")" = "$long" ]
 
 UPDATES_TEST_CASE
 
@@ -1907,6 +1979,14 @@ echo "$out" | grep -q '^==> repos END (SKIP)'
 # Several per-repo warnings are not one skip reason: all stay under Warnings.
 echo "$out" | grep -Eq '^  skip repos +no eligible Git repos; 2 warnings$'
 echo "$out" | grep -q '^Warnings (2)$'
+# Those warnings are not pipx's, even if the run stops while pipx lists versions.
+mkdir -p "${tmp_dir}/repos-stop-bin"
+# shellcheck disable=SC2016
+write_stub_to_dir "${tmp_dir}/repos-stop-bin" pipx 'kill -TERM "$UPDATES_RUN_LOCK_PID"; sleep 5'
+rc=0
+out="$(PATH="${tmp_dir}/repos-stop-bin:${BASE_PATH}" HOME="$git_all_skip_home" "$SCRIPT" --only repos,pipx --no-emoji --no-color 2>/dev/null)" || rc=$?
+[ "$rc" -eq 143 ]
+grep -Eq '^  FAIL pipx +[0-9]+s  interrupted; it may be incomplete$' <<<"$out"
 echo "$out" | grep -q '^  repos: git: ~/GitRepos/aman-other-local-setup: branch local-work has no upstream$'
 
 UPDATES_TEST_CASE
@@ -1959,7 +2039,7 @@ if [ "$rc" -ne 1 ]; then
 	exit 1
 fi
 echo "$out" | grep -q '^==> repos END (FAIL)'
-grep -q 'aman-pull-fail-setup.*pull --ff-only failed' "${tmp_dir}/repos-pull-fail-stderr.log"
+grep -q '^ERROR: git: .*aman-pull-fail-setup: pull --ff-only failed: fatal: ' "${tmp_dir}/repos-pull-fail-stderr.log"
 
 UPDATES_TEST_CASE
 
@@ -3496,6 +3576,38 @@ assert any(e.get("message", "").endswith("(got: a\x1b[31mb\x01c\\u0041)") for e 
 
 UPDATES_TEST_CASE
 
+run_test "a signal while a tool is starting leaves nothing running" <<'UPDATES_TEST_CASE'
+gap_dir="${tmp_dir}/gap"
+mkdir -p "${gap_dir}/bin"
+write_stub_to_dir "${gap_dir}/bin" uname 'echo Darwin'
+# A tool with a worker of its own. skills has no version list, so it is the only
+# command that this run starts.
+# shellcheck disable=SC2016
+write_stub_to_dir "${gap_dir}/bin" skills 'sleep 20 &
+echo "$!" >"$GAP_WORKER.new"
+mv "$GAP_WORKER.new" "$GAP_WORKER"
+wait'
+# Send the signal right after each step of starting a tool.
+# shellcheck disable=SC2016
+for step in 'exec_interruptible "$@" <&0' 'COMMAND_PIDS+=("$child")' 'COMMAND_TOOL_PIDS+=("$child")' 'command_heartbeat "$label" <&0'; do
+	awk -v step="$step" '{ print } index($0, "\t" step) {
+		print "until [ -e \"$GAP_WORKER\" ]; do sleep 0.05; done; kill -TERM $$; :"
+	}' "$SCRIPT" >"${gap_dir}/updates"
+	rm -f "${gap_dir}/worker"
+	rc=0
+	GAP_WORKER="${gap_dir}/worker" PATH="${gap_dir}/bin:${BASE_PATH}" "$SYSTEM_BASH" "${gap_dir}/updates" --only skills --no-color >"${gap_dir}/out" 2>&1 || rc=$?
+	[ "$rc" -eq 143 ]
+	worker="$(cat "${gap_dir}/worker")"
+	# On Linux the worker can stay in the list as a zombie until it is reaped.
+	if ps -o stat= -p "$worker" | grep -qv '^Z' || ps -A -o args= | grep -F "${gap_dir}/updates" | grep -Fv grep; then
+		kill "$worker" 2>/dev/null || true
+		echo "Expected nothing to survive a signal after: ${step}" >&2
+		exit 1
+	fi
+done
+
+UPDATES_TEST_CASE
+
 run_test "a tool's background process does not hold our output open" <<'UPDATES_TEST_CASE'
 daemon_bin="${tmp_dir}/daemon-bin"
 mkdir -p "$daemon_bin"
@@ -3828,6 +3940,7 @@ grep -Eq '^              aman-behind-setup [0-9a-f]+ -> [0-9a-f]+$' <<<"$out"
 [ "$("$SYSTEM_GIT" -C "${check_repo_home}/GitRepos/aman-behind-setup" rev-parse HEAD)" = "$head_before" ]
 # A real run records the same change.
 out="$(run_check_repos)"
+grep -Eq '^  ✓ repos +[0-9]+s  1 changed; 1 warning$' <<<"$out"
 grep -q '^Changed (1)$' <<<"$out"
 grep -Eq '^  repos: aman-behind-setup [0-9a-f]+ -> [0-9a-f]+$' <<<"$out"
 

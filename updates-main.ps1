@@ -74,6 +74,10 @@ $script:CheckRows = New-Object System.Collections.Generic.List[object]
 $script:CheckNote = ''
 # Module, Package, From, To of everything this run changed.
 $script:Changes = New-Object System.Collections.Generic.List[object]
+# How many versions the running module changed; $null when nothing can tell.
+$script:ModuleChanged = $null
+# Skipped modules whose tool this machine does not have.
+$script:AbsentModules = New-Object System.Collections.Generic.List[string]
 $script:PythonTarget = $null
 $script:PythonUseUser = $false
 $script:PythonVirtualEnvironment = ''
@@ -963,6 +967,27 @@ function Write-ProcessResultOutput {
     }
 }
 
+# The line of a failed tool's output that says why: the first one marked as an
+# error, or else the last. At most 200 characters.
+function Get-FailureReason {
+    param($Result)
+
+    $text = if ([string]::IsNullOrWhiteSpace($Result.Stderr)) { [string]$Result.Stdout } else { [string]$Result.Stderr }
+    $lines = @(($text -replace '\x1b\[[0-9;:?]*[ -/]*[@-~]', '') -split '[\r\n]+' | ForEach-Object { ($_ -replace '[\x00-\x1f\x7f]', '').Trim() } | Where-Object { $_ })
+    $marked = @($lines | Where-Object { $_ -match '^(error|fatal):' -or ($_ -match '^npm err(or|!) ' -and $_ -notmatch '^npm err(or|!) (code|errno|syscall|path) ') })
+    $line = if ($marked.Count -gt 0) { $marked[0] } elseif ($lines.Count -gt 0) { $lines[-1] } else { '' }
+    if ($line.Length -gt 200) { $line = $line.Substring(0, 200) }
+    return $line
+}
+
+# Report a failed command with the tool's own reason.
+function Write-CommandError {
+    param([string]$Message, $Result)
+
+    $reason = Get-FailureReason -Result $Result
+    Write-ErrorLine $(if ($reason) { '{0}: {1}' -f $Message, $reason } else { $Message })
+}
+
 function Invoke-LoggedProcess {
     param(
         [Parameter(Mandatory = $true)]
@@ -1296,7 +1321,7 @@ function Invoke-NpmGlobalInstallOne {
 
         if ($outcome.Status -eq 'retry' -and $outcome.Reason -eq 'peer-resolution') {
             if ($peerRetried) {
-                Write-ErrorLine ("node: npm install failed for {0} after peer dependency retry" -f $Package)
+                Write-CommandError ("node: npm install failed for {0} after peer dependency retry" -f $Package) -Result $result
                 Write-ProcessResultOutput -Result $result
                 return 1
             }
@@ -1321,7 +1346,7 @@ function Invoke-NpmGlobalInstallOne {
         if ($outcome.Reason -eq 'incompatible-engine') {
             Write-ErrorLine ("node: {0} is incompatible with the active Node runtime" -f $Package)
         } else {
-            Write-ErrorLine ("node: npm install failed for {0}" -f $Package)
+            Write-CommandError ("node: npm install failed for {0}" -f $Package) -Result $result
         }
         Write-ProcessResultOutput -Result $result
         return 1
@@ -1485,7 +1510,7 @@ function Invoke-ModuleNode {
 
     $result = Invoke-WithoutVolta { Invoke-LoggedProcess -FilePath $runner.FilePath -ArgumentList $runner.Prefix -Capture }
     if ($result.ExitCode -ne 0) {
-        Write-ErrorLine 'node: npm-check-updates failed'
+        Write-CommandError 'node: npm-check-updates failed' -Result $result
         return 1
     }
 
@@ -1506,9 +1531,8 @@ function Invoke-ModuleNode {
         return 0
     }
 
-    $installExitCode = Invoke-NpmGlobalInstall -Npm $npm -Packages @($packages)
-    if ($installExitCode -ne 0) {
-        Write-ErrorLine 'node: npm install failed'
+    # Each package that fails has already said why.
+    if ((Invoke-NpmGlobalInstall -Npm $npm -Packages @($packages)) -ne 0) {
         return 1
     }
     return 0
@@ -1534,14 +1558,14 @@ function Invoke-ModuleBun {
     if ($result.ExitCode -ne 0 -and $result.Output -match 'No package\.json, so nothing to update') {
         Write-LogLine 'bun: no Bun global packages installed; nothing to update.'
     } elseif ($result.ExitCode -ne 0) {
-        Write-ErrorLine 'bun: global upgrade failed'
+        Write-CommandError 'bun: global upgrade failed' -Result $result
         return 1
     }
 
     if (Test-BunStandaloneInstall -BunPath $bun) {
         $upgrade = Invoke-LoggedProcess -FilePath $bun -ArgumentList @('upgrade')
         if ($upgrade.ExitCode -ne 0) {
-            Write-ErrorLine 'bun: bun upgrade failed'
+            Write-CommandError 'bun: bun upgrade failed' -Result $upgrade
             return 1
         }
     } else {
@@ -1601,8 +1625,7 @@ function Invoke-ModulePython {
     $listArgs = $python.Prefix + @('-m', 'pip', '--disable-pip-version-check', 'list', '--outdated', '--format=json', '--exclude-editable')
     $installPrefix = $python.Prefix + @('-m', 'pip', '--disable-pip-version-check', 'install', '-U')
     if ($useUser) {
-        Write-LogLine 'python: externally-managed environment detected; upgrading user-site packages.'
-        Write-LogLine 'python: use --pip-force to override (dangerous).'
+        Write-LogLine 'python: another package manager controls this Python, so only packages installed with pip install --user are upgraded.'
     }
     if ($script:NonInteractive) {
         $listArgs += '--no-input'
@@ -1624,7 +1647,7 @@ function Invoke-ModulePython {
 
     $result = Invoke-LoggedProcess -FilePath $python.FilePath -ArgumentList $listArgs -Capture
     if ($result.ExitCode -ne 0) {
-        Write-ErrorLine 'python: failed to query outdated packages'
+        Write-CommandError 'python: failed to query outdated packages' -Result $result
         return 1
     }
 
@@ -1674,7 +1697,7 @@ function Invoke-ModulePython {
             if ($package.name) {
                 $installResult = Invoke-LoggedProcess -FilePath $python.FilePath -ArgumentList ($installPrefix + @([string]$package.name))
                 if ($installResult.ExitCode -ne 0) {
-                    Write-ErrorLine ("python: pip upgrade failed: {0}" -f $package.name)
+                    Write-CommandError ("python: pip upgrade failed: {0}" -f $package.name) -Result $installResult
                     $failed = $true
                 }
             }
@@ -1713,7 +1736,7 @@ function Invoke-ModuleUv {
         if ($selfUpdate.ExitCode -ne 0 -and (Test-UvRefusal -Result $selfUpdate)) {
             Write-LogLine 'uv: installed by a package manager; skipping uv self update'
         } elseif ($selfUpdate.ExitCode -ne 0) {
-            Write-ErrorLine 'uv: self update failed; still upgrading uv tools'
+            Write-CommandError 'uv: self update failed; still upgrading uv tools' -Result $selfUpdate
             $failed = $true
         }
     } else {
@@ -1722,7 +1745,7 @@ function Invoke-ModuleUv {
 
     $upgrade = Invoke-LoggedProcess -FilePath $uv -ArgumentList @('tool', 'upgrade', '--all')
     if ($upgrade.ExitCode -ne 0) {
-        Write-ErrorLine 'uv: tool upgrade failed'
+        Write-CommandError 'uv: tool upgrade failed' -Result $upgrade
         return 1
     }
     return [int]$failed
@@ -1736,7 +1759,7 @@ function Invoke-ModulePipx {
 
     $result = Invoke-LoggedProcess -FilePath $pipx -ArgumentList @('upgrade-all')
     if ($result.ExitCode -ne 0) {
-        Write-ErrorLine 'pipx: upgrade-all failed'
+        Write-CommandError 'pipx: upgrade-all failed' -Result $result
         return 1
     }
     return 0
@@ -1750,7 +1773,7 @@ function Invoke-ModuleRustup {
 
     $result = Invoke-LoggedProcess -FilePath $rustup -ArgumentList @('update')
     if ($result.ExitCode -ne 0) {
-        Write-ErrorLine 'rustup: update failed'
+        Write-CommandError 'rustup: update failed' -Result $result
         return 1
     }
     return 0
@@ -1831,7 +1854,7 @@ function Invoke-ModuleGo {
         foreach ($spec in $specs) {
             $result = Invoke-LoggedProcess -FilePath $go -ArgumentList @('install', $spec)
             if ($result.ExitCode -ne 0) {
-                Write-ErrorLine ("go: install failed: {0}" -f $spec)
+                Write-CommandError ("go: install failed: {0}" -f $spec) -Result $result
                 $failed = $true
             }
         }
@@ -1861,7 +1884,7 @@ function Invoke-ModuleGo {
         $arguments += ('{0}@latest' -f $binary.Package)
         $result = Invoke-LoggedProcess -FilePath $go -ArgumentList $arguments
         if ($result.ExitCode -ne 0) {
-            Write-ErrorLine ('go: install failed: {0}@latest' -f $binary.Package)
+            Write-CommandError ('go: install failed: {0}@latest' -f $binary.Package) -Result $result
             $failed = $true
         }
     }
@@ -1882,7 +1905,7 @@ function Invoke-ModuleGh {
     }
     $result = Invoke-LoggedProcess -FilePath $gh -ArgumentList @('extension', 'upgrade', '--all')
     if ($result.ExitCode -ne 0) {
-        Write-ErrorLine 'gh: extension upgrade failed'
+        Write-CommandError 'gh: extension upgrade failed' -Result $result
         return 1
     }
     return 0
@@ -1928,7 +1951,7 @@ function Update-StandaloneCli {
         if ($result.Output -match 'Could not detect the Codex installation method') {
             return (Skip-Module -ModuleName $ModuleName -Reason 'Codex cannot tell how it was installed; update it the same way.')
         }
-        Write-ErrorLine ('{0}: update failed' -f $ModuleName)
+        Write-CommandError ('{0}: update failed' -f $ModuleName) -Result $result
         return 1
     }
     return 0
@@ -1956,7 +1979,7 @@ function Invoke-ModuleClaude {
     $arguments = if ($script:ClaudeChannel) { @('install', $script:ClaudeChannel) } else { @('update') }
     $result = Invoke-LoggedProcess -FilePath $claude -ArgumentList $arguments
     if ($result.ExitCode -ne 0) {
-        Write-ErrorLine 'claude: update failed'
+        Write-CommandError 'claude: update failed' -Result $result
         return 1
     }
     return 0
@@ -1969,7 +1992,7 @@ function Invoke-ModulePi {
     }
     $result = Invoke-LoggedProcess -FilePath $pi -ArgumentList @('update', '--all')
     if ($result.ExitCode -ne 0) {
-        Write-ErrorLine 'pi: update failed'
+        Write-CommandError 'pi: update failed' -Result $result
         return 1
     }
     return 0
@@ -1999,7 +2022,7 @@ function Invoke-ModuleSkills {
     # --yes would install.
     $result = Invoke-LoggedProcess -FilePath $filePath -ArgumentList $arguments -WorkingDirectory (Get-Location).Path -NoInput
     if ($result.ExitCode -ne 0) {
-        Write-ErrorLine 'skills: update failed'
+        Write-CommandError 'skills: update failed' -Result $result
         return 1
     }
     return 0
@@ -3277,10 +3300,17 @@ function Add-ModuleResult {
     $folded = $false
     if ($Status -eq 'OK' -and $script:DryRun) {
         $note = 'would run'
+    } elseif ($Status -eq 'OK' -and 0 -eq $script:ModuleChanged) {
+        $note = 'no changes'
     } elseif ($Status -eq 'FAIL') {
         $note = $script:ModuleLastError
     } elseif ($Status -eq 'SKIP') {
         $note = $script:ModuleSkipReason
+        # Tools this machine does not have share one line.
+        if ($note -match '^(\S+) not found' -and $Matches[1] -in @($ModuleName, 'cursor-agent')) {
+            $script:AbsentModules.Add($ModuleName)
+            return
+        }
         if (-not $note -and $script:ModuleWarningCount -eq 1) {
             # The lone warning is the skip reason: show it here, not under Warnings.
             $note = $script:ModuleLastWarning
@@ -3290,6 +3320,10 @@ function Add-ModuleResult {
     }
     if ($note) {
         $note = Format-RecapNote -ModuleName $ModuleName -Note $note
+    }
+    if ($script:ModuleChanged) {
+        $countNote = '{0} changed' -f $script:ModuleChanged
+        $note = if ($note) { '{0}; {1}' -f $note, $countNote } else { $countNote }
     }
     if (-not $folded -and $script:ModuleWarningCount -gt 0) {
         $countNote = '{0} warning' -f $script:ModuleWarningCount
@@ -3325,23 +3359,37 @@ function Get-RecapMark {
 }
 
 # Human-only closing recap: one line per module, then any warnings that
-# scrolled past. Written before the stable SUMMARY line; never in JSONL.
+# scrolled past. Written before the stable SUMMARY line; never in JSONL. At
+# --log-level warn, only failures.
 function Write-RunRecap {
-    if ($script:LogLevelNum -lt 2 -or $script:ModuleResults.Count -eq 0) {
-        return
-    }
+    param([string[]]$NotRun = @())
 
-    $width = ($script:ModuleResults | ForEach-Object { $_.Name.Length } | Measure-Object -Maximum).Maximum
+    $quiet = $script:LogLevelNum -lt 2
+    if ($quiet -and ($script:LogLevelNum -lt 1 -or $script:Failures.Count -eq 0)) { return }
+    if ($script:ModuleResults.Count + $script:AbsentModules.Count -eq 0) { return }
+
+    $width = [int]($script:ModuleResults | ForEach-Object { $_.Name.Length } | Measure-Object -Maximum).Maximum
     $heading = if ($script:DryRun) { 'Results (dry run)' } else { 'Results' }
     Write-HumanLine ''
     Write-HumanLine $heading
     foreach ($result in $script:ModuleResults) {
+        if ($quiet -and $result.Status -ne 'FAIL') { continue }
         $seconds = if ($result.Status -eq 'SKIP') { '' } else { '{0}s' -f $result.Seconds }
         $line = '  {0} {1} {2,5}' -f (Get-RecapMark -Status $result.Status), $result.Name.PadRight($width), $seconds
         if ($result.Note) {
             $line += '  ' + $result.Note
         }
         Write-HumanLine $line.TrimEnd()
+    }
+    if (-not $quiet -and $script:AbsentModules.Count -gt 0) {
+        Write-HumanLine ('  {0} not installed: {1}' -f (Get-RecapMark -Status 'SKIP'), ($script:AbsentModules -join ', '))
+    }
+    if ($NotRun.Count -gt 0) {
+        Write-HumanLine ('  {0} not run: {1}' -f (Get-RecapMark -Status 'SKIP'), ($NotRun -join ', '))
+    }
+    if ($quiet) {
+        Write-HumanLine ''
+        return
     }
 
     if ($script:Changes.Count -gt 0) {
@@ -3373,7 +3421,7 @@ function Write-RunRecap {
 
 # Human-only next step after failures; never emitted as JSONL.
 function Write-RetryHint {
-    if ($script:LogLevelNum -lt 2 -or $script:Failures.Count -eq 0) {
+    if ($script:LogLevelNum -lt 1 -or $script:Failures.Count -eq 0) {
         return
     }
     if ($script:StrictStopped) {
@@ -3385,7 +3433,8 @@ function Write-RetryHint {
 }
 
 function Invoke-SelectedModules {
-    $selected = Get-SelectedModules
+    $selected = @(Get-SelectedModules)
+    $notRun = @()
     $startAt = Get-Date
 
     foreach ($moduleName in $selected) {
@@ -3396,6 +3445,8 @@ function Invoke-SelectedModules {
         $script:ModuleLastError = ''
         $script:ModuleLastWarning = ''
         $script:ModuleWarningCount = 0
+        $script:ModuleChanged = $null
+        $changesBefore = $script:Changes.Count
         $moduleStart = Get-Date
         try {
             $before = Get-ModuleInventory -ModuleName $moduleName
@@ -3419,7 +3470,10 @@ function Invoke-SelectedModules {
         if ($null -ne $before -and $rc -ne 2) {
             try {
                 $after = Get-ModuleInventory -ModuleName $moduleName
-                if ($null -ne $after) { Add-InventoryChanges -ModuleName $moduleName -Before $before -After $after }
+                if ($null -ne $after) {
+                    Add-InventoryChanges -ModuleName $moduleName -Before $before -After $after
+                    $script:ModuleChanged = $script:Changes.Count - $changesBefore
+                }
             } catch {
                 Write-DebugLine ('{0}: could not list what changed: {1}' -f $moduleName, $_.Exception.Message)
             }
@@ -3454,6 +3508,7 @@ function Invoke-SelectedModules {
         }
 
         if ($stopAfterFailure) {
+            $notRun = @($selected | Select-Object -Skip ([array]::IndexOf($selected, $moduleName) + 1))
             break
         }
     }
@@ -3466,7 +3521,7 @@ function Invoke-SelectedModules {
 
     $totalSeconds = [int][Math]::Round(((Get-Date) - $startAt).TotalSeconds)
     Write-SummaryEvent -TotalSeconds $totalSeconds
-    Write-RunRecap
+    Write-RunRecap -NotRun $notRun
     Write-ProgressLine (Format-Summary -Ok $script:Successes.Count -Skip $script:Skipped.Count -Fail $script:Failures.Count -TotalSeconds $totalSeconds)
 
     if ($script:Failures.Count -gt 0) {

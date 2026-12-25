@@ -1,3 +1,13 @@
+# Feature: an ending that says what happened
+
+- [x] Recap: versions changed per module, missing tools on one line, `not run` after `--strict` and Ctrl+C, and `macos` as a list only.
+- [x] Every failed module prints an `ERROR:` line and emits an `error` event, with the tool's own reason where its stderr is kept. Long or interactive tools keep the terminal, so their reason stays in their own output.
+- [x] `--log-level warn` keeps failed modules and the retry hint.
+- [x] Native Windows parity, except the recap after Ctrl+C, which ends `updates` at once there.
+- [x] Checked on a real pseudo-terminal: colors, a failure, and Ctrl+C during a module.
+
+---
+
 # Fix: helpers that outlive a killed run
 
 - [x] The `still running` helper and the one that copies a tool's output end when the run they belong to is gone, for example after `kill -9`.

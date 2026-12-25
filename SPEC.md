@@ -74,7 +74,7 @@ v2.4 preserves the stable v2 contract. `--check` lists available updates without
 
 - **Loading:** Module boundary line printed (`==> <module> START`); underlying tool output streams through.
 - **Empty:** "All packages are up-to-date" message per module when nothing to upgrade.
-- **Error:** `ERROR: ...` on stderr; module marked FAIL in summary; exit code 1. At `info`/`debug`, the closing recap shows why each module failed or was skipped, and the run ends with a `--only` retry hint.
+- **Error:** `ERROR: ...` on stderr; module marked FAIL in summary; exit code 1. The closing recap shows why each module failed or was skipped, and the run ends with a `--only` retry hint; `--log-level warn` keeps the failures and the hint, and `error` hides both.
 - **Permission denied:** `WARN:` message when self-update lacks write access or a valid Windows install receipt; the run skips gracefully instead of elevating on Windows.
 - **Offline/degraded:** Self-update silently skips on network failure; individual modules fail based on their own tool's behavior.
 - **Accessibility:** Plain-text output; emoji disabled with `--no-emoji`; colors disabled with `--no-color` / `NO_COLOR=1`.
@@ -202,7 +202,7 @@ Replaces the previous `--quiet` / `--verbose` boolean flags with a single enum:
 | Level   | Behavior                                                                    |
 | ------- | --------------------------------------------------------------------------- |
 | `error` | Only `ERROR:` messages on stderr. Module boundaries and summary suppressed. |
-| `warn`  | `WARN:` + `ERROR:` messages. Module boundaries and summary still print.     |
+| `warn`  | `WARN:` + `ERROR:` messages. Module boundaries and summary still print, and failed modules are listed at the end. |
 | `info`  | Normal progress output (default).                                           |
 | `debug` | All output, including commands prefixed with `+`.                           |
 
@@ -320,6 +320,7 @@ Output is intended to be stable and easy to grep.
 - On Unix, managed commands and potentially blocking npm, pip, and Git captures announce their module/package and phase before waiting. While waiting, human progress messages include elapsed time every 30 seconds at `info`/`debug` log levels. They add no JSONL event types or fields. If `updates` itself is killed (such as with `kill -9`), its helper processes notice and end: the one that copies a tool's output within about a second, the one that prints these messages when the next one is due.
   - Before each message, the terminal on stdin (or, if stdin is not a terminal, the controlling terminal) is checked with `stty -a`. While it has echo or line editing turned off (`-echo` or `-icanon`) and `updates` is the terminal's foreground job, messages are skipped: a command is reading keys, such as a `[y/n]` confirmation or a password, and a message would push its prompt away. A background run (`updates >log &`) keeps printing, because the mode it sees is set by the shell's prompt; it counts as background only when `ps -o tpgid= -o pgid=` shows another process group in the terminal's foreground. Messages also stay off for as long as a command keeps the terminal in that mode, for example while sudo 1.9.14 and later relays a command through its own pseudo-terminal (its default), or after a command exits and leaves the terminal that way.
   - With a terminal, the message at five minutes and every five minutes after that (every tenth interval; if that interval's message is skipped, the next printed one) adds `if it seems stuck, it may be waiting for input; ` before `Ctrl+C to cancel`, because a command can wait on a prompt that it hides by capturing its own output. Without a terminal, messages never add it.
+- A module that fails always prints an `ERROR:` line, and emits a JSONL `error` event, that names it and says what failed.
 - Warnings and errors go to **stderr** and are prefixed:
   - `WARN: ...`
   - `ERROR: ...`
@@ -339,10 +340,13 @@ A run opens with `Starting updates...` and ends with `Done in <N>s.` A `--dry-ru
 
 Closing recap (additive; the boundary and summary lines above are unchanged):
 
-- At `info`/`debug`, a `Results` block (`Results (dry run)` under `--dry-run`) is printed immediately before the `SUMMARY` line: one line per module that ran, in execution order, with a status marker (`✓`/`✗`/`–`, or `ok`/`FAIL`/`skip` with `--no-emoji`), the module name, its duration (omitted for skips), and an optional note. Notes are `would run` under `--dry-run`, the skip reason, the module's last error or failed command (`<command> exited <N>`, Unix only), and/or a warning count. On Unix, paths under `$HOME` are shown as `~/...`. Native Windows uses the ASCII markers unless the console encoding is UTF-8.
+- At `info`/`debug`, a `Results` block (`Results (dry run)` under `--dry-run`) is printed immediately before the `SUMMARY` line: one line per module, in execution order, with a status marker (`✓`/`✗`/`–`, or `ok`/`FAIL`/`skip` with `--no-emoji`), the module name, its duration (omitted for skips), and an optional note. Notes are `would run` under `--dry-run`, the skip reason, the module's last error, how many versions changed (`<N> changed`, or `no changes` when the version lists match), and/or a warning count. An error quotes the tool's own reason when `updates` kept its stderr: always on native Windows except for `winget`, and on Unix for npm, Bun, pip, `git pull`, `go install`, `uv self update`, and the standalone CLI updaters. The reason is the first line marked as an error, or else the last one, without terminal controls and at most 200 bytes. `macos` says that it only lists updates. On Unix, paths under `$HOME` are shown as `~/...`. Native Windows uses the ASCII markers unless the console encoding is UTF-8.
+- Modules skipped because their own tool is missing share one line after the others: `not installed: <list>`. When `--strict` or, on Unix, an interruption ends the run early, `not run: <list>` names the selected modules that never started.
+- After an interruption on Unix, the recap marks the module that was running as `interrupted; it may be incomplete` and precedes the `ERROR: Interrupted` line. There is no `SUMMARY` line and no JSONL `summary` event, because the run did not complete.
+- At `--log-level warn`, a run with failures prints the `Results` block with only the failed modules and `not run`, and the retry hint. `error` prints neither.
 - If versions changed, a `Changed (<N>)` block lists them as `<module>: <package> <from> -> <to>`, with `(new)` for a package that was not there before and at most 20 per module below `debug`.
 - If any warnings were emitted, a `Warnings (<N>)` block repeats them as `<module>: <message>` (`updates:` for warnings outside a module). When a skipped module has no explicit skip reason and emitted exactly one warning, that warning is shown on the module's recap line instead.
-- When modules failed, the final line after `ERROR: Completed ...` is `Retry just the failures: re-run the same command with --only <csv>`. A required module that was skipped is left out of it, because its reason needs fixing first; the line is omitted when no other module failed. Under `--strict`, it is preceded by `Stopped at the first failure (--strict).` Both are human-only and hidden at `--log-level warn` and below.
+- When modules failed, the final line after `ERROR: Completed ...` is `Retry just the failures: re-run the same command with --only <csv>`. A required module that was skipped is left out of it, because its reason needs fixing first; the line is omitted when no other module failed. Under `--strict`, it is preceded by `Stopped at the first failure (--strict).` Both are human-only and hidden at `--log-level error`.
 - When a run without `--only` skipped every selected module, it warns `no module ran: all <N> selected modules were skipped; if this is a scheduled run, check its PATH` before the recap. The exit code stays `0`.
 - The recap goes to the human stream (stderr under `--json`) and never to JSONL.
 

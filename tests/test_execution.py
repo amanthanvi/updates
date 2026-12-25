@@ -537,7 +537,10 @@ class ExecutionTests(unittest.TestCase):
         summary = next(row for row in rows if row['event'] == 'summary')
         self.assertEqual(summary['fail'], 1)
         self.assertEqual(summary['failures'], ['node'])
-        self.assertEqual(self.output('stderr').count('stub diagnostic before completion'), 1)
+        # Streamed once; the error and the recap quote it.
+        self.assertEqual(self.output('stderr').splitlines().count('stub diagnostic before completion'), 1)
+        error = next(row for row in rows if row['event'] == 'error')
+        self.assertIn('stub diagnostic before completion', error['message'])
         self.assertNotIn('"event":', self.output('updates.log'))
         self.assertEqual(list(self.command_tmp.glob('updates-command.*')), [],
                          'Command temporary directories survived streaming completion')
