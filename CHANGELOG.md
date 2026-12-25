@@ -7,6 +7,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Changed
+
+- On macOS and Linux, self-update uses `sudo` only when you pass `--self-update`, and says so before the password prompt. A copy in a directory you cannot write to, such as `/usr/local/bin`, is no longer replaced on ordinary runs; they say that a new version is available. For a scheduled run that should keep replacing it, add `--self-update`.
+- `--only python` upgrades the virtual environment that is active, after a warning that names it. Runs without `--only` still skip it.
+- `--dry-run` opens and ends by saying that nothing is changed, and marks modules `would run`. It used to end with `Done` and a 🎉, like a real run.
+- The retry hint leaves out a module that failed only because `--require` or `REQUIRE_MODULES` needs it and it was skipped.
+
+### Fixed
+
+- `--mas-upgrade`, `--macos-updates`, and `--full` run `mas` and `macos` even when `SKIP_MODULES` in `~/.updatesrc` lists them. The sample config in the README listed both, so anyone who copied it got no App Store updates from these flags, and no explanation.
+- `python` leaves packages installed with `pip install -e` alone. Upgrading one, or another package that needs a newer version of it, replaced your checkout with the published release. This needs pip 10 or later.
+- `--non-interactive` no longer lets `skills` install updates with critical security findings. It passed `--yes`, which approves them; such an update now fails the module. The same applies to every run on native Windows, where the question would stay hidden.
+- `node` always looks at npm's own packages. When npm-check-updates was installed with Bun or pnpm, it listed that manager's packages, so `updates` installed them into npm and missed npm's own updates.
+
 ## [2.5.0] - 2026-12-23
 
 ### Changed
