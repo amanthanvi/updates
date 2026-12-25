@@ -35,8 +35,17 @@ head_files="$(api "commits/${head}" .commit.tree.sha)"
 # CI tests a pull request merged into its base. That merge had the files of the
 # pull request's last commit only if the branch already contained everything on
 # main, and the run started after the last change of base.
-behind="$(api "compare/${parent}...${head}" .behind_by)"
-[ "$behind" = 0 ] || no "pull request commit ${head} was behind main"
+compared="$(api "compare/${parent}...${head}" \
+	'"\(.behind_by) \([.files[] | select(.filename | startswith(".github/workflows/"))] | length)"')"
+[ "${compared% *}" = 0 ] || no "pull request commit ${head} was behind main"
+# A changed workflow can run other jobs on main than it did in the pull request.
+[ "${compared#* }" = 0 ] || no "pull request ${number} changes a workflow"
+
+# Runs are found by commit, so a second pull request with the same last commit
+# could supply a pass that this one did not get.
+sharing="$(api "commits/${head}/pulls" "[.[] | select(.head.sha == \"${head}\")] | length")"
+[ "$sharing" = 1 ] || no "${sharing} pull requests end at commit ${head}"
+
 base_changes="$(gh api --paginate "repos/${repo}/issues/${number}/events" \
 	--jq '.[] | select(.event | test("base")) | .created_at')"
 since="$(sort <<<"$base_changes" | tail -n 1)"
