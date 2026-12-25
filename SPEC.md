@@ -741,6 +741,7 @@ Purpose: update AI coding CLIs that a package manager does not own.
   - `CI` environment variable is set
   - Running from a git checkout (development)
   - Installed as a symlink
+  - Read from standard input, for example `bash -s < updates`
 - Eligible releases **MUST** be published (`draft=false`, `prerelease=false`), immutable, and expose GitHub asset `digest` values for the required assets.
 - Verification flow:
   - download the required assets

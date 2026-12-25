@@ -4120,6 +4120,21 @@ setup_self_update_case bare-name
 
 UPDATES_TEST_CASE
 
+run_test "a script read from standard input does not self-update the shell" <<'UPDATES_TEST_CASE'
+setup_self_update_case stdin
+# Stands in for the real bash, which $0 names here and PATH would find.
+printf '#!/bin/bash\nexec -a bash /bin/bash "$@"\n' >"${su_dir}/bin/bash"
+chmod +x "${su_dir}/bin/bash"
+cp "${su_dir}/bin/bash" "${su_dir}/bash-before"
+: >"$CALL_LOG"
+rc=0
+(cd "$su_dir" && "${su_env[@]}" bash -s -- --only brew --no-color <"$su_script" >/dev/null 2>&1) || rc=$?
+cmp "${su_dir}/bash-before" "${su_dir}/bin/bash"
+[ "$rc" -eq 0 ]
+grep -q '^brew update$' "$CALL_LOG"
+
+UPDATES_TEST_CASE
+
 run_test "a self-updated run keeps and releases its lock" <<'UPDATES_TEST_CASE'
 setup_self_update_case lock
 # shellcheck disable=SC2016

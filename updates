@@ -1569,6 +1569,8 @@ self_update_resolve_self_path() {
 	*/*) ;;
 	*) self="./${self}" ;;
 	esac
+	# When the script is read from standard input, $0 names the shell.
+	[ -n "$(self_update_script_file_version "$self")" ] || return 1
 	stdout_print "$self"
 	return 0
 }
