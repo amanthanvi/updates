@@ -543,7 +543,7 @@ Purpose: upgrade installed Windows packages and applications via Windows Package
 - Requires: `winget`
 - Non-dry-run: `winget upgrade --all --silent --accept-source-agreements --accept-package-agreements`
 - Exit codes `0x8A150014` and `0x8A15002B` (nothing to upgrade) succeed; `0x8A150109` and `0x8A15010B` (restart to finish) succeed with a warning; any other non-zero code fails and is shown in the error.
-- `--check` reads the table that `winget upgrade` prints and compares the rows with the count winget prints, which covers all its tables. If they differ, the module "can't tell". Packages in the separate table for explicit targeting are left out, because `--all` does not upgrade them.
+- `--check` reads the table that `winget upgrade` prints and compares the rows with the count winget prints, which covers all its tables. If they differ, or if a translated column name contains a space (Korean), the module "can't tell". Packages in the separate table for explicit targeting are left out, because `--all` does not upgrade them.
 - `--dry-run`: prints the command that would run; no package-manager preview parsing is required.
 - Side effects: upgrades winget-managed packages/apps.
 
