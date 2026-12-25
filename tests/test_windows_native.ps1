@@ -1,6 +1,14 @@
 param(
     [string]$Filter = '.*',
-    [switch]$KeepTemp
+    [switch]$KeepTemp,
+    # Cases to run at once. 0 means UPDATES_TEST_JOBS, or one per CPU; use 1 for debugging.
+    [int]$Jobs = 0,
+    [switch]$List,
+    # Used by the workers, which run this script again for each case.
+    [string]$RunCase,
+    [int]$RunPart = 0,
+    [int]$RunParts = 1,
+    [string]$DoneFile
 )
 
 Set-StrictMode -Version Latest
@@ -20,12 +28,24 @@ $repoRoot = (Resolve-Path (Join-Path $PSScriptRoot '..')).Path
 $currentReleaseVersion = '2.5.0'
 $previousReleaseVersion = '2.4.0'
 
+if ($RunCase) {
+    Select-TestCase -Name $RunCase -Part $RunPart -Parts $RunParts
+}
+
+# Without a selected case, this only registers the case, which runs later.
 function Should-RunTest {
     param(
-        [string]$Name
+        [string]$Name,
+        [int]$Parts = 1
     )
 
-    return $Name -match $Filter
+    if ($RunCase) {
+        return $Name -ceq $RunCase
+    }
+    if ($Name -match $Filter) {
+        Register-TestCase -Name $Name -Parts $Parts
+    }
+    return $false
 }
 
 function Invoke-WithTempInstall {
@@ -193,7 +213,7 @@ if (Should-RunTest 'install-windows.ps1 verifies optional local ZIP SHA256') {
     }
 }
 
-if (Should-RunTest 'install-windows.ps1 commit failures preserve prior runnable install') {
+if (Should-RunTest 'install-windows.ps1 commit failures preserve prior runnable install' -Parts 4) {
     Invoke-TestCase 'install-windows.ps1 commit failures preserve prior runnable install' {
         Invoke-WithTempInstall {
             param($testRoot)
@@ -205,7 +225,7 @@ if (Should-RunTest 'install-windows.ps1 commit failures preserve prior runnable 
             $oldPayload = [regex]::Replace($oldPayload, '(?m)^\$script:UpdatesVersion\s*=\s*''[^'']+''', ("`$script:UpdatesVersion = '{0}'" -f $previousReleaseVersion), 1)
             Write-Utf8NoBom -Path (Join-Path $oldSource 'updates-main.ps1') -Content $oldPayload
 
-            foreach ($step in @('payload-staged', 'payload-validated', 'payload-aside', 'updates.cmd-temp', 'updates.cmd', 'updates.ps1-temp', 'updates.ps1', 'receipt-temp', 'receipt', 'previous-temp', 'previous', 'current-temp', 'current')) {
+            foreach ($step in (Select-CasePart @('payload-staged', 'payload-validated', 'payload-aside', 'updates.cmd-temp', 'updates.cmd', 'updates.ps1-temp', 'updates.ps1', 'receipt-temp', 'receipt', 'previous-temp', 'previous', 'current-temp', 'current'))) {
                 $installRoot = Join-Path $testRoot ("install-{0}" -f ($step -replace '\.', '-'))
                 $initial = Invoke-ProcessCapture -FilePath (Get-PwshPath) -ArgumentList @('-NoLogo', '-NoProfile', '-File', $installerPath, '-InstallRoot', $installRoot, '-SourceRoot', $oldSource, '-Version', $previousReleaseVersion) -WorkingDirectory $repoRoot
                 Assert-Equal -Expected 0 -Actual $initial.ExitCode -Message ("prior install setup failed for {0}`n{1}" -f $step, $initial.Output)
@@ -3543,5 +3563,22 @@ $rc = Invoke-SelfUpdatedRelaunch -OriginalArgs $relaunchArgs
     }
 }
 
-Complete-TestRun
+if ($RunCase) {
+    Complete-TestCase -DoneFile $DoneFile
+    return
+}
+if ($List) {
+    $script:RegisteredCases | ForEach-Object Name
+    return
+}
+# The order changes nothing else, and a name that no longer exists is harmless.
+Invoke-RegisteredCases -ScriptPath $PSCommandPath -Jobs $Jobs -KeepTemp:$KeepTemp -LongestFirst @(
+    'install-windows.ps1 commit failures preserve prior runnable install'
+    'native payload --require fails a run whose module is skipped'
+    'native payload closing recap explains failures and skips and suggests a retry'
+    'native payload matches module names in any case'
+    'native payload self-update payload commit failures preserve old current'
+    'native Claude and Pi modules cover missing dry-run failure strict and JSON'
+    'native payload --check reports without updating and a run lists its changes'
+)
 Write-Host 'All Windows-native tests passed.'

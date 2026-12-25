@@ -257,7 +257,9 @@ Tests require `python3` with either public `packaging` or pip's vendored packagi
 
 ```bash
 ./scripts/lint.sh
-./scripts/test.sh
+./scripts/test.sh            # every case, several at once
+./scripts/test.sh node       # only cases with "node" in their name
+./scripts/test.sh --jobs 1   # one at a time, for debugging
 ```
 
 ## Notes / Safety

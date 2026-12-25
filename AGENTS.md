@@ -11,7 +11,8 @@ Source-of-truth docs:
 ## Development workflow
 
 - Validate: `./scripts/lint.sh` (runs `bash -n`, `shellcheck`, `shfmt -d`).
-- Test: `./scripts/test.sh` (runs `./tests/test_cli.sh`).
+- Test: `./scripts/test.sh` (runs every Unix case, several at once; add part of a name to run only those cases, or `--jobs 1` to debug).
+- Each case runs in its own process with its own temp folder and `HOME`. Set up what a case needs inside it; nothing carries over from another case.
 - Prefer small, focused commits with Conventional Commits (e.g. `feat:`, `fix:`, `docs:`, `chore(ci):`).
 - Prefer using `committer "message" <paths...>` for clean, scoped commits.
 
