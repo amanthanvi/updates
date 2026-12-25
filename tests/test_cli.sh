@@ -2478,7 +2478,7 @@ write_ncu_stub '{"npm":"12.0.1","example-cli":"2.0.0"}'
 write_stub npm '
 echo "npm $*" >>"$CALL_LOG"
 case " $* " in
-*" --dry-run --ignore-scripts --engine-strict --loglevel=error -- npm@12.0.1 "*)
+*" --dry-run --dry-run --ignore-scripts --engine-strict --no-force --loglevel=info -- npm@12.0.1 "*)
 	echo "npm error code EBADENGINE" >&2
 	echo "npm error notsup Required: {\"node\":\"^24.15.0\"}" >&2
 	echo "npm error notsup Actual: {\"node\":\"v24.13.0\"}" >&2
@@ -2494,7 +2494,7 @@ esac
 node_filter_stderr="${tmp_dir}/node-filter-stderr.log"
 out="$("$SCRIPT" --only node --no-emoji --no-color 2>"$node_filter_stderr")"
 echo "$out" | grep -q '^==> node END (OK)'
-grep -q '^npm install -g --dry-run --ignore-scripts --engine-strict --loglevel=error -- npm@12.0.1$' "$CALL_LOG"
+grep -q '^npm install -g --dry-run --dry-run --ignore-scripts --engine-strict --no-force --loglevel=info -- npm@12.0.1$' "$CALL_LOG"
 grep -q '^npm install -g -- example-cli@2.0.0$' "$CALL_LOG"
 if grep -q '^npm install -g -- npm@12.0.1$' "$CALL_LOG"; then
 	echo "Expected engine-incompatible npm candidate to be skipped" >&2
@@ -2522,25 +2522,24 @@ PY
 
 UPDATES_TEST_CASE
 
-run_test "node engine preflight preserves resolution flags but ignores force" <<'UPDATES_TEST_CASE'
-write_ncu_stub '{"example-cli":"2.0.0"}'
+run_test "node engine check overrides configured force and leaves the install alone" <<'UPDATES_TEST_CASE'
+write_ncu_stub '{"bad-cli":"2.0.0","example-cli":"2.0.0"}'
 config_home_node_engine_flags="${tmp_dir}/home-node-engine-flags"
 mkdir -p "$config_home_node_engine_flags"
 cat >"${config_home_node_engine_flags}/.updatesrc" <<EOF
 NODE_NPM_INSTALL_FLAGS=--registry=https://registry.example.invalid --force false -f=true -fg --silent
 EOF
+# Like npm, refuse a package only when nothing overrides the engine check: flags
+# win over npmrc files and variables, which npm reads in any mix of cases.
 # shellcheck disable=SC2016
 write_stub npm '
 echo "npm $*" >>"$CALL_LOG"
 case " $* " in
-*" --dry-run "*)
-	[ "${NPM_CONFIG_FORCE:-}" = "false" ]
-	[ "${NPM_CONFIG_ENGINE_STRICT:-}" = "true" ]
-	[ "${NPM_CONFIG_LOGLEVEL:-}" = "error" ]
-	[ "${npm_config_force:-}" = "false" ]
-	[ "${npm_config_engine_strict:-}" = "true" ]
-	[ "${npm_config_loglevel:-}" = "error" ]
+*" --dry-run --dry-run --ignore-scripts --engine-strict --no-force --loglevel=info -- bad-cli@2.0.0 "*)
+	echo "npm error code EBADENGINE" >&2
+	exit 1
 	;;
+*" --dry-run "*) ;;
 *)
 	[ -z "${NPM_CONFIG_FORCE+x}" ]
 	[ -z "${NPM_CONFIG_ENGINE_STRICT+x}" ]
@@ -2554,16 +2553,207 @@ esac
 : >"$CALL_LOG"
 out="$(npm_config_force=true npm_config_loglevel=silent HOME="$config_home_node_engine_flags" "$SCRIPT" --only node --no-emoji --no-color)"
 echo "$out" | grep -q '^==> node END (OK)'
-grep -q '^npm install -g --registry=https://registry.example.invalid --dry-run --ignore-scripts --engine-strict --loglevel=error -- example-cli@2.0.0$' "$CALL_LOG"
+grep -q '^npm install -g --registry=https://registry.example.invalid --force false -f=true -fg --silent --dry-run --dry-run --ignore-scripts --engine-strict --no-force --loglevel=info -- example-cli@2.0.0$' "$CALL_LOG"
 grep -q '^npm install -g --registry=https://registry.example.invalid --force false -f=true -fg --silent -- example-cli@2.0.0$' "$CALL_LOG"
-if grep -- '--dry-run' "$CALL_LOG" | grep -q -- '--force'; then
-	echo "Expected engine preflight to ignore --force" >&2
+if grep 'bad-cli@2.0.0$' "$CALL_LOG" | grep -qv -- '--dry-run'; then
+	echo "Expected the engine check to skip bad-cli whatever the configuration says" >&2
 	exit 1
 fi
-if grep -- '--dry-run' "$CALL_LOG" | grep -Eq -- '(^| )-f(=| |g)|--silent'; then
-	echo "Expected engine preflight to remove short force and silent flags" >&2
+
+UPDATES_TEST_CASE
+
+run_test "node engine check never installs anything, whatever flags are configured" <<'UPDATES_TEST_CASE'
+write_ncu_stub '{"bad-cli":"2.0.0","good-cli":"2.0.0"}'
+# Read the arguments as npm does: the last flag wins, also over variables in any
+# mix of cases; some flags can be shortened; a flag that needs a value takes the
+# next argument, unless that is "--"; and what follows "--" is a package.
+# shellcheck disable=SC2016
+write_stub npm '
+echo "npm $*" >>"$CALL_LOG"
+[ "$1" = install ] || exit 0
+dry=false strict=false force=false level=notice prefix="" folder="" packages=()
+if env | grep -qi "^npm_config_force=true$"; then force=true; fi
+shift
+while [ "$#" -gt 0 ]; do
+	arg="$1" on=true off=false
+	shift
+	if [[ "$arg" =~ ^--+$ ]]; then
+		packages+=("$@")
+		break
+	fi
+	case "$arg" in --*=*) set -- "${arg#*=}" "$@"; arg="${arg%%=*}" ;; esac
+	case "$arg" in --no-*) arg="--${arg#--no-}" on=false off=true ;; -fC) force=true arg=--prefix ;; esac
+	case "$arg" in
+	--prefix | --cache | --logs-dir | --registry | --node-options | --loglevel)
+		if [ "$#" -gt 0 ] && ! [[ "$1" =~ ^--+$ ]]; then
+			case "$arg" in --loglevel) level="$1" ;; --prefix) prefix="$1" ;; --cache | --logs-dir) folder="$1" ;; esac
+			shift
+		fi
+		continue
+		;;
+	-*) case "${1:-}" in true) shift ;; false) on="$off"; shift ;; esac ;;
+	esac
+	case "$arg" in
+	--dry-run | --dry) dry="$on" ;;
+	--engine-strict) strict="$on" ;;
+	--force | -f | -fg) force="$on" ;;
+	--silent | -s) level=silent ;;
+	-*) ;;
+	*) packages+=("$arg") ;;
+	esac
+done
+[ "$level" != info ] || echo "npm info using npm@12.2.0" >&2
+# A dry run fails before the engine check when the prefix does not exist.
+[ "$prefix" != --dry-run ] || exit 254
+[ "$folder" != --dry-run ] || echo "wrote ./--dry-run" >>"$CALL_LOG"
+for package in "${packages[@]}"; do
+	if [ "$dry" = false ]; then
+		echo "installed $package" >>"$CALL_LOG"
+	elif [ "$package:$strict:$force" = "bad-cli@2.0.0:true:false" ]; then
+		[ "$level" = silent ] || echo "npm error code EBADENGINE" >&2
+		exit 1
+	fi
+done
+'
+config_home_node_any_flags="${tmp_dir}/home-node-any-flags"
+mkdir -p "$config_home_node_any_flags"
+export Npm_Config_Force=true
+while IFS= read -r flags; do
+	echo "NODE_NPM_INSTALL_FLAGS=${flags}" >"${config_home_node_any_flags}/.updatesrc"
+	: >"$CALL_LOG"
+	HOME="$config_home_node_any_flags" "$SCRIPT" --only node --no-emoji --no-color >/dev/null 2>&1 </dev/null
+	# Only the real install of the compatible package may install anything.
+	if [ "$(grep '^installed .*-cli@\|^wrote ' "$CALL_LOG")" != "installed good-cli@2.0.0" ]; then
+		echo "Expected one install, of good-cli, with NODE_NPM_INSTALL_FLAGS=${flags}:" >&2
+		cat "$CALL_LOG" >&2
+		exit 1
+	fi
+done <<'EOF'
+
+--prefix
+--registry
+--node-options --use-system-ca
+--no-dry-run --prefix
+--force --prefix
+-fC
+--logs-dir
+--cache --prefix
+--prefix --force --legacy-peer-deps
+--no-dry-run
+--no-dry
+--dry-run=false
+--dry-run false
+--no-ignore-scripts
+--no-engine-strict
+--force
+-f
+--silent
+--prefix --
+--registry --
+--prefix -- --dry-run
+--no-dry-run -- other
+EOF
+unset Npm_Config_Force
+# The check reads the configured flags as the install does.
+echo "NODE_NPM_INSTALL_FLAGS=--prefix --force --legacy-peer-deps" >"${config_home_node_any_flags}/.updatesrc"
+: >"$CALL_LOG"
+HOME="$config_home_node_any_flags" "$SCRIPT" --only node --no-emoji --no-color >/dev/null 2>&1
+grep -q -- '^npm install -g --prefix --force --legacy-peer-deps --dry-run --dry-run --ignore-scripts --engine-strict --no-force --loglevel=info -- bad-cli@2.0.0 good-cli@2.0.0$' "$CALL_LOG"
+
+UPDATES_TEST_CASE
+
+run_test "node checks all npm packages at once and installs them one by one" <<'UPDATES_TEST_CASE'
+write_ncu_stub '{"a-cli":"2.0.0","b-cli":"2.0.0","node":"24.1.0","node-gyp":"2.0.0","npm":"12.3.0","z-cli":"2.0.0"}'
+config_home_node_batch="${tmp_dir}/home-node-batch"
+mkdir -p "$config_home_node_batch"
+echo "NODE_NPM_INSTALL_FLAGS=--force --before=2030-01-01" >"${config_home_node_batch}/.updatesrc"
+# shellcheck disable=SC2016
+write_stub npm '
+case "$1" in install) echo "npm $*" >>"$CALL_LOG" ;; esac
+case " $* " in
+*" --dry-run "*) printf "\033[1mnpm\033[22m \033[36minfo\033[39m \033[94musing\033[39m npm@10.8.2\n" >&2 ;;
+*" --legacy-peer-deps "*) ;;
+*" b-cli@2.0.0 "*)
+	echo "npm error code ERESOLVE" >&2
 	exit 1
-fi
+	;;
+esac
+'
+: >"$CALL_LOG"
+out="$(HOME="$config_home_node_batch" "$SCRIPT" --only node --no-emoji --no-color 2>/dev/null)"
+grep -q '^==> node END (OK)' <<<"$out"
+# The packages after node or npm wait for the new one: npm checks both versions.
+# One package after npm needs a check of its own.
+diff - "$CALL_LOG" <<'EOF'
+ncu --help enginesNode
+ncu -g --enginesNode --jsonUpgraded --packageManager npm
+npm install -g --force --before=2030-01-01 --dry-run --dry-run --ignore-scripts --engine-strict --no-force --loglevel=info -- a-cli@2.0.0 b-cli@2.0.0 node@24.1.0
+npm install -g --force --before=2030-01-01 -- a-cli@2.0.0
+npm install -g --force --before=2030-01-01 -- b-cli@2.0.0
+npm install -g --force --before=2030-01-01 --legacy-peer-deps -- b-cli@2.0.0
+npm install -g --force --before=2030-01-01 -- node@24.1.0
+npm install -g --force --before=2030-01-01 --dry-run --dry-run --ignore-scripts --engine-strict --no-force --loglevel=info -- node-gyp@2.0.0 npm@12.3.0
+npm install -g --force --before=2030-01-01 -- node-gyp@2.0.0
+npm install -g --force --before=2030-01-01 -- npm@12.3.0
+npm install -g --force --before=2030-01-01 --dry-run --dry-run --ignore-scripts --engine-strict --no-force --loglevel=info -- z-cli@2.0.0
+npm install -g --force --before=2030-01-01 -- z-cli@2.0.0
+EOF
+# One package needs one check.
+write_ncu_stub '{"a-cli":"2.0.0"}'
+: >"$CALL_LOG"
+"$SCRIPT" --only node --no-emoji --no-color >/dev/null 2>&1
+[ "$(grep -c '^npm install ' "$CALL_LOG")" -eq 2 ]
+
+UPDATES_TEST_CASE
+
+run_test "node checks each npm package when one check for all is not clear" <<'UPDATES_TEST_CASE'
+write_ncu_stub '{"a-cli":"2.0.0","bad-cli":"2.0.0","z-cli":"2.0.0"}'
+# NPM_BATCH decides what the check for all three does. npm before 10.8.2 can pass
+# it with a package that it refuses alone.
+# shellcheck disable=SC2016
+write_stub npm '
+case "$1" in install) echo "npm $*" >>"$CALL_LOG" ;; esac
+case " $* " in
+*" --dry-run "*" a-cli@2.0.0 bad-cli@2.0.0 z-cli@2.0.0 "*)
+	case "$NPM_BATCH" in
+	refused) printf "npm info using npm@12.2.0\nnpm error code EBADENGINE\n" >&2; exit 1 ;;
+	refused-exit-0) printf "npm info using npm@12.2.0\nnpm error code EBADENGINE\n" >&2 ;;
+	failed) printf "npm info using npm@12.2.0\nnpm error code ERESOLVE\n" >&2; exit 1 ;;
+	old) printf "npm info using npm@10.8.1\nnpm info using npm@12.0.0\n" >&2 ;;
+	other-line) printf "npm http cache npm@12.0.0\nnpm info reusing npm@12.0.0\nnpm info using npm@10.8.1 npm@12.0.0\n" >&2 ;;
+	huge) echo "npm info using npm@99999999999999999999.0.0" >&2 ;;
+	silent) ;;
+	esac
+	;;
+*" --dry-run "*" bad-cli@2.0.0 "*)
+	printf "npm info using npm@12.2.0\nnpm error code EBADENGINE\n" >&2
+	exit 1
+	;;
+*" bad-cli@2.0.0 "*)
+	echo "npm error must not install" >&2
+	exit 1
+	;;
+esac
+'
+for batch in refused refused-exit-0 failed old other-line huge silent; do
+	: >"$CALL_LOG"
+	NPM_BATCH="$batch" "$SCRIPT" --json --only node --no-emoji --no-color >"${tmp_dir}/node-batch.jsonl" 2>"${tmp_dir}/node-batch.stderr"
+	[ "$(grep -c -- '--dry-run' "$CALL_LOG")" -eq 4 ]
+	grep -q '^npm install -g -- a-cli@2.0.0$' "$CALL_LOG"
+	grep -q '^npm install -g -- z-cli@2.0.0$' "$CALL_LOG"
+	if grep -q '^npm install -g -- bad-cli@2.0.0$' "$CALL_LOG" || grep -q 'npm error' "${tmp_dir}/node-batch.stderr"; then
+		echo "Expected bad-cli to be skipped without npm's own errors (${batch})" >&2
+		exit 1
+	fi
+	"$SYSTEM_PYTHON3" - "${tmp_dir}/node-batch.jsonl" <<'PY'
+import json, sys
+
+events = [json.loads(line) for line in open(sys.argv[1], encoding="utf-8")]
+warnings = [event["message"] for event in events if event["event"] in ("warn", "error")]
+assert warnings == ["node: skipping bad-cli@2.0.0 because it is incompatible with the active Node runtime"], warnings
+assert [event["status"] for event in events if event["event"] == "module_end"] == ["ok"]
+PY
+done
 
 UPDATES_TEST_CASE
 
@@ -2786,6 +2976,8 @@ case " $* " in
 *" --allow-scripts=opencode-ai,koffi "*)
 	;;
 *)
+	# A blocked script is not npm, whatever its command says.
+	echo "npm warn allow-scripts   koffi@2.0.0 (postinstall: npm install -g --allow-scripts=other)" >&2
 	echo "npm warn allow-scripts Run npm install -g --allow-scripts=opencode-ai,koffi to allow these scripts once" >&2
 	;;
 esac
@@ -2867,6 +3059,106 @@ if grep -q '^npm install -g --allow-scripts=' "$CALL_LOG"; then
 fi
 grep -q 'no allow-scripts list could be parsed' "$npm_allow_scripts_unparseable_stderr"
 grep -q 'npm warn allow-scripts install scripts need approval' "$npm_allow_scripts_unparseable_stderr"
+
+UPDATES_TEST_CASE
+
+run_test "node keeps the saved allow-scripts list when it retries" <<'UPDATES_TEST_CASE'
+write_ncu_stub '{"opencode-ai":"1.17.8"}'
+config_home_saved_scripts="${tmp_dir}/home-saved-scripts"
+mkdir -p "$config_home_saved_scripts"
+echo "NODE_NPM_INSTALL_FLAGS=--legacy-peer-deps" >"${config_home_saved_scripts}/.updatesrc"
+# shellcheck disable=SC2016
+write_stub npm '
+echo "npm $*" >>"$CALL_LOG"
+case " $* " in
+*" config get -g --legacy-peer-deps -- allow-scripts "*) printf "%b\n" "$NPM_SAVED"; exit "$NPM_CONFIG_RC" ;;
+*" --dry-run "* | *" --allow-scripts="*) ;;
+*) echo "npm warn install-scripts Run \`npm install -g --allow-scripts=koffi\` to allow these scripts once" >&2 ;;
+esac
+'
+# On the command line, the list replaces the saved one: npm would block scripts
+# that the user already approved. An unclear answer adds nothing.
+while IFS="|" read -r saved config_rc expected; do
+	# A semicolon stands for the || between versions.
+	saved="${saved//;/||}" expected="${expected//;/||}"
+	: >"$CALL_LOG"
+	NPM_SAVED="$saved" NPM_CONFIG_RC="$config_rc" HOME="$config_home_saved_scripts" "$SCRIPT" --only node --no-emoji --no-color >/dev/null 2>&1 </dev/null
+	grep -Fxq -- "npm install -g --allow-scripts=${expected} --legacy-peer-deps -- opencode-ai@1.17.8" "$CALL_LOG"
+done <<'EOF'
+esbuild,sharp@1.0.0|0|koffi,esbuild,sharp@1.0.0
+ @a/b , c.js,sharp@1.0.0;1.1.0-rc.1|0|koffi, @a/b , c.js,sharp@1.0.0;1.1.0-rc.1
+a&b,git+https://user:FAKETOKEN@example.invalid/x.git,github:a/b,../c,d@^1,e@latest,esbuild|0|koffi,esbuild
+.,..,.a,@.a/b,a.tgz,@a/b.tar,a.tar.gz,A.TGZ,a@1,a@1.x,a@1xSECRET,a@1.0.0+SECRET,a@1.0.0;2,a@*,esbuild|0|koffi,esbuild
+|0|koffi
+undefined|0|koffi
+esbuild|1|koffi
+a\nb|0|koffi
+a@1.0.0\n;\nb|0|koffi
+EOF
+
+# The saved list stays out of every message, also when the retry fails.
+# shellcheck disable=SC2016
+write_stub npm '
+echo "npm $*" >>"$CALL_LOG"
+case " $* " in
+*" config get "*) echo "esbuild,git+https://user:FAKETOKEN@example.invalid/x.git" ;;
+*" --dry-run "*) ;;
+*" --allow-scripts="*) echo "npm error code E500" >&2; exit "$NPM_RETRY_RC" ;;
+*) echo "npm warn install-scripts Run \`npm install -g --allow-scripts=koffi\` to allow these scripts once" >&2 ;;
+esac
+'
+for retry_rc in 0 1; do
+	: >"$CALL_LOG"
+	for format in --json --no-emoji; do
+		NPM_RETRY_RC="$retry_rc" HOME="$config_home_saved_scripts" "$SCRIPT" "$format" --log-level debug --log-file "${tmp_dir}/saved-scripts.log" --only node --no-color >"${tmp_dir}/saved-scripts.out" 2>"${tmp_dir}/saved-scripts.err" || [ "$retry_rc" -eq 1 ]
+		grep -Fq -- 'npm install -g --allow-scripts=koffi --legacy-peer-deps -- opencode-ai@1.17.8' "${tmp_dir}/saved-scripts.out"
+		if grep -n 'FAKETOKEN\|esbuild' "${tmp_dir}"/saved-scripts.{out,err,log}; then
+			echo "Expected no saved allow-scripts entry in any output (${format}, retry exits ${retry_rc})" >&2
+			exit 1
+		fi
+	done
+	# Other users can see a command line, and npm keeps it in its own log.
+	grep -Fxq -- 'npm install -g --allow-scripts=koffi,esbuild --legacy-peer-deps -- opencode-ai@1.17.8' "$CALL_LOG"
+	if grep -q FAKETOKEN "$CALL_LOG"; then
+		echo "Expected no saved URL on the command line" >&2
+		exit 1
+	fi
+done
+
+UPDATES_TEST_CASE
+
+run_test "node does not take an ignored npm setting for scripts that need approval" <<'UPDATES_TEST_CASE'
+write_ncu_stub '{"opencode-ai":"1.17.8"}'
+# npm 11.17 tags these lines allow-scripts, and later versions install-scripts.
+# shellcheck disable=SC2016
+write_stub npm '
+echo "npm $*" >>"$CALL_LOG"
+case " $* " in
+*" --dry-run "* | *" config "*) ;;
+*" --allow-scripts=opencode-ai"*) echo "npm warn ${NPM_TAG} .npmrc allow-scripts setting is being ignored because --allow-scripts was passed on the command line" >&2 ;;
+*) echo "npm warn ${NPM_TAG} Run \`npm install -g --allow-scripts=opencode-ai\` to allow these scripts once" >&2 ;;
+esac
+'
+npm_ignored_setting_stderr="${tmp_dir}/npm-ignored-setting-stderr.log"
+for tag in allow-scripts install-scripts; do
+	: >"$CALL_LOG"
+	NPM_TAG="$tag" "$SCRIPT" --only node --no-emoji --no-color >/dev/null 2>"$npm_ignored_setting_stderr"
+	grep -q '^npm install -g --allow-scripts=opencode-ai -- opencode-ai@1.17.8$' "$CALL_LOG"
+	grep -q 'setting is being ignored' "$npm_ignored_setting_stderr"
+	if grep -q 'needing approval' "$npm_ignored_setting_stderr"; then
+		echo "Expected no approval warning after a retry that worked (${tag})" >&2
+		exit 1
+	fi
+done
+# shellcheck disable=SC2016
+write_stub npm '
+case " $* " in
+*" --dry-run "*) ;;
+*) printf "\033[1mnpm\033[22m \033[33mwarn\033[39m \033[94minstall-scripts\033[39m   ignored-cli@1.0.0 (postinstall: echo this is ignored now)\n" >&2 ;;
+esac
+'
+"$SCRIPT" --only node --no-emoji --no-color >/dev/null 2>"$npm_ignored_setting_stderr"
+grep -q 'no allow-scripts list could be parsed' "$npm_ignored_setting_stderr"
 
 UPDATES_TEST_CASE
 

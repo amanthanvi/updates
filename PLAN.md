@@ -1,3 +1,11 @@
+# Change: one npm engine check for all packages
+
+- [x] One engine-strict dry run covers all candidates; anything but a clean result falls back to one check per package. The real installs stay as they were.
+- [x] Checked with npm 6 to 12 against a local registry. npm before 10.8.2 can accept packages together that it refuses alone, so it keeps the separate checks. Engine-strict on the real install was faster, but install scripts inherit it, and a refused install deletes a symlinked `node_modules`.
+- [x] Found on the way: a flag without its value turned the check into an install, a mixed-case `force` variable turned it off, and the install-scripts retry dropped the saved `allow-scripts` list and warned about a retry that had worked.
+
+---
+
 # Feature: an ending that says what happened
 
 - [x] Recap: versions changed per module, missing tools on one line, `not run` after `--strict` and Ctrl+C, and `macos` as a list only.

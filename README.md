@@ -129,7 +129,7 @@ Modules are auto-detected: if the underlying command isn’t installed, the modu
 - `repos`: pull Git repos under `~/GitRepos` (`aman-*-setup` by default; choose others with `REPOS_PATTERNS`; only clean tracked branches are pulled)
 - `linux`: upgrade Linux system packages (auto-detects `apt-get`/`dnf`/`yum`/`pacman`/`zypper`/`apk`)
 - `winget`: upgrade installed Windows packages/apps via `winget` (Windows only)
-- `node`: plan global npm upgrades via npm-check-updates, verify each candidate against the active Node runtime with npm's engine-strict dry-run, then install compatible candidates one at a time (initializes fnm first when available, with NVM fallback, on macOS/Linux)
+- `node`: plan global npm upgrades via npm-check-updates, verify the candidates against the active Node runtime with npm's engine-strict dry-run, then install compatible candidates one at a time (initializes fnm first when available, with NVM fallback, on macOS/Linux)
 - `bun`: upgrade Bun global packages everywhere; native Windows only self-updates the Bun CLI when it appears standalone-installed
 - `python`: upgrade global/user Python packages via a resolved launcher (`py -3`, `python`, then `python3`); externally-managed Bash environments use a guarded user-site path; packages installed with `pip install -e` are left alone; skipped while a virtual environment is active, unless you pass `--only python` to upgrade that environment
 - `uv`: update uv-managed tools everywhere; native Windows only self-updates uv when it appears standalone-installed

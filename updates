@@ -1168,12 +1168,26 @@ run_npm_global_install() {
 		return 0
 	fi
 
-	local failed=0
-	local package
+	local failed=0 NPM_ENGINES_CHECKED=0
+	local package member
+	local -a group=()
 	for package in "$@"; do
-		if ! run_npm_global_install_one "$package" "${npm_extra_flags[@]}"; then
-			failed=1
+		group+=("$package")
+		# The npm packages node and npm can replace the running ones, and npm checks
+		# both versions, so the packages after them wait for the new one.
+		[[ "$package" = node@* || "$package" = npm@* || "$package" = "${*: -1}" ]] || continue
+		# A clean check of the whole group saves one check for each package.
+		NPM_ENGINES_CHECKED=0
+		if [ "${#group[@]}" -gt 1 ]; then
+			npm_preflight_engines "${group[@]}" -- "${npm_extra_flags[@]}"
+			[ "$COMMAND_OUTCOME_REASON" != engines-compatible ] || NPM_ENGINES_CHECKED=1
 		fi
+		for member in "${group[@]}"; do
+			if ! run_npm_global_install_one "$member" "${npm_extra_flags[@]}"; then
+				failed=1
+			fi
+		done
+		group=()
 	done
 	return "$failed"
 }
@@ -1183,6 +1197,9 @@ run_npm_global_install_logged() {
 	shift
 
 	debug "+ npm install -g $*"
+	# The saved names join npm's own --allow-scripts here, after the last message
+	# that shows the command.
+	[ -z "$NPM_SAVED_SCRIPTS" ] || set -- "${1}${NPM_SAVED_SCRIPTS}" "${@:2}"
 	local COMMAND_PROGRESS_STYLE='command' status=0
 	if [ "$JSON" -eq 1 ]; then
 		command_logged "node: installing ${*: -1}" "$npm_err_log" stderr npm install -g "$@" 1>&2 || status=$?
@@ -1193,14 +1210,40 @@ run_npm_global_install_logged() {
 	return "$status"
 }
 
+# npm prints its suggestion last, below the commands of the blocked scripts, which
+# can contain anything.
 npm_allow_scripts_arg_from_log() {
 	local npm_err_log="$1"
-	sed -n 's/.*\(--allow-scripts=[^`[:space:]]*\).*/\1/p' "$npm_err_log" | head -n 1
+	sed -n 's/.*\(--allow-scripts=[^`[:space:]]*\).*/\1/p' "$npm_err_log" | tail -n 1
 }
 
+# npm 11.17 tags these lines allow-scripts, and later versions install-scripts.
+# With the same tag it says that it ignores a setting or one of its entries, which
+# is no script to approve.
 npm_allow_scripts_warning_in_log() {
 	local npm_err_log="$1"
-	grep -q 'npm warn allow-scripts' "$npm_err_log"
+	plain_output_lines "$npm_err_log" | awk '/npm warn (allow|install)-scripts / && !/npm warn [a-z]*-scripts (\.npmrc allow-scripts setting is being ignored|(CLI flag|\.npmrc): ignoring) / { found = 1 } END { exit !found }'
+}
+
+# Set NPM_SAVED_SCRIPTS to the entries of the saved allow-scripts list, each after
+# a comma. Other users can see a command line, and npm logs it, so leave out all
+# but package names and exact versions: a URL can contain a password. npm takes a
+# name that ends like an archive for a file.
+npm_read_saved_scripts() {
+	local saved="" entry name='[0-9A-Za-z][0-9A-Za-z._~-]*' version='[0-9]+[.][0-9]+[.][0-9]+(-[0-9A-Za-z.-]+)?'
+	local package="^ *(@${name}/)?${name}(@${version}( *[|][|] *${version})*)? *\$"
+	local archive='[.]([Tt][Gg][Zz]|[Tt][Aa][Rr]([.][Gg][Zz])?) *(@|$)'
+	local -a entries=()
+	NPM_SAVED_SCRIPTS=""
+	command_capture saved "node: reading the saved allow-scripts list" npm config get -g "$@" -- allow-scripts 2>/dev/null || return 0
+	case "$saved" in
+	undefined | *$'\n'*) return 0 ;;
+	esac
+	IFS=, read -r -a entries <<<"$saved"
+	for entry in "${entries[@]}"; do
+		[[ "$entry" =~ $package && ! "$entry" =~ $archive ]] && NPM_SAVED_SCRIPTS="${NPM_SAVED_SCRIPTS},${entry}"
+	done
+	return 0
 }
 
 npm_classify_install_outcome() {
@@ -1229,56 +1272,51 @@ npm_classify_install_outcome() {
 	command_outcome_set fail command-failed "npm install failed"
 }
 
-npm_preflight_candidate_engine() {
-	local package="$1"
+# Ask npm whether the packages before "--" support the active Node runtime. The
+# configured flags follow it.
+npm_preflight_engines() {
+	local -a packages=()
+	while [ "$1" != "--" ]; do
+		packages+=("$1")
+		shift
+	done
 	shift
 
-	local -a preflight_options=()
+	local -a check_options=()
 	local flag
-	local strip_boolean_value=0
-	local strip_loglevel_value=0
 	for flag in "$@"; do
-		if [ "$strip_boolean_value" -eq 1 ]; then
-			strip_boolean_value=0
-			case "$flag" in
-			0 | 1 | true | false) continue ;;
-			esac
-		fi
-		if [ "$strip_loglevel_value" -eq 1 ]; then
-			strip_loglevel_value=0
-			case "$flag" in
-			silent | error | warn | notice | http | verbose | silly) continue ;;
-			esac
-		fi
-		case "$flag" in
-		-f | -s | --force | --silent | --dry-run | --ignore-scripts | --engine-strict)
-			strip_boolean_value=1
-			continue
-			;;
-		--loglevel)
-			strip_loglevel_value=1
-			continue
-			;;
-		-f* | -s* | -[!-]*f* | -[!-]*s* | --force=* | --silent=* | --loglevel=* | --dry-run=* | --ignore-scripts=* | --engine-strict=* | --no-engine-strict) continue ;;
-		esac
-		preflight_options+=("$flag")
+		# npm takes everything after this for a package.
+		[[ "$flag" =~ ^--+$ ]] && break
+		check_options+=("$flag")
 	done
+	# npm ignores these without a value. Here, they would take the value below, and
+	# npm would fail on a folder that does not exist before it checks any engine.
+	while [[ "${check_options[*]: -1}" =~ ^(--(prefix|cache|logs-dir|userconfig|globalconfig)|-[^-]*C)$ ]]; do
+		unset "check_options[${#check_options[@]} - 1]"
+	done
+	# The last flag wins, also over npmrc files and variables, which npm reads in
+	# any mix of cases. A configured flag that lacks its value takes the next
+	# argument instead, so the first --dry-run is a spare: without it, this check
+	# could become an install.
+	check_options+=(--dry-run --dry-run --ignore-scripts --engine-strict --no-force --loglevel=info)
 
-	local npm_log_dir="" npm_err_log=""
-	command_temp_dir npm_log_dir || {
-		command_outcome_set ok command-succeeded ""
-		return 0
-	}
+	command_outcome_set ok command-succeeded ""
+	local npm_log_dir="" npm_err_log="" npm_version="" status=0 label="${packages[0]}"
+	[ "${#packages[@]}" -eq 1 ] || label="${#packages[@]} packages"
+	command_temp_dir npm_log_dir || return 0
 
 	npm_err_log="$npm_log_dir/stderr"
-	debug "+ npm install -g ${preflight_options[*]} --dry-run --ignore-scripts --engine-strict --loglevel=error -- ${package}"
-	npm_config_force=false npm_config_engine_strict=true npm_config_loglevel=error \
-		NPM_CONFIG_FORCE=false NPM_CONFIG_ENGINE_STRICT=true NPM_CONFIG_LOGLEVEL=error \
-		command_execute "node: checking engine compatibility for ${package}" npm install -g "${preflight_options[@]}" --dry-run --ignore-scripts --engine-strict --loglevel=error -- "$package" >/dev/null 2>"$npm_err_log"
+	debug "+ npm install -g ${check_options[*]} -- ${packages[*]}"
+	command_execute "node: checking engine compatibility for ${label}" npm install -g "${check_options[@]}" -- "${packages[@]}" >/dev/null 2>"$npm_err_log" || status=$?
+	# At this log level, npm says which version it is.
+	npm_version="$(plain_output_lines "$npm_err_log" | sed -n 's/^npm info using npm@//p' | head -n 1)"
 	if grep -q 'EBADENGINE' "$npm_err_log"; then
 		command_outcome_set skip incompatible-engine "package is incompatible with the active Node runtime"
-	else
-		command_outcome_set ok command-succeeded ""
+	elif [ "$status" -eq 0 ] && [[ "$npm_version" =~ ^[0-9]{1,9}\.[0-9]{1,9}\.[0-9]{1,9}$ ]] && ! semver_lt "$npm_version" 10.8.2; then
+		# Older versions can accept packages together that they refuse alone: they
+		# prefer an incompatible latest version of a dependency, unless another
+		# package in the list already provides a compatible one.
+		command_outcome_set ok engines-compatible ""
 	fi
 	command_remove_temp "$npm_log_dir"
 }
@@ -1288,14 +1326,17 @@ run_npm_global_install_one() {
 	shift
 
 	local -a install_options=("$@")
-	npm_preflight_candidate_engine "$package" "${install_options[@]}"
-	if [ "$COMMAND_OUTCOME_STATUS:$COMMAND_OUTCOME_REASON" = "skip:incompatible-engine" ]; then
-		warn "node: skipping ${package} because it is incompatible with the active Node runtime"
-		return 0
+	if [ "$NPM_ENGINES_CHECKED" -eq 0 ]; then
+		npm_preflight_engines "$package" -- "${install_options[@]}"
+		if [ "$COMMAND_OUTCOME_STATUS:$COMMAND_OUTCOME_REASON" = "skip:incompatible-engine" ]; then
+			warn "node: skipping ${package} because it is incompatible with the active Node runtime"
+			return 0
+		fi
 	fi
 
 	local peer_retried=0
 	local scripts_retried=0
+	local NPM_SAVED_SCRIPTS=""
 
 	while :; do
 		local npm_log_dir="" npm_err_log=""
@@ -1347,6 +1388,9 @@ run_npm_global_install_one() {
 			fi
 			warn "node: npm install scripts need approval for ${package}; retrying once with npm-provided allow-scripts list"
 			command_remove_temp "$npm_log_dir"
+			# On the command line, the list replaces the saved one, and npm would
+			# block scripts that the user already approved.
+			npm_read_saved_scripts "${install_options[@]}"
 			install_options=("$COMMAND_OUTCOME_RETRY_ARG" "${install_options[@]}")
 			scripts_retried=1
 			;;

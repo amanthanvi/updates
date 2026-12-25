@@ -995,10 +995,12 @@ function Invoke-LoggedProcess {
         [string[]]$ArgumentList = @(),
         [string]$WorkingDirectory = $script:InstallRoot,
         [switch]$Capture,
-        [switch]$NoInput
+        [switch]$NoInput,
+        [string]$Unlogged
     )
 
     $commandText = Format-Command (@($FilePath) + $ArgumentList)
+    if ($Unlogged) { $commandText = $commandText.Replace($Unlogged, '') }
     Write-DebugLine ("+ {0}" -f $commandText)
     if ($script:DryRun) {
         Write-LogLine ("DRY RUN: {0}" -f $commandText)
@@ -1154,8 +1156,10 @@ function Get-NpmAllowScriptsArgument {
         [string]$Output
     )
 
-    $match = [regex]::Match($Output, '--allow-scripts=[^`\s]+')
-    if ($match.Success) {
+    # npm prints its suggestion last, below the commands of the blocked scripts,
+    # which can contain anything.
+    $match = @([regex]::Matches($Output, '--allow-scripts=[^`\s]+')) | Select-Object -Last 1
+    if ($match) {
         return $match.Value
     }
     return ''
@@ -1167,7 +1171,32 @@ function Test-NpmAllowScriptsWarning {
         [string]$Output
     )
 
-    return ($Output -match 'npm warn allow-scripts')
+    # npm 11.17 tags these lines allow-scripts, and later versions install-scripts.
+    # With the same tag it says that it ignores a setting or one of its entries,
+    # which is no script to approve.
+    return (@($Output -replace '\x1b\[[0-9;]*m', '' -split '\r?\n' | Where-Object { $_ -match 'npm warn (allow|install)-scripts (?!\.npmrc allow-scripts setting is being ignored |(CLI flag|\.npmrc): ignoring )' }).Count -gt 0)
+}
+
+# The entries of the saved allow-scripts list, each after a comma. Other users can
+# see a command line, and npm logs it, so leave out all but package names and exact
+# versions: a URL can contain a password, and cmd.exe acts on some characters. npm
+# takes a name that ends like an archive for a file.
+function Get-NpmSavedScripts {
+    param(
+        [Parameter(Mandatory = $true)]
+        [string]$Npm,
+        [AllowEmptyCollection()]
+        [string[]]$Options = @()
+    )
+
+    $saved = Invoke-CapturedProcess -FilePath $Npm -ArgumentList (@('config', 'get', '-g') + $Options + @('--', 'allow-scripts'))
+    $list = $saved.Stdout -replace '\r?\n\z', ''
+    if ($saved.ExitCode -ne 0 -or $list -eq 'undefined' -or $list -match '[\r\n]') { return '' }
+    $name = '[0-9A-Za-z][0-9A-Za-z._~-]*'
+    $version = '[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?'
+    $package = "^(?!.*\.(tgz|tar|tar\.gz)(@|\z))(@$name/)?$name(@$version( *\|\| *$version)*)?\z"
+    # An argument with spaces is quoted, and cmd.exe would act on a bare ||.
+    return -join @($list -split ',' | ForEach-Object { $_.Trim(' ') } | Where-Object { $_ -match $package } | ForEach-Object { ',' + ($_ -replace ' *\|\| *', ' || ') })
 }
 
 function ConvertTo-CommandOutcome {
@@ -1211,78 +1240,40 @@ function Resolve-NpmInstallOutcome {
     return (ConvertTo-CommandOutcome -Status fail -Reason command-failed -Message 'npm install failed')
 }
 
+# Ask npm whether these packages support the active Node runtime.
 function Test-NpmCandidateEngine {
     param(
         [Parameter(Mandatory = $true)]
         [string]$Npm,
         [Parameter(Mandatory = $true)]
-        [string]$Package,
+        [string[]]$Packages,
         [AllowEmptyCollection()]
         [string[]]$Options = @()
     )
 
-    $preflightOptionList = [System.Collections.Generic.List[string]]::new()
-    for ($index = 0; $index -lt $Options.Count; $index++) {
-        $option = $Options[$index]
-        if ($option -eq '--loglevel') {
-            if ($index + 1 -lt $Options.Count -and $Options[$index + 1] -match '^(?:silent|error|warn|notice|http|verbose|silly)$') {
-                $index++
-            }
-            continue
-        }
-        if ($option -in @('-f', '-s', '--force', '--silent', '--dry-run', '--ignore-scripts', '--engine-strict')) {
-            if ($index + 1 -lt $Options.Count -and $Options[$index + 1] -match '^(?:0|1|true|false)$') {
-                $index++
-            }
-            continue
-        }
-        if (
-            $option -match '^-[^-]*[fs]' -or
-            $option -like '--force=*' -or
-            $option -like '--silent=*' -or
-            $option -like '--loglevel=*' -or
-            $option -like '--dry-run=*' -or
-            $option -like '--ignore-scripts=*' -or
-            $option -like '--engine-strict=*' -or
-            $option -eq '--no-engine-strict'
-        ) {
-            continue
-        }
-        $preflightOptionList.Add($option)
+    # npm takes everything after "--" for a package.
+    $checkOptions = @(foreach ($option in $Options) { if ($option -match '^--+$') { break }; $option })
+    # npm ignores these without a value. Here, they would take the value below, and
+    # npm would fail on a folder that does not exist before it checks any engine.
+    while ($checkOptions.Count -gt 0 -and $checkOptions[-1] -cmatch '^(--(prefix|cache|logs-dir|userconfig|globalconfig)|-[^-]*C)\z') {
+        $checkOptions = @($checkOptions | Select-Object -SkipLast 1)
     }
-    $preflightOptions = @($preflightOptionList)
-    $preflightOptions += @('--dry-run', '--ignore-scripts', '--engine-strict', '--loglevel=error')
-    $preflightArgs = New-NpmInstallArguments -Options $preflightOptions -Packages @($Package)
-    $forceWasSet = Test-Path Env:NPM_CONFIG_FORCE
-    $engineStrictWasSet = Test-Path Env:NPM_CONFIG_ENGINE_STRICT
-    $loglevelWasSet = Test-Path Env:NPM_CONFIG_LOGLEVEL
-    $previousForce = $env:NPM_CONFIG_FORCE
-    $previousEngineStrict = $env:NPM_CONFIG_ENGINE_STRICT
-    $previousLoglevel = $env:NPM_CONFIG_LOGLEVEL
-    try {
-        $env:NPM_CONFIG_FORCE = 'false'
-        $env:NPM_CONFIG_ENGINE_STRICT = 'true'
-        $env:NPM_CONFIG_LOGLEVEL = 'error'
-        $result = Invoke-LoggedProcess -FilePath $Npm -ArgumentList $preflightArgs -Capture
-    } finally {
-        if ($forceWasSet) {
-            $env:NPM_CONFIG_FORCE = $previousForce
-        } else {
-            Remove-Item Env:NPM_CONFIG_FORCE -ErrorAction SilentlyContinue
-        }
-        if ($engineStrictWasSet) {
-            $env:NPM_CONFIG_ENGINE_STRICT = $previousEngineStrict
-        } else {
-            Remove-Item Env:NPM_CONFIG_ENGINE_STRICT -ErrorAction SilentlyContinue
-        }
-        if ($loglevelWasSet) {
-            $env:NPM_CONFIG_LOGLEVEL = $previousLoglevel
-        } else {
-            Remove-Item Env:NPM_CONFIG_LOGLEVEL -ErrorAction SilentlyContinue
-        }
-    }
+    # The last flag wins, also over npmrc files and variables. A configured flag
+    # that lacks its value takes the next argument instead, so the first --dry-run
+    # is a spare: without it, this check could become an install.
+    $checkOptions += @('--dry-run', '--dry-run', '--ignore-scripts', '--engine-strict', '--no-force', '--loglevel=info')
+    $checkArgs = New-NpmInstallArguments -Options $checkOptions -Packages $Packages
+    $result = Invoke-LoggedProcess -FilePath $Npm -ArgumentList $checkArgs -Capture
     if ($result.Output -match 'EBADENGINE') {
         return (ConvertTo-CommandOutcome -Status skip -Reason incompatible-engine -Message 'package is incompatible with the active Node runtime')
+    }
+    # At this log level, npm says which version it is. Before 10.8.2, it can accept
+    # packages together that it refuses alone: it prefers an incompatible latest
+    # version of a dependency, unless another package in the list already provides
+    # a compatible one.
+    $version = [regex]::Match(($result.Output -replace '\x1b\[[0-9;]*m', ''), '(?m)^npm info using npm@(.*?)\r?$').Groups[1].Value
+    if ($result.ExitCode -eq 0 -and $version -match '^[0-9]{1,9}\.[0-9]{1,9}\.[0-9]{1,9}\z' -and [version]$version -ge [version]'10.8.2') {
+        return (ConvertTo-CommandOutcome -Status ok -Reason engines-compatible -Message '')
     }
     return (ConvertTo-CommandOutcome -Status ok -Reason command-succeeded -Message '')
 }
@@ -1294,21 +1285,25 @@ function Invoke-NpmGlobalInstallOne {
         [Parameter(Mandatory = $true)]
         [string]$Package,
         [AllowEmptyCollection()]
-        [string[]]$InitialOptions = @()
+        [string[]]$InitialOptions = @(),
+        [switch]$EnginesChecked
     )
 
     $options = @($InitialOptions)
-    $preflightOutcome = Test-NpmCandidateEngine -Npm $Npm -Package $Package -Options $options
-    if ($preflightOutcome.Status -eq 'skip' -and $preflightOutcome.Reason -eq 'incompatible-engine') {
-        Write-WarnLine ("node: skipping {0} because it is incompatible with the active Node runtime" -f $Package)
-        return 0
+    if (-not $EnginesChecked) {
+        $preflightOutcome = Test-NpmCandidateEngine -Npm $Npm -Packages @($Package) -Options $options
+        if ($preflightOutcome.Status -eq 'skip' -and $preflightOutcome.Reason -eq 'incompatible-engine') {
+            Write-WarnLine ("node: skipping {0} because it is incompatible with the active Node runtime" -f $Package)
+            return 0
+        }
     }
 
     $peerRetried = $false
     $scriptsRetried = $false
+    $savedScripts = ''
     while ($true) {
         $installArgs = New-NpmInstallArguments -Options $options -Packages @($Package)
-        $result = Invoke-LoggedProcess -FilePath $Npm -ArgumentList $installArgs -Capture
+        $result = Invoke-LoggedProcess -FilePath $Npm -ArgumentList $installArgs -Capture -Unlogged $savedScripts
         $outcome = Resolve-NpmInstallOutcome -Result $result
 
         if ($outcome.Status -eq 'ok') {
@@ -1338,7 +1333,10 @@ function Invoke-NpmGlobalInstallOne {
                 return 0
             }
             Write-WarnLine ("node: npm install scripts need approval for {0}; retrying once with npm-provided allow-scripts list" -f $Package)
-            $options = @($outcome.RetryArgument) + @($options)
+            # On the command line, the list replaces the saved one, and npm would
+            # block scripts that the user already approved.
+            $savedScripts = Get-NpmSavedScripts -Npm $Npm -Options $options
+            $options = @($outcome.RetryArgument + $savedScripts) + @($options)
             $scriptsRetried = $true
             continue
         }
@@ -1363,10 +1361,22 @@ function Invoke-NpmGlobalInstall {
 
     $extraFlags = @(Get-NpmInstallExtraFlags)
     $failed = $false
+    $group = @()
     foreach ($package in $Packages) {
-        if ((Invoke-NpmGlobalInstallOne -Npm $Npm -Package $package -InitialOptions $extraFlags) -ne 0) {
-            $failed = $true
+        $group += $package
+        # The npm packages node and npm can replace the running ones, and npm checks
+        # both versions, so the packages after them wait for the new one.
+        if ($package -notlike 'node@*' -and $package -notlike 'npm@*' -and $package -ne $Packages[-1]) {
+            continue
         }
+        # A clean check of the whole group saves one check for each package.
+        $enginesChecked = $group.Count -gt 1 -and (Test-NpmCandidateEngine -Npm $Npm -Packages $group -Options $extraFlags).Reason -eq 'engines-compatible'
+        foreach ($member in $group) {
+            if ((Invoke-NpmGlobalInstallOne -Npm $Npm -Package $member -InitialOptions $extraFlags -EnginesChecked:$enginesChecked) -ne 0) {
+                $failed = $true
+            }
+        }
+        $group = @()
     }
     if ($failed) {
         return 1

@@ -44,6 +44,32 @@ function Invoke-WithTempInstall {
     }
 }
 
+# Run $Body with the payload's functions loaded and $Npm in npm's place. $Npm gets
+# the joined arguments and returns an exit code and stderr, or stdout for npm
+# config. $script:NpmCalls keeps the calls, and $script:NpmMessages what was said.
+function Invoke-WithFakeNpm {
+    param([scriptblock]$Npm, [scriptblock]$Body)
+
+    . (Resolve-RepoWindowsPayloadSource -RepoRoot $repoRoot)
+    $script:LogLevelNum = 0
+    $script:NpmCalls = [System.Collections.Generic.List[string]]::new()
+    $script:NpmMessages = [System.Collections.Generic.List[string]]::new()
+    $script:NpmDebugLines = [System.Collections.Generic.List[string]]::new()
+    $script:NpmReply = $Npm
+    function Write-DebugLine { param([string]$Message) $script:NpmDebugLines.Add($Message) }
+    function Write-WarnLine { param([string]$Message) $script:NpmMessages.Add($Message) }
+    function Write-ErrorLine { param([string]$Message) $script:NpmMessages.Add($Message) }
+    function Invoke-CapturedProcess {
+        param([string]$FilePath, [string[]]$ArgumentList)
+        $script:NpmCalls.Add($ArgumentList -join ' ')
+        $code, $text = & $script:NpmReply ($ArgumentList -join ' ')
+        $stdout = if ($ArgumentList[0] -eq 'config') { [string]$text } else { '' }
+        $stderr = if ($ArgumentList[0] -eq 'config') { '' } else { [string]$text }
+        return [pscustomobject]@{ ExitCode = $code; Stdout = $stdout; Stderr = $stderr; Output = $stdout + $stderr }
+    }
+    . $Body
+}
+
 function New-MatchedVersionedPayload {
     param([string]$InstallRoot, [string]$Version)
     $payload = Get-Content -LiteralPath (Resolve-RepoWindowsPayloadSource -RepoRoot $repoRoot) -Raw
@@ -897,14 +923,7 @@ if (Should-RunTest 'native payload rejects an engine-incompatible candidate retu
             )
             Write-CmdStub -Path (Join-Path $stubDir 'npm.cmd') -Lines @(
                 'echo npm %*>>"%NODE_MARKER%"',
-                'echo %* | "%SystemRoot%\System32\findstr.exe" /C:"--dry-run" >nul',
-                'if not errorlevel 1 if not "%NPM_CONFIG_FORCE%"=="false" exit /b 1',
-                'if not errorlevel 1 if not "%NPM_CONFIG_ENGINE_STRICT%"=="true" exit /b 1',
-                'if not errorlevel 1 if not "%NPM_CONFIG_LOGLEVEL%"=="error" exit /b 1',
-                'if errorlevel 1 if defined NPM_CONFIG_FORCE exit /b 1',
-                'if errorlevel 1 if defined NPM_CONFIG_ENGINE_STRICT exit /b 1',
-                'if errorlevel 1 if defined NPM_CONFIG_LOGLEVEL exit /b 1',
-                'echo %* | "%SystemRoot%\System32\findstr.exe" /C:"--dry-run --ignore-scripts --engine-strict --loglevel=error -- npm@12.0.1" >nul',
+                'echo %* | "%SystemRoot%\System32\findstr.exe" /C:"--dry-run --dry-run --ignore-scripts --engine-strict --no-force --loglevel=info -- npm@12.0.1" >nul',
                 'if not errorlevel 1 (',
                 '  echo npm error code EBADENGINE 1>&2',
                 '  exit /b 1',
@@ -933,10 +952,158 @@ if (Should-RunTest 'native payload rejects an engine-incompatible candidate retu
 
             Assert-Equal -Expected 0 -Actual $result.ExitCode -Message 'engine-incompatible ncu candidate should warn and skip'
             $marker = Get-Content -LiteralPath $markerPath -Raw
-            Assert-Match -Text $marker -Pattern '(?im)^npm install -g --registry=https://registry\.example\.invalid --dry-run --ignore-scripts --engine-strict --loglevel=error -- npm@12\.0\.1\r?$' -Message 'candidate should receive a diagnostic engine-strict preflight without force'
+            Assert-Match -Text $marker -Pattern '(?im)^npm install -g --registry=https://registry\.example\.invalid --force false -f=true -fg --silent --dry-run --dry-run --ignore-scripts --engine-strict --no-force --loglevel=info -- npm@12\.0\.1\r?$' -Message 'candidate should receive a diagnostic engine-strict preflight without force'
             Assert-Equal -Expected 1 -Actual ([regex]::Matches($marker, '(?im)^npm .*npm@12\.0\.1\r?$').Count) -Message 'engine-incompatible candidate should only receive the preflight'
             Assert-Match -Text $marker -Pattern '(?im)^npm install -g --registry=https://registry\.example\.invalid --force false -f=true -fg --silent -- example-cli@2\.0\.0\r?$' -Message 'later compatible package should retain configured install flags'
             Assert-Match -Text $result.Output -Pattern 'skipping npm@12\.0\.1 because it is incompatible with the active Node runtime' -Message 'engine skip should be actionable'
+        }
+    }
+}
+
+if (Should-RunTest 'native node engine check keeps its own flags last, whatever flags are configured') {
+    Invoke-TestCase 'native node engine check keeps its own flags last, whatever flags are configured' {
+        Invoke-WithFakeNpm -Npm { 0 } -Body {
+            # A flag that lacks its value takes the first --dry-run, except for paths,
+            # which npm ignores then; and npm takes
+            # what follows "--" for a package. The Bash tests check what npm makes
+            # of such lists.
+            $lists = [ordered]@{
+                '--prefix'                             = ''
+                '--force -C'                           = '--force '
+                '-fC'                                  = ''
+                '--logs-dir'                           = ''
+                '--cache --prefix'                     = ''
+                '--registry'                           = '--registry '
+                '--node-options --use-system-ca'       = '--node-options --use-system-ca '
+                '--prefix --force --legacy-peer-deps'  = '--prefix --force --legacy-peer-deps '
+                '--no-dry-run'                         = '--no-dry-run '
+                '--registry --'                        = '--registry '
+                '--prefix -- --dry-run'                = ''
+                '--- other'                            = ''
+            }
+            foreach ($flags in $lists.Keys) {
+                $script:NpmCalls.Clear()
+                $script:NodeNpmInstallFlags = $flags
+                Assert-Equal -Expected 0 -Actual (Invoke-NpmGlobalInstall -Npm 'npm' -Packages @('example-cli@2.0.0')) -Message 'the install should succeed'
+                Assert-Equal -Expected "install -g $($lists[$flags])--dry-run --dry-run --ignore-scripts --engine-strict --no-force --loglevel=info -- example-cli@2.0.0|install -g $flags -- example-cli@2.0.0" -Actual ($script:NpmCalls -join '|') -Message 'the check must stay a dry run'
+            }
+        }
+    }
+}
+
+if (Should-RunTest 'native node checks all npm packages at once and installs them one by one') {
+    Invoke-TestCase 'native node checks all npm packages at once and installs them one by one' {
+        $check = 'install -g --force --before=2030-01-01 --dry-run --dry-run --ignore-scripts --engine-strict --no-force --loglevel=info --'
+        $install = 'install -g --force --before=2030-01-01'
+        Invoke-WithFakeNpm -Npm {
+            param($Arguments)
+            if ($Arguments -match '--dry-run') { return @(0, "`e[1mnpm`e[22m `e[36minfo`e[39m `e[94musing`e[39m npm@10.8.2`r`n") }
+            if ($Arguments -match ' b-cli@' -and $Arguments -notmatch '--legacy-peer-deps') { return @(1, "npm error code ERESOLVE`n") }
+            return 0
+        } -Body {
+            $script:NodeNpmInstallFlags = '--force --before=2030-01-01'
+            Assert-Equal -Expected 0 -Actual (Invoke-NpmGlobalInstall -Npm 'npm' -Packages @('a-cli@2.0.0', 'b-cli@2.0.0', 'node@24.1.0', 'node-gyp@2.0.0', 'npm@12.3.0', 'z-cli@2.0.0')) -Message 'the installs should succeed'
+            # The packages after node or npm wait for the new one: npm checks both
+            # versions. One package after npm needs a check of its own.
+            Assert-Equal -Actual ($script:NpmCalls -join '|') -Message 'npm calls' -Expected (@(
+                    "$check a-cli@2.0.0 b-cli@2.0.0 node@24.1.0"
+                    "$install -- a-cli@2.0.0"
+                    "$install -- b-cli@2.0.0"
+                    "$install --legacy-peer-deps -- b-cli@2.0.0"
+                    "$install -- node@24.1.0"
+                    "$check node-gyp@2.0.0 npm@12.3.0"
+                    "$install -- node-gyp@2.0.0"
+                    "$install -- npm@12.3.0"
+                    "$check z-cli@2.0.0"
+                    "$install -- z-cli@2.0.0"
+                ) -join '|')
+            # One package needs one check.
+            $script:NpmCalls.Clear()
+            $null = Invoke-NpmGlobalInstall -Npm 'npm' -Packages @('a-cli@2.0.0')
+            Assert-Equal -Expected "$check a-cli@2.0.0|$install -- a-cli@2.0.0" -Actual ($script:NpmCalls -join '|') -Message 'one package'
+        }
+    }
+}
+
+if (Should-RunTest 'native node checks each npm package when one check for all is not clear') {
+    Invoke-TestCase 'native node checks each npm package when one check for all is not clear' {
+        Invoke-WithFakeNpm -Npm {
+            param($Arguments)
+            if ($Arguments -match '--dry-run.* a-cli@2\.0\.0 bad-cli@2\.0\.0 z-cli@2\.0\.0$') { return $script:NpmBatch }
+            if ($Arguments -match '--dry-run.* bad-cli@') { return @(1, "npm info using npm@12.2.0`nnpm error code EBADENGINE`n") }
+            return 0
+        } -Body {
+            foreach ($script:NpmBatch in @(
+                    @(1, "npm info using npm@12.2.0`nnpm error code EBADENGINE`n"),
+                    @(0, "npm info using npm@12.2.0`nnpm error code EBADENGINE`n"),
+                    @(1, "npm info using npm@12.2.0`nnpm error code ERESOLVE`n"),
+                    @(0, "npm info using npm@10.8.1`nnpm info using npm@12.0.0`n"),
+                    @(0, "npm http cache npm@12.0.0`nnpm info reusing npm@12.0.0`nnpm info using npm@10.8.1 npm@12.0.0`n"),
+                    @(0, "npm info using npm@99999999999999999999.0.0`n"),
+                    @(0, '')
+                )) {
+                $script:NpmCalls.Clear()
+                $script:NpmMessages.Clear()
+                Assert-Equal -Expected 0 -Actual (Invoke-NpmGlobalInstall -Npm 'npm' -Packages @('a-cli@2.0.0', 'bad-cli@2.0.0', 'z-cli@2.0.0')) -Message 'a skipped package is not a failure'
+                Assert-Equal -Expected 4 -Actual @($script:NpmCalls | Where-Object { $_ -match '--dry-run' }).Count -Message 'every package should get its own check'
+                Assert-Equal -Expected 'install -g -- a-cli@2.0.0|install -g -- z-cli@2.0.0' -Actual (@($script:NpmCalls | Where-Object { $_ -notmatch '--dry-run' }) -join '|') -Message 'only compatible packages should be installed'
+                Assert-Equal -Expected 'node: skipping bad-cli@2.0.0 because it is incompatible with the active Node runtime' -Actual ($script:NpmMessages -join '|') -Message 'the skip should be reported once'
+            }
+        }
+    }
+}
+
+if (Should-RunTest 'native node keeps the saved allow-scripts list when it retries') {
+    Invoke-TestCase 'native node keeps the saved allow-scripts list when it retries' {
+        Invoke-WithFakeNpm -Npm {
+            param($Arguments)
+            if ($Arguments -eq 'config get -g --legacy-peer-deps -- allow-scripts') { return $script:NpmSaved }
+            if ($Arguments -match '--dry-run|--allow-scripts=') { return 0 }
+            # A blocked script is not npm, whatever its command says.
+            return @(0, "npm warn install-scripts   koffi@2.0.0 (postinstall: npm install -g --allow-scripts=other)`nnpm warn install-scripts Run ``npm install -g --allow-scripts=koffi`` to allow these scripts once`n")
+        } -Body {
+            # On the command line, the list replaces the saved one: npm would block
+            # scripts that the user already approved. An unclear answer adds nothing.
+            $script:NodeNpmInstallFlags = '--legacy-peer-deps'
+            foreach ($case in @(
+                    @(@(0, "esbuild,sharp@1.0.0`n"), 'koffi,esbuild,sharp@1.0.0'),
+                    @(@(0, " @a/b , c.js,sharp@1.0.0||1.1.0-rc.1`n"), 'koffi,@a/b,c.js,sharp@1.0.0 || 1.1.0-rc.1'),
+                    @(@(0, ".,..,.a,@.a/b,a.tgz,@a/b.tar,a.tar.gz,A.TGZ,a@1,a@1.x,a@1xSECRET,a@1.0.0+SECRET,a@1.0.0||2,a@*,esbuild`n"), 'koffi,esbuild'),
+                    @(@(0, "a|b,a&b,a%b,c@1|2,git+https://user:FAKETOKEN@example.invalid/x.git,github:a/b,..\c,d@^1,e@latest,esbuild`n"), 'koffi,esbuild'),
+                    @(@(0, "`n"), 'koffi'),
+                    @(@(0, "undefined`n"), 'koffi'),
+                    @(@(1, "esbuild`n"), 'koffi'),
+                    @(@(0, "a`nb`n"), 'koffi'),
+                    @(@(0, "a@1.0.0`n||`n1.1.0`n"), 'koffi')
+                )) {
+                $script:NpmSaved = $case[0]
+                $script:NpmCalls.Clear()
+                Assert-Equal -Expected 0 -Actual (Invoke-NpmGlobalInstall -Npm 'npm' -Packages @('opencode-ai@1.17.8')) -Message 'the retry should succeed'
+                Assert-Equal -Expected "install -g --allow-scripts=$($case[1]) --legacy-peer-deps -- opencode-ai@1.17.8" -Actual $script:NpmCalls[-1] -Message 'the retry should name the saved packages too'
+                Assert-NotMatch -Text (($script:NpmMessages + $script:NpmDebugLines) -join '|') -Pattern 'FAKETOKEN|SECRET|esbuild|sharp|c\.js|@a/b' -Message 'the saved list should stay out of every message'
+                Assert-Match -Text ($script:NpmDebugLines[-1]) -Pattern 'install -g "?--allow-scripts=koffi"? --legacy-peer-deps -- opencode-ai@1\.17\.8$' -Message 'the retry should be logged'
+            }
+        }
+    }
+}
+
+if (Should-RunTest 'native node does not take an ignored npm setting for scripts that need approval') {
+    Invoke-TestCase 'native node does not take an ignored npm setting for scripts that need approval' {
+        # npm 11.17 tags these lines allow-scripts, and later versions install-scripts.
+        foreach ($script:NpmTag in @('allow-scripts', 'install-scripts')) {
+            Invoke-WithFakeNpm -Npm {
+                param($Arguments)
+                if ($Arguments -match '--dry-run|^config ') { return 0 }
+                if ($Arguments -match '--allow-scripts=opencode-ai') { return @(0, "npm warn $script:NpmTag .npmrc allow-scripts setting is being ignored because --allow-scripts was passed on the command line`n") }
+                return @(0, "npm warn $script:NpmTag Run ``npm install -g --allow-scripts=opencode-ai`` to allow these scripts once`n")
+            } -Body {
+                Assert-Equal -Expected 0 -Actual (Invoke-NpmGlobalInstall -Npm 'npm' -Packages @('opencode-ai@1.17.8')) -Message 'the retry should succeed'
+                Assert-Equal -Expected 'node: npm install scripts need approval for opencode-ai@1.17.8; retrying once with npm-provided allow-scripts list' -Actual ($script:NpmMessages -join '|') -Message 'a retry that worked needs no approval warning'
+            }
+        }
+        Invoke-WithFakeNpm -Npm { param($Arguments) if ($Arguments -match '--dry-run') { 0 } else { @(0, "`e[1mnpm`e[22m `e[33mwarn`e[39m `e[94minstall-scripts`e[39m   ignored-cli@1.0.0 (postinstall: echo this is ignored now)`n") } } -Body {
+            $null = Invoke-NpmGlobalInstall -Npm 'npm' -Packages @('opencode-ai@1.17.8')
+            Assert-Match -Text ($script:NpmMessages -join '|') -Pattern 'no allow-scripts list could be parsed' -Message 'blocked scripts should still be reported'
         }
     }
 }
