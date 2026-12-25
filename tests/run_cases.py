@@ -8,6 +8,7 @@ Each suite prints its registered cases with --list and runs one of them with
 last step, wrote its own name to DONE_FILE: one that stops early has not passed.
 """
 import argparse
+import contextlib
 import os
 from pathlib import Path
 import shutil
@@ -205,6 +206,20 @@ def run(cases, jobs, root):
     return ended
 
 
+def remove(root):
+    for folder, _, names in os.walk(root):
+        # Some cases take write permission away from folders of their own.
+        paths = [folder]
+        # Windows does not delete a read-only file, and mkfifo in Git Bash makes
+        # one. Elsewhere this would change the programs that links point to.
+        if ON_WINDOWS:
+            paths += [os.path.join(folder, name) for name in names]
+        for path in paths:
+            with contextlib.suppress(OSError):
+                os.chmod(path, 0o700)
+    shutil.rmtree(root, ignore_errors=True)
+
+
 def main():
     parser = argparse.ArgumentParser(description='Run the Unix test cases side by side.')
     parser.add_argument('--jobs', '-j', type=positive, default=os.environ.get('UPDATES_TEST_JOBS') or None,
@@ -243,15 +258,14 @@ def main():
     try:
         ended = run(cases, jobs, root)
     finally:
-        # Some cases take write permission away from folders of their own.
-        for folder, _, _ in os.walk(root):
-            os.chmod(folder, 0o700)
         # Windows keeps the files of a stopped case open for a moment.
         limit = time.monotonic() + 30
-        shutil.rmtree(root, ignore_errors=True)
+        remove(root)
         while root.exists() and time.monotonic() < limit:
             time.sleep(.1)
-            shutil.rmtree(root, ignore_errors=True)
+            remove(root)
+        if root.exists():
+            print(f'tests: could not remove {root}', file=sys.stderr)
 
     failed = [case for case in ended if case.problem]
     print(f'\n{len(ended)} of {len(cases)} registered cases ran in {time.monotonic() - started:.1f}s '
