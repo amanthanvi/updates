@@ -50,6 +50,14 @@ jobs:
           ref: ${{ steps.meta.outputs.tag }}
           fetch-depth: 0
 
+      # Only ci.yml tests macOS and Windows, and it runs for main, not for tags.
+      - name: Check that the tag is on main
+        run: |
+          if ! git merge-base --is-ancestor HEAD origin/main; then
+            echo "The release tag must point at a commit on main" >&2
+            exit 1
+          fi
+
       - name: Validate release invariants
         shell: bash
         env:

@@ -1,8 +1,8 @@
 name: CI
 
-# A branch is tested through its pull request, so a pushed commit runs once. A
-# release tag points at a commit that main already tested, and release.yml runs
-# lint and the tests on it again. Use workflow_dispatch for a branch without a PR.
+# A branch is tested through its pull request, so a pushed commit runs once.
+# release.yml accepts only tags on main, so this workflow has run for their
+# commits. Use workflow_dispatch for a branch without a PR.
 on:
   push:
     branches: [main]
