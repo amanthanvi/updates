@@ -491,6 +491,35 @@ class ExecutionTests(unittest.TestCase):
         self.assertNotIn('still running', self.output('stdout'))
         self.assertNotIn('still running', self.output('stderr'))
 
+    def killed_run_leaves_no_helpers(self, mode, module, count):
+        # Nothing can tell the helpers to stop when updates itself is killed, for
+        # example with kill -9 or by a system that is out of memory.
+        self.env['UPDATES_PROGRESS_INTERVAL'] = '1'
+        process = self.start(mode, module)
+        self.until(lambda: (self.root / 'ready').exists())
+        tool = int(self.output('child.pid'))
+        helpers = []
+
+        def started():
+            helpers[:] = [pid for pid in self.children(process) if pid != tool]
+            return len(helpers) == count
+
+        self.until(started)
+        process.kill()
+        process.wait(timeout=5)
+        try:
+            self.until(lambda: not any(map(self.alive, helpers)))
+            self.assertTrue(self.alive(tool), 'The helpers ended with the tool, not with the run')
+        finally:
+            for pid in filter(self.alive, helpers):
+                os.kill(pid, signal.SIGKILL)
+
+    def test_progress_helper_ends_when_the_run_is_killed(self):
+        self.killed_run_leaves_no_helpers('brew', 'brew', 1)
+
+    def test_log_helper_ends_when_the_run_is_killed(self):
+        self.killed_run_leaves_no_helpers('npm-fail', 'node', 2)
+
     def test_instant_commands_never_stall_the_run(self):
         # A command can end before its heartbeat helper has started. Each run
         # must still exit and close its output at once, not after the interval.
