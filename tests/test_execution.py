@@ -51,6 +51,8 @@ elif name == 'brew':
         (root / 'brew-no-ask').write_text(os.environ.get('HOMEBREW_NO_ASK', '<unset>'))
         if mode == 'brew130':
             sys.exit(130)
+        if mode == 'terminated':
+            os.kill(os.getpid(), 15)
         if mode == 'pty':
             print('Type confirmation:', flush=True)
             (root / 'ready').touch()
@@ -121,6 +123,8 @@ elif name in ('python', 'python3'):
             elif mode == 'pip-scheduler' and args[-1] != 'first':
                 (root / (args[-1] + '.started')).touch()
                 print('scheduler ' + args[-1] + ' complete', flush=True)
+            elif mode == 'terminated':
+                os.kill(os.getpid(), 15)
             else:
                 pause()
         else:
@@ -439,6 +443,11 @@ class ExecutionTests(unittest.TestCase):
         self.assertEqual(process.wait(timeout=5), 130)
         self.assertNotIn('"ncu"', self.output('calls'))
         self.assertNotIn('"upgrade"', self.output('calls'))
+
+    def test_a_terminated_tool_fails_only_its_own_module(self):
+        process = self.start('terminated', 'brew,python')
+        self.assertEqual(process.wait(timeout=5), 1)
+        self.assertIn('==> SUMMARY ok=0 skip=0 fail=2 ', self.output('stdout'))
 
     def test_brew_no_ask_is_scoped_to_noninteractive_mode(self):
         for extra, expected in (((), '<unset>'), (('-n',), '1')):
