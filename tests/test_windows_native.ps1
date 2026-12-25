@@ -2478,13 +2478,14 @@ if (Should-RunTest 'native payload hard-errors when UPDATES_SELF_UPDATE_REPO is 
             $null = New-Item -ItemType Directory -Path $emptyPath -Force
 
             foreach ($overrideValue in @('other/repo', '')) {
-                $result = Invoke-Bootstrap -InstallRoot $installRoot -ArgumentList @('--no-color', '--no-emoji') -Environment @{
+                $result = Invoke-Bootstrap -InstallRoot $installRoot -ArgumentList @('--no-color', '--no-emoji', '--json') -Environment @{
                     PATH                     = $emptyPath
                     UPDATES_SELF_UPDATE_REPO = $overrideValue
                 }
 
                 Assert-Equal -Expected 2 -Actual $result.ExitCode -Message 'custom self-update repo override should be a usage error on Windows v2'
-                Assert-Match -Text $result.Output -Pattern 'UPDATES_SELF_UPDATE_REPO' -Message 'error should reference UPDATES_SELF_UPDATE_REPO explicitly'
+                Assert-Match -Text $result.Stderr -Pattern '(?m)^ERROR: UPDATES_SELF_UPDATE_REPO' -Message 'error should reference UPDATES_SELF_UPDATE_REPO explicitly'
+                Assert-Equal -Expected 'error' -Actual (($result.Stdout | ConvertFrom-Json).event) -Message '--json should report the error as an event'
                 Assert-Match -Text $result.Output -Pattern '(?i)(not supported|no longer supported|unsupported)' -Message 'error should explain that custom self-update repos are not supported'
             }
         }
