@@ -19,6 +19,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 - `macos` says in the recap that it only listed updates. `python` no longer suggests the dangerous `--pip-force` on every run with a system-managed Python.
 - The retry hint leaves out a module that failed only because `--require` or `REQUIRE_MODULES` needs it and it was skipped.
 - On macOS and Linux, `--check` fetches Git repos four at a time.
+- On macOS and Linux, `--check` and `--non-interactive` no longer use a password for a Git repo that only a `GIT_ASKPASS` program supplies, because it cannot be told apart from a password dialog. A scheduled job that relies on one needs a Git credential helper; the README has an example.
 
 ### Fixed
 
@@ -29,6 +30,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 - On macOS and Linux, stopping a run at the moment it starts a tool no longer leaves that tool or a progress helper running. The helper could go on printing `still running` and keep a pipeline open.
 - On macOS and Linux, a run that is killed outright, for example with `kill -9`, no longer leaves its helper processes behind. One kept printing `still running` messages and another kept reading a log file, both forever.
 - On macOS and Linux, `--check` and `--non-interactive` no longer open a password dialog for a Git repo. Git asked through `GIT_ASKPASS`, `core.askPass`, or `SSH_ASKPASS` even with its terminal prompts off. Stored credentials and SSH agents still work, but a password that only `GIT_ASKPASS` supplies is no longer used there.
+- On macOS and Linux, `--check` and `--non-interactive` no longer open a password dialog for a Git repo. Git asked through `GIT_ASKPASS`, `core.askPass`, or `SSH_ASKPASS` even with its terminal prompts off. Stored credentials and SSH agents still work.
 - On macOS and Linux, a pull waits for Git's automatic maintenance, which now and then packs a repo. It used to go on in the background, where it could collide with the repo's `scripts/update.sh`, and Ctrl+C did not stop it. This needs Git 2.31 or later.
 
 ## [2.5.0] - 2026-12-23

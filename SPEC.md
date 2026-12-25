@@ -262,8 +262,8 @@ Lists what a run with the same options would update. It installs nothing, never 
 - Exit code: `1` if any query failed, otherwise `3` if anything is outdated, otherwise `0`. "Can't tell" does not affect it.
 - Human output is one line per module, up to 20 packages each (all at `debug`), and a closing `==> CHECK packages=<N> outdated=<N> current=<N> unknown=<N> skip=<N> fail=<N>`. `--json` emits the `outdated`, `check_result`, and `check_summary` events instead of module events.
 - System package managers answer from their last index refresh, because refreshing needs root; the module's remark names the command that refreshes it.
-- A repo that a run would skip is not fetched, and one whose history has diverged is a failure, as in a run. Fetches ask for nothing, as pulls do under `-n` (§8.2), and use SSH in batch mode unless a custom SSH command is configured.
-- When two or more repos can be pulled, they are first fetched in the background, at most four at a time. There, a custom SSH command runs only if its program is named `ssh`, in batch mode. A fetch that fails is run again on its own, in the foreground, and that result counts.
+- A repo that a run would skip is not fetched, and one whose history has diverged is a failure, as in a run. Fetches run with the settings that pulls get under `-n` (§8.2), and use SSH in batch mode unless a custom SSH command is configured.
+- When two or more repos can be pulled, they are first fetched in the background, at most four at a time. A custom SSH command never runs there. A fetch that fails is run again on its own, in the foreground, and that result counts.
 - Candidates are what the tool reports. Guards that run at upgrade time, such as the npm engine check, can still skip one.
 
 ## 4) Configuration File (~/.updatesrc)
@@ -500,7 +500,7 @@ Purpose: update common shell customization tooling (Oh My Zsh) and its git-backe
 - Git preflight runs one `git status --porcelain=v2 --branch --untracked-files=no` per repo and skips with a warning when it is on a detached HEAD, has no upstream (or the upstream branch is gone), or has uncommitted tracked changes.
 - A clean repo whose local and upstream histories have diverged fails the module without merging, rebasing, resetting, or changing branches.
 - Non-dry-run: `git -C <dir> pull --ff-only` for each detected repo. With Git 2.31 or later, the pull waits for Git's automatic maintenance (`gc.autoDetach` and `maintenance.autoDetach` are off for it), so none is left running.
-- With `-n`: pulls run with `GIT_TERMINAL_PROMPT=0`, an empty `GIT_ASKPASS` (which also overrides `core.askPass` and `SSH_ASKPASS`), `SSH_ASKPASS_REQUIRE=never`, and `GCM_INTERACTIVE=never`, so no password dialog opens. Stored credentials and SSH agents still work; a password that only `GIT_ASKPASS` supplies does not. The caller's environment does not change.
+- With `-n`: pulls run with `GIT_TERMINAL_PROMPT=0`, an empty `GIT_ASKPASS` (which also overrides `core.askPass` and `SSH_ASKPASS`), `SSH_ASKPASS_REQUIRE=never`, and `GCM_INTERACTIVE=never`, so no password dialog opens. Stored credentials and SSH agents still work; a password that only `GIT_ASKPASS` supplies does not. SSH itself can still ask for a passphrase or a host key on the terminal. The caller's environment does not change.
 - Result aggregation: any hard failure means `FAIL`; at least one successful eligible repo means `OK`; all detected repos skipped by preflight means `SKIP`.
 - Side effects: updates repos in-place.
 
@@ -518,7 +518,7 @@ Purpose: update development git repos under a base directory.
   - If `./scripts/update.sh` exists and is executable in the repo, runs it after a successful pull. With `REPOS_PATTERNS` set, this needs `REPOS_RUN_SCRIPTS=1`; without it, `REPOS_RUN_SCRIPTS=0` turns it off.
   - Post-pull script failure is a hard repo failure, but remaining repos are still processed.
   - The post-pull script's stdout and stderr stream live to stderr; on failure, the error and closing recap name its exit status and last non-blank output line (terminal escape sequences and control characters stripped, at most 200 bytes, never splitting a UTF-8 character).
-- With `-n`: pulls ask for nothing, as in `shell`, and post-pull actions run with `GIT_TERMINAL_PROMPT=0`. The caller's environment does not change.
+- With `-n`: pulls run with the same settings as in `shell`, and post-pull actions run with `GIT_TERMINAL_PROMPT=0`. The caller's environment does not change.
 - Side effects: updates repos in-place; may run post-pull scripts.
 
 ### 8.4 `linux`

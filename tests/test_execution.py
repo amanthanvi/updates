@@ -740,7 +740,8 @@ class ExecutionTests(unittest.TestCase):
                     os.close(slave)
                     self.until(ready)
                     os.write(master, b'\x03')
-                    self.until(lambda: self.output('status'))
+                    # A stand-in remote can miss Ctrl+C. The run then gives it 5 s.
+                    self.until(lambda: self.output('status'), timeout=40)
                     self.assertEqual(self.output('status').strip(), '130')
                     os.close(master)
                     process.wait(timeout=5)
@@ -764,8 +765,8 @@ class ExecutionTests(unittest.TestCase):
                 self.assert_nothing_left()
                 self.assertEqual(self.fetches('end'), [])
 
-    def test_a_background_fetch_never_runs_an_unknown_ssh_program(self):
-        # It could ask on the terminal. One named ssh is put in batch mode.
+    def test_a_background_fetch_never_runs_a_custom_ssh_command(self):
+        # It could ask on the terminal. Plain ssh is put in batch mode.
         names = ['a', 'b', 'c']
         self.make_repos(*names)
         for name in names:
@@ -776,8 +777,9 @@ class ExecutionTests(unittest.TestCase):
             path.write_text('#!/bin/sh\ncase " $* " in *" -G "*) exit 1 ;; esac\necho "start $*" >>"$PROBE_DIR/ssh"\n'
                             '/bin/sleep .3\necho end >>"$PROBE_DIR/ssh"\nexit 255\n')
             path.chmod(0o755)
-        for program, how in (('ssh', 'GIT_SSH_COMMAND'), ('ssh', 'core.sshCommand'), ('wrapper', 'GIT_SSH_COMMAND'),
-                             ('wrapper', 'core.sshCommand'), ('wrapper', 'GIT_SSH')):
+        (self.bin / 'ssh').symlink_to(self.root / 'other/ssh')
+        for program, how in (('ssh', 'plain'), ('ssh', 'GIT_SSH_COMMAND'), ('wrapper', 'core.sshCommand'),
+                             ('wrapper', 'GIT_SSH')):
             with self.subTest(program=program, how=how):
                 (self.root / 'ssh').unlink(missing_ok=True)
                 command = str(self.root / 'other' / program) + ('' if how == 'GIT_SSH' else ' -i key')
@@ -786,17 +788,18 @@ class ExecutionTests(unittest.TestCase):
                     for name in names:
                         self.git('config', how, command, cwd=self.repo(name))
                 else:
-                    self.env[how] = command
+                    if how != 'plain':
+                        self.env[how] = command
                 self.assertEqual(self.run_updates('repos', '--check'), 1)
                 self.env = env
                 for name in names if how == 'core.sshCommand' else ():
                     self.git('config', '--unset', how, cwd=self.repo(name))
                 log = [line.split() for line in self.output('ssh').splitlines()]
                 calls = [line for line in log if line[0] == 'start']
-                if program == 'ssh':
+                if how == 'plain':
                     # In the background, then again one at a time.
                     self.assertEqual(len(calls), 6)
-                    self.assertEqual([call[1:5] for call in calls[:3]], [['-i', 'key', '-o', 'BatchMode=yes']] * 3)
+                    self.assertEqual([call[1:3] for call in calls], [['-o', 'BatchMode=yes']] * 6)
                 else:
                     self.assertEqual([line[0] for line in log], ['start', 'end'] * 3)
 
@@ -821,6 +824,11 @@ class ExecutionTests(unittest.TestCase):
         self.assertIn('begin', order, 'No maintenance ran')
         self.assertEqual(order[-1], 'script')
         self.assertEqual(order[:-1], ['begin', 'end'] * (len(order) // 2))
+        # Git accepts these counts. They must not break the pull.
+        for count in ('01', '08', ' 1', '+1'):
+            self.env.update(GIT_CONFIG_COUNT=count, **{f'GIT_CONFIG_{part}_{number}': value for number in range(8)
+                                                       for part, value in (('KEY', 'a.b'), ('VALUE', 'c'))})
+            self.assertEqual(self.run_updates('repos'), 0, count + self.output('stderr'))
 
     def test_check_and_n_open_no_password_dialog(self):
         self.make_repos('web')

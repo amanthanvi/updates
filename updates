@@ -3486,6 +3486,11 @@ git_without_prompts() {
 # "git -c" for everything below; Git before 2.31 ignores them.
 git_with_maintenance() {
 	local next="${GIT_CONFIG_COUNT:-0}" setting
+	# Git also reads counts such as "01", which cannot name the next variables.
+	[[ "$next" =~ ^(0|[1-9][0-9]*)$ ]] || {
+		"$@"
+		return $?
+	}
 	local -x GIT_CONFIG_COUNT="$((next + 2))"
 	for setting in gc.autoDetach maintenance.autoDetach; do
 		local -x "GIT_CONFIG_KEY_${next}" "GIT_CONFIG_VALUE_${next}"
@@ -3500,6 +3505,11 @@ run_git_pull() {
 	local -a run=(git_with_maintenance run_keeping_stderr)
 	[ "$NON_INTERACTIVE" -eq 0 ] || run=(git_without_prompts "${run[@]}")
 	"${run[@]}" git -C "$1" pull --ff-only
+}
+
+# git_uses_plain_ssh <repo>: whether no custom SSH command is configured for it.
+git_uses_plain_ssh() {
+	[ -z "${GIT_SSH_COMMAND:-}${GIT_SSH:-}" ] && ! git -C "$1" config core.sshCommand >/dev/null 2>&1
 }
 
 # Look at each of GIT_REPOS, then fetch those that can be pulled in the
@@ -3528,14 +3538,10 @@ git_look_and_fetch() {
 		fi
 		[ "$next" -lt "${#fetch[@]}" ] || continue
 		i="${fetch[$next]}"
-		# SSH asks on the terminal itself, except in batch mode. A program with
-		# another name may not know that option, so it does not run here.
-		ssh="${GIT_SSH_COMMAND:-$(git -C "${GIT_REPOS[$i]}" config core.sshCommand)}"
-		ssh="${ssh:-${GIT_SSH:-ssh}}"
-		case "${ssh%% *}" in
-		ssh | */ssh) ssh="${ssh} -o BatchMode=yes" ;;
-		*) ssh=false ;;
-		esac
+		# SSH asks on the terminal itself, except in batch mode. A custom command
+		# may not know that option, or may undo it, so it does not run here.
+		ssh=false
+		! git_uses_plain_ssh "${GIT_REPOS[$i]}" || ssh="ssh -o BatchMode=yes"
 		GIT_SSH_COMMAND="$ssh" git_without_prompts git_with_maintenance exec_interruptible \
 			git -C "${GIT_REPOS[$i]}" fetch </dev/null >/dev/null 2>&1 3<&- 4>&- 5>&- 6>&- 8>&- &
 		pids+=("$!")
@@ -4881,7 +4887,7 @@ check_brew() {
 git_fetch_quietly() {
 	# shellcheck disable=SC2034 # fetch prints nothing useful to keep
 	local repo="$1" unused=""
-	if [ -z "${GIT_SSH_COMMAND:-}${GIT_SSH:-}" ] && ! git -C "$repo" config core.sshCommand >/dev/null 2>&1; then
+	if git_uses_plain_ssh "$repo"; then
 		local -x GIT_SSH_COMMAND="ssh -o BatchMode=yes"
 	fi
 	git_without_prompts git_with_maintenance query unused git -C "$repo" fetch --quiet

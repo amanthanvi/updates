@@ -276,6 +276,7 @@ Tests require `python3` with either public `packaging` or pip's vendored packagi
 - For npm 11+ global installs, `updates` may retry once with npm's suggested one-shot `--allow-scripts=...` list so package postinstall steps can finish without changing persistent npm config.
 - Node updates are filtered against the active Node runtime and installed per package. An unexpected incompatible or otherwise failed package does not prevent later compatible packages from being attempted, but still fails the node module.
 - Git-backed `shell`/`repos` updates never infer tracking branches or alter local work. Detached HEADs, branches without upstreams, and dirty worktrees warn and skip; diverged histories and failed pulls/post-pull actions fail the module.
+- With `--check` and `-n`, Git opens no password dialog, so a `GIT_ASKPASS` program is not used. For a scheduled job, give Git the token through a credential helper instead, for example: `git config --global credential.https://git.example.com.helper '!f() { test "$1" != get || printf "username=me\npassword=%s\n" "$MY_TOKEN"; }; f'`.
 - These resilience changes preserve the public v2 CLI and JSONL contracts.
 - Since `v2.0.0`, `updates` itself is distributed through GitHub Releases only. No third-party package manager channel is supported.
 - Since `v2.0.0`, self-update is fixed to the canonical GitHub repo `amanthanvi/updates`; `UPDATES_SELF_UPDATE_REPO` is removed and setting it is an error.
