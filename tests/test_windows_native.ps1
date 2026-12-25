@@ -2946,6 +2946,25 @@ if (Should-RunTest 'native JSON lines do not depend on the code page or regional
     }
 }
 
+if (Should-RunTest 'native config accepts a value that is a single quote') {
+    Invoke-TestCase 'native config accepts a value that is a single quote' {
+        $root = New-TestRoot -Prefix 'updates-native-config'
+        try {
+            & {
+                . (Resolve-RepoWindowsPayloadSource -RepoRoot $repoRoot)
+                $config = Join-Path $root '.updatesrc'
+                Write-Utf8NoBom -Path $config -Content "UNKNOWN='`nGO_BINARIES=`"`nNODE_NPM_INSTALL_FLAGS=`"--a --b`"`n"
+                function Get-ConfigPath { return $config }
+                Read-Config
+                Assert-Equal -Expected '"' -Actual $script:GoBinaries -Message 'the character is kept, as in Bash'
+                Assert-Equal -Expected '--a --b' -Actual $script:NodeNpmInstallFlags -Message 'later lines should be read, without their quotes'
+            }
+        } finally {
+            Remove-TestRoot -Path $root
+        }
+    }
+}
+
 if (Should-RunTest 'native payload matches module names in any case') {
     Invoke-TestCase 'native payload matches module names in any case' {
         Invoke-WithTempInstall {
