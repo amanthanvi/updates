@@ -911,6 +911,31 @@ grep -q '^WARN: Homebrew cask upgrades may modify /Applications\.$' "$full_stder
 
 UPDATES_TEST_CASE
 
+run_test "flags that turn a module on win over SKIP_MODULES" <<'UPDATES_TEST_CASE'
+unskip_home="${tmp_dir}/home-unskip"
+unskip_bin="${tmp_dir}/unskip-bin"
+mkdir -p "$unskip_home" "$unskip_bin"
+write_stub_to_dir "$unskip_bin" uname 'echo Darwin'
+write_stub_to_dir "$unskip_bin" mas ':'
+write_stub_to_dir "$unskip_bin" softwareupdate ':'
+echo 'SKIP_MODULES=mas,rustup,macos' >"${unskip_home}/.updatesrc"
+# Print which of the three modules a dry run selects.
+selected_with() {
+	HOME="$unskip_home" PATH="${unskip_bin}:${BASE_PATH}" "$SCRIPT" --dry-run --no-color "$@" 2>/dev/null |
+		sed -nE 's/^==> (mas|rustup|macos) START$/\1/p' | tr '\n' ' '
+}
+[ "$(selected_with)" = "" ]
+[ "$(selected_with --mas-upgrade)" = "mas " ]
+[ "$(selected_with --macos-updates)" = "macos " ]
+[ "$(selected_with --full)" = "mas macos " ]
+[ "$(selected_with --full --no-mas-upgrade)" = "macos " ]
+[ "$(selected_with --full --skip mas)" = "macos " ]
+# MAS_UPGRADE=1 in the same file does not: SKIP_MODULES wins there.
+echo 'MAS_UPGRADE=1' >>"${unskip_home}/.updatesrc"
+[ "$(selected_with)" = "" ]
+
+UPDATES_TEST_CASE
+
 setup_python_guard_fixture() {
 	rm -f "${stub_bin}/py" "${stub_bin}/python3"
 
@@ -1474,7 +1499,10 @@ summary_line="$(grep -n '^==> SUMMARY ' "$recap_out" | cut -d: -f1)"
 
 "$SCRIPT" "${recap_skip[@]}" --no-color --no-emoji --dry-run >"$recap_out" 2>&1
 grep -q '^Results (dry run)$' "$recap_out"
-grep -Eq '^  ok   bun +[0-9]+s$' "$recap_out"
+grep -Eq '^  ok   bun +[0-9]+s  would run$' "$recap_out"
+# A preview must not read like a finished update.
+[ "$(head -n 1 "$recap_out")" = "Dry run: showing what would run. Nothing will be changed." ]
+[ "$(tail -n 1 "$recap_out")" = "Dry run finished. Nothing was changed. To apply it, run the same command without --dry-run." ]
 grep -Eq '^  skip go +no binaries installed with go install found$' "$recap_out"
 
 # --log-file accepts paths that start with "-" (dirname/mkdir/tee get "--").

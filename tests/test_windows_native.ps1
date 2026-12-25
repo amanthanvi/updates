@@ -1345,6 +1345,8 @@ if (Should-RunTest 'native payload closing recap explains failures and skips and
             Assert-Match -Text $result.Stdout -Pattern '(?m)^Results \(dry run\)\r?$' -Message 'dry runs should label the recap'
             Assert-NotMatch -Text $result.Stdout -Pattern '==> bun START' -Message 'the last --only should replace earlier lists'
 
+            Assert-Match -Text $result.Stdout -Pattern '(?m)^  ok   winget +\d+s  would run\r?$' -Message 'a dry run should not look like a finished update'
+            Assert-Match -Text $result.Stdout -Pattern '(?s)^Dry run: showing what would run\. Nothing will be changed\..*\nDry run finished\. Nothing was changed\. To apply it, run the same command without --dry-run\.\s*$' -Message 'a dry run should open and end by saying so'
             $result = Invoke-Bootstrap -InstallRoot $installRoot -ArgumentList @('--no-self-update', '--dry-run', '--only', ' , ', '--no-color', '--no-emoji') -Environment $environment
             Assert-Equal -Expected 2 -Actual $result.ExitCode -Message 'an empty --only list should be a usage error'
             $result = Invoke-Bootstrap -InstallRoot $installRoot -ArgumentList @('--no-self-update', '--dry-run', '--only', '', 'bun', '--no-color', '--no-emoji') -Environment $environment

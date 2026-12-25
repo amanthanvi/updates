@@ -209,7 +209,7 @@ Example:
 
 ```bash
 # ~/.updatesrc
-SKIP_MODULES=mas,macos
+SKIP_MODULES=pipx,rustup
 BREW_MODE=formula
 BREW_CLEANUP=0
 LOG_LEVEL=info
@@ -222,6 +222,8 @@ CLAUDE_CHANNEL=latest
 SKILLS_PROJECT=1
 SKILLS_NPX=1
 ```
+
+`SKIP_MODULES` applies to runs without `--only`. A flag that turns a module on wins over it: `--mas-upgrade`, `--macos-updates`, and `--full` still run `mas` and `macos`.
 
 You need `GO_BINARIES` only to choose which Go binaries to update; without it, `updates` finds the ones you installed with `go install`. Entries may be `module` or `module@version`. If `@version` is omitted, it defaults to `@latest`.
 

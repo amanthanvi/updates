@@ -160,6 +160,7 @@ Module presets:
   - on native Windows, selects every supported Windows module and ignores `SKIP_MODULES` from config; explicit `--skip` still wins
 - `--mas-upgrade` / `--no-mas-upgrade`: enable the `mas` module (default disabled).
 - `--macos-updates` / `--no-macos-updates`: enable the `macos` module (default disabled).
+- `--mas-upgrade`, `--macos-updates`, and `--full` run the modules they enable even if `SKIP_MODULES` in config lists them, because flags win over config (§4.1). On macOS and Linux, `--full` still leaves out other modules in `SKIP_MODULES`. `--skip` always wins.
 
 Python:
 
@@ -334,9 +335,11 @@ Standardized boundaries:
 - After the run completes, a summary line is printed:
   - `==> SUMMARY ok=<N> skip=<N> fail=<N> total=<Ns> [failures=<csv>]`
 
+A run opens with `Starting updates...` and ends with `Done in <N>s.` A `--dry-run` opens with `Dry run: showing what would run. Nothing will be changed.` and ends with `Dry run finished. Nothing was changed. To apply it, run the same command without --dry-run.` These lines are for people, appear at `info`/`debug`, and may change. When a module failed, `ERROR: Completed ...` and the retry hint (below) come last instead.
+
 Closing recap (additive; the boundary and summary lines above are unchanged):
 
-- At `info`/`debug`, a `Results` block (`Results (dry run)` under `--dry-run`) is printed immediately before the `SUMMARY` line: one line per module that ran, in execution order, with a status marker (`✓`/`✗`/`–`, or `ok`/`FAIL`/`skip` with `--no-emoji`), the module name, its duration (omitted for skips), and an optional note. Notes are the skip reason, the module's last error or failed command (`<command> exited <N>`, Unix only), and/or a warning count. On Unix, paths under `$HOME` are shown as `~/...`. Native Windows uses the ASCII markers unless the console encoding is UTF-8.
+- At `info`/`debug`, a `Results` block (`Results (dry run)` under `--dry-run`) is printed immediately before the `SUMMARY` line: one line per module that ran, in execution order, with a status marker (`✓`/`✗`/`–`, or `ok`/`FAIL`/`skip` with `--no-emoji`), the module name, its duration (omitted for skips), and an optional note. Notes are `would run` under `--dry-run`, the skip reason, the module's last error or failed command (`<command> exited <N>`, Unix only), and/or a warning count. On Unix, paths under `$HOME` are shown as `~/...`. Native Windows uses the ASCII markers unless the console encoding is UTF-8.
 - If versions changed, a `Changed (<N>)` block lists them as `<module>: <package> <from> -> <to>`, with `(new)` for a package that was not there before and at most 20 per module below `debug`.
 - If any warnings were emitted, a `Warnings (<N>)` block repeats them as `<module>: <message>` (`updates:` for warnings outside a module). When a skipped module has no explicit skip reason and emitted exactly one warning, that warning is shown on the module's recap line instead.
 - When modules failed, the final line after `ERROR: Completed ...` is `Retry just the failures: re-run the same command with --only <csv>`. A required module that was skipped is left out of it, because its reason needs fixing first; the line is omitted when no other module failed. Under `--strict`, it is preceded by `Stopped at the first failure (--strict).` Both are human-only and hidden at `--log-level warn` and below.

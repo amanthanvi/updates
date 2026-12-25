@@ -2598,6 +2598,17 @@ parallel_in_range() {
 	[ "${#1}" -le 3 ] && [ "$1" -ge 1 ]
 }
 
+# A flag that turns a module on wins over SKIP_MODULES in the config file.
+config_unskip() {
+	local m
+	local -a kept=()
+	for m in ${config_skip_modules[@]+"${config_skip_modules[@]}"}; do
+		contains_word "$m" "$@" || kept+=("$m")
+	done
+	config_skip_modules=(${kept[@]+"${kept[@]}"})
+	config_skip_modules_count="${#config_skip_modules[@]}"
+}
+
 config_set_bool() {
 	local config_key="$1" val="$2" varname="$3"
 	case "$val" in
@@ -2811,6 +2822,7 @@ parse_args() {
 			set_brew_mode greedy
 			MAS_UPGRADE=1
 			MACOS_UPDATES=1
+			config_unskip mas macos
 			;;
 		--log-file)
 			shift
@@ -2885,12 +2897,14 @@ parse_args() {
 			;;
 		--mas-upgrade)
 			MAS_UPGRADE=1
+			config_unskip mas
 			;;
 		--no-mas-upgrade)
 			MAS_UPGRADE=0
 			;;
 		--macos-updates)
 			MACOS_UPDATES=1
+			config_unskip macos
 			;;
 		--no-macos-updates)
 			MACOS_UPDATES=0
@@ -5400,6 +5414,9 @@ recap_trim_note() {
 record_module_result() {
 	local module="$1" status="$2" seconds="$3" note="" folded=0
 	case "$status" in
+	OK)
+		[ "$DRY_RUN" -eq 0 ] || note="would run"
+		;;
 	FAIL)
 		note="${MODULE_LAST_ERROR:-$MODULE_LAST_FAILED_COMMAND}"
 		;;
@@ -5890,7 +5907,11 @@ main() {
 
 	debug "log-level: ${LOG_LEVEL}"
 
-	log "Starting updates..."
+	if [ "$DRY_RUN" -eq 1 ]; then
+		log "Dry run: showing what would run. Nothing will be changed."
+	else
+		log "Starting updates..."
+	fi
 	SECONDS=0
 
 	local rc=0
@@ -5900,7 +5921,11 @@ main() {
 		print_run_recap
 		json_emit_summary "$successes_count" "$skipped_count" "$failures_count" "$total"
 		progress "$(format_summary "$successes_count" "$skipped_count" "$failures_count" "$total")"
-		log "Done in ${total}s. $(emoji "🎉")"
+		if [ "$DRY_RUN" -eq 1 ]; then
+			log "Dry run finished. Nothing was changed. To apply it, run the same command without --dry-run."
+		else
+			log "Done in ${total}s. $(emoji "🎉")"
+		fi
 		return 0
 	fi
 
