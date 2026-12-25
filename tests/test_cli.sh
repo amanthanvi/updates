@@ -3856,16 +3856,17 @@ check_pm() {
 	[ "$rc" -eq "$1" ]
 	diff - <(grep -v -e '^Checking' -e '^==>' "${pm_bin}.out")
 }
-# zypper refreshes only as root.
+# zypper refreshes only as root. It exits 106 when it skipped a repository.
 # shellcheck disable=SC2016
 write_stub_to_dir "$pm_bin" zypper '[ -z "${ZYPPER_ROW:-}" ] || echo "v | Main | curl | 8.0-1 | 8.1-1 | x86_64"
 [ "$ZYPPER_RC" -eq 0 ] || echo "Some of the repositories have not been refreshed because of an error." >&2
 exit "$ZYPPER_RC"'
 ZYPPER_RC=0 check_pm 0 <<<'  linux     up to date (as of the last zypper refresh)'
-ZYPPER_RC=0 ZYPPER_ROW=1 check_pm 3 <<'EXPECTED'
-  linux     1 outdated (as of the last zypper refresh)
+ZYPPER_RC=106 ZYPPER_ROW=1 check_pm 3 <<'EXPECTED'
+  linux     1 outdated (as of the last zypper refresh; zypper skipped repositories it could not use)
               curl 8.0-1 -> 8.1-1
 EXPECTED
+ZYPPER_RC=106 check_pm 0 <<<"  linux     can't tell (as of the last zypper refresh; zypper skipped repositories it could not use)"
 ZYPPER_RC=4 check_pm 1 <<<'  linux     failed (Some of the repositories have not been refreshed because of an error.)'
 
 UPDATES_TEST_CASE

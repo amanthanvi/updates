@@ -259,7 +259,7 @@ Lists what a run with the same options would update. It installs nothing, never 
 - A check that failed partway still lists what it found, and counts it in `packages`.
 - Exit code: `1` if any query failed, otherwise `3` if anything is outdated, otherwise `0`. "Can't tell" does not affect it.
 - Human output is one line per module, up to 20 packages each (all at `debug`), and a closing `==> CHECK packages=<N> outdated=<N> current=<N> unknown=<N> skip=<N> fail=<N>`. `--json` emits the `outdated`, `check_result`, and `check_summary` events instead of module events.
-- System package managers answer from their last index refresh, because refreshing needs root; the module's remark names the command that refreshes it.
+- System package managers answer from their last index refresh, because refreshing needs root; the module's remark names the command that refreshes it. When zypper skipped repositories (exit code `106`), the remark says so, and an empty list is "can't tell".
 - A repo that a run would skip is not fetched, and one whose history has diverged is a failure, as in a run. Fetches use SSH in batch mode unless a custom SSH command is configured.
 - Candidates are what the tool reports. Guards that run at upgrade time, such as the npm engine check, can still skip one.
 

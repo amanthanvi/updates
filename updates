@@ -4856,10 +4856,16 @@ check_linux() {
 		check_add "$(awk '$3 == "->" && !/\[ignored\]/ { print $1 "\t" $2 "\t" $4 }' <<<"$raw")"
 		;;
 	zypper)
-		query raw env LC_ALL=C zypper --non-interactive --quiet list-updates || check_failed || return 1
+		# 106: zypper skipped repositories that it could not use.
+		query raw env LC_ALL=C zypper --non-interactive --quiet list-updates || status=$?
+		[ "$status" -eq 0 ] || [ "$status" -eq 106 ] || check_failed || return 1
 		# "v | Repository | Name | Current Version | Available Version | Arch"
 		check_add "$(awk -F ' *[|] *' '$1 == "v" { print $3 "\t" $4 "\t" $5 }' <<<"$raw")"
 		CHECK_NOTE="as of the last zypper refresh"
+		if [ "$status" -eq 106 ]; then
+			CHECK_NOTE="${CHECK_NOTE}; zypper skipped repositories it could not use"
+			[ "${#CHECK_ROWS[@]}" -gt 0 ] || return 3
+		fi
 		;;
 	apk)
 		query raw env LC_ALL=C apk version -l '<' || check_failed || return 1
