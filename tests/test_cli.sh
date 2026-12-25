@@ -4192,6 +4192,19 @@ done
 
 UPDATES_TEST_CASE
 
+run_test "--self-update says when the release check fails" <<'UPDATES_TEST_CASE'
+setup_self_update_case offline
+write_stub_to_dir "${su_dir}/bin" curl 'exit 22'
+out="$("${su_env[@]}" "$su_script" --only brew --self-update --no-color 2>&1)"
+grep -q '^WARN: updates: self-update metadata fetch failed; continuing$' <<<"$out"
+out="$("${su_env[@]}" "$su_script" --only brew --no-color 2>&1)"
+if grep -q 'self-update' <<<"$out"; then
+	echo "Expected no message about a check that nobody asked for" >&2
+	exit 1
+fi
+
+UPDATES_TEST_CASE
+
 run_test "a self-updated run keeps and releases its lock" <<'UPDATES_TEST_CASE'
 setup_self_update_case lock
 # shellcheck disable=SC2016

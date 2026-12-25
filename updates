@@ -2141,7 +2141,11 @@ maybe_self_update() {
 
 	if [ "$live_check_needed" -eq 1 ]; then
 		if ! release_json="$(self_update_latest_release_json_github "$repo")"; then
-			debug "self-update: failed to fetch latest release tag; skipping"
+			if [ "$SELF_UPDATE_FORCE_REFRESH" -eq 1 ]; then
+				warn "updates: self-update metadata fetch failed; continuing"
+			else
+				debug "self-update: failed to fetch latest release tag; skipping"
+			fi
 			return 0
 		fi
 	fi

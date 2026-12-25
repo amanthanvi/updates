@@ -76,7 +76,7 @@ v2.4 preserves the stable v2 contract. `--check` lists available updates without
 - **Empty:** "All packages are up-to-date" message per module when nothing to upgrade.
 - **Error:** `ERROR: ...` on stderr; module marked FAIL in summary; exit code 1. At `info`/`debug`, the closing recap shows why each module failed or was skipped, and the run ends with a `--only` retry hint.
 - **Permission denied:** `WARN:` message when self-update lacks write access or a valid Windows install receipt; the run skips gracefully instead of elevating on Windows.
-- **Offline/degraded:** Self-update silently skips on network failure; individual modules fail based on their own tool's behavior.
+- **Offline/degraded:** Self-update skips on network failure, with a warning only when `--self-update` asked for it; individual modules fail based on their own tool's behavior.
 - **Accessibility:** Plain-text output; emoji disabled with `--no-emoji`; colors disabled with `--no-color` / `NO_COLOR=1`.
 
 ## 3) CLI Contract (v2.0 stability guarantee)
