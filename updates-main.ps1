@@ -2156,7 +2156,8 @@ function Read-WingetTable {
     for ($rule = 1; $rule -lt $lines.Count; $rule++) {
         if ($lines[$rule] -notmatch '^-{10,}$') { continue }
         $starts = @([regex]::Matches($lines[$rule - 1], '\S+') | ForEach-Object { $_.Index })
-        if ($starts.Count -lt 4) { return $false }
+        # A translated column name with a space in it hides where columns start.
+        if ($starts.Count -notin 4, 5) { return $false }
         $end = if ($starts.Count -gt 4) { $starts[4] } else { 0 }
         $rows = @()
         for ($row = $rule + 1; $row -lt $lines.Count; $row++) {

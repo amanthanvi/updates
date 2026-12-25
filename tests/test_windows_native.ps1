@@ -3200,7 +3200,7 @@ if (Should-RunTest 'native check reads what each tool prints') {
                 $lines = foreach ($cells in $Rows) {
                     $line = ''
                     for ($i = 0; $i -lt $cells.Count; $i++) {
-                        $width = $cells[$i].Length + [regex]::Matches($cells[$i], '[\u3041-\u9FFF]').Count
+                        $width = $cells[$i].Length + [regex]::Matches($cells[$i], '[\u3041-\uD7A3]').Count
                         $line += $cells[$i] + (' ' * ((@(16, 14, 12, 12, 8)[$i]) - $width))
                     }
                     $line.TrimEnd()
@@ -3215,11 +3215,13 @@ if (Should-RunTest 'native check reads what each tool prints') {
             $git = @('Git', 'Git.Git', '2.1', '2.2', 'winget')
             $jq = @('jq', 'jqlang.jq', '1.7', '1.8', 'winget')
             $japanese = @("$([char]0x540D)$([char]0x524D)", 'ID', "$([char]0x30D0)$([char]0x30FC)$([char]0x30B8)", "$([char]0x5229)$([char]0x7528)", "$([char]0x30BD)")
+            $korean = @("$([char]0xC774)$([char]0xB984)", "$([char]0xC7A5)$([char]0xCE58) ID", "$([char]0xBC84)$([char]0xC804)", "$([char]0xC0AC)$([char]0xC6A9) $([char]0xAC00)$([char]0xB2A5)", "$([char]0xC6D0)$([char]0xBCF8)")
             $explicit = 'The following packages have an upgrade available, but require explicit targeting for upgrade:'
             foreach ($case in @(
                     @{ Name = 'a wide name between others'; Text = (Format-WingetTable @($header, $git, $wechat, $jq) '3 upgrades available.'); Result = 0; Rows = 'Git.Git|Tencent.WeChat|jqlang.jq' },
                     @{ Name = 'only a wide name'; Text = (Format-WingetTable @($header, $wechat) '1 upgrades available.'); Result = 0; Rows = 'Tencent.WeChat' },
                     @{ Name = 'wide column names'; Text = (Format-WingetTable @($japanese, $wechat, $git) "2 $([char]0x5229)$([char]0x7528)"); Result = 0; Rows = 'Tencent.WeChat|Git.Git' },
+                    @{ Name = 'spaces in translated column names'; Text = (Format-WingetTable @($korean, $git, $jq) "2 $([char]0xAC00)$([char]0xB2A5)"); Result = 3; Rows = '' },
                     @{ Name = 'only packages that need explicit targeting'; Text = (Format-WingetTable @($header, $git) '' $explicit); Result = 0; Rows = '' },
                     @{ Name = 'only explicit targeting and a note with the same number'; Text = (Format-WingetTable @($header, $git) '1 package(s) have version numbers that cannot be determined. Use --include-unknown to see all results.' $explicit); Result = 0; Rows = '' },
                     @{ Name = 'some that need explicit targeting, which winget counts too'; Text = (Format-WingetTable @($header, $wechat, $jq) '3 upgrades available.') + (Format-WingetTable @($header, $git) '' $explicit); Result = 0; Rows = 'Tencent.WeChat|jqlang.jq' },
