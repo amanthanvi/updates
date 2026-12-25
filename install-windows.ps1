@@ -246,7 +246,6 @@ function Expand-SourceZip {
         [string]$OutputRoot
     )
 
-    Assert-FileExists -Path $ZipPath -Message "updates: source zip not found at '$ZipPath'."
     Expand-Archive -LiteralPath $ZipPath -DestinationPath $OutputRoot -Force
 }
 
@@ -323,6 +322,8 @@ function Get-ValidatedLayout {
         [string]$ExpectedVersion
     )
 
+    # Let a missing field fail its check below instead of ending the script.
+    Set-StrictMode -Off
     $layoutRootFull = Get-CanonicalPath $LayoutRoot
     foreach ($fileName in @('updates.cmd', 'updates.ps1', 'current.txt', 'previous.txt', 'install-source.json')) {
         $layoutFile = Join-Path $layoutRootFull $fileName
@@ -547,6 +548,7 @@ try {
     } else {
         $zipPath = if ($SourceZip) { Get-CanonicalPath $SourceZip } else { Get-AuthenticatedRelease -RequestedVersion $Version -OutputRoot $tempRoot }
         if ($SourceZip) {
+            Assert-FileExists -Path $zipPath -Message "updates: source zip not found at '$zipPath'."
             if ($SourceZipSha256) {
                 if ($SourceZipSha256 -notmatch '^[0-9a-fA-F]{64}$' -or (Get-Sha256Hex $zipPath) -ne $SourceZipSha256.ToLowerInvariant()) {
                     Fail-Install 'updates: -SourceZipSha256 does not match the local ZIP.'

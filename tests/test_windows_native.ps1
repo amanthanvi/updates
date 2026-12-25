@@ -256,6 +256,36 @@ if (Should-RunTest 'install-windows.ps1 same-version reinstall preserves valid r
     }
 }
 
+if (Should-RunTest 'install-windows.ps1 names what is wrong with a local ZIP') {
+    Invoke-TestCase 'install-windows.ps1 names what is wrong with a local ZIP' {
+        Invoke-WithTempInstall {
+            param($testRoot)
+            $common = @('-NoLogo', '-NoProfile', '-File', (Join-Path $repoRoot 'install-windows.ps1'), '-InstallRoot', (Join-Path $testRoot 'install'), '-SourceZip')
+            $missing = Invoke-ProcessCapture -FilePath (Get-PwshPath) -ArgumentList ($common + @((Join-Path $testRoot 'missing.zip'), '-SourceZipSha256', ('0' * 64))) -WorkingDirectory $repoRoot
+            Assert-Equal -Expected 2 -Actual $missing.ExitCode -Message "a missing ZIP should be a usage error`n$($missing.Output)"
+            Assert-Match -Text $missing.Output -Pattern 'source zip not found' -Message 'the missing ZIP should be named'
+
+            foreach ($case in @(
+                @{ File = 'install-source.json'; Field = 'channel'; Pattern = 'install-source\.json does not match' },
+                @{ File = "versions/$currentReleaseVersion/manifest.json"; Field = 'bootstrap_min'; Pattern = 'payload manifest does not match' }
+            )) {
+                $layout = Join-Path $testRoot $case.Field
+                Install-RepoWindowsRuntime -RepoRoot $repoRoot -InstallRoot $layout -Version $currentReleaseVersion -WithReceipt
+                Write-Utf8NoBom -Path (Join-Path $layout 'previous.txt') -Content ''
+                $jsonPath = Join-Path $layout $case.File
+                $data = Get-Content -LiteralPath $jsonPath -Raw | ConvertFrom-Json -AsHashtable
+                $data.Remove($case.Field)
+                Write-JsonFile -Path $jsonPath -Data $data
+                $zipPath = Join-Path $testRoot ($case.Field + '.zip')
+                Compress-Archive -Path (Join-Path $layout '*') -DestinationPath $zipPath
+                $result = Invoke-ProcessCapture -FilePath (Get-PwshPath) -ArgumentList ($common + $zipPath) -WorkingDirectory $repoRoot
+                Assert-Equal -Expected 2 -Actual $result.ExitCode -Message "a ZIP without $($case.Field) should be refused`n$($result.Output)"
+                Assert-Match -Text $result.Output -Pattern $case.Pattern -Message "the file without $($case.Field) should be named"
+            }
+        }
+    }
+}
+
 if (Should-RunTest 'install-windows.ps1 follows the current folder of a PowerShell session') {
     Invoke-TestCase 'install-windows.ps1 follows the current folder of a PowerShell session' {
         Invoke-WithTempInstall {
