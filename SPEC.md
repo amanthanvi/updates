@@ -682,7 +682,7 @@ Purpose: update binaries installed with `go install`.
   - Looks up each module with `go list -m <module>@latest` and runs `go install <package>@latest` only when that is newer, keeping the binary's `-tags`.
   - A module whose newest version cannot be found fails the module; the others are still updated.
 - `GO_BINARIES`: CSV of `package` or `package@version`, `@latest` when omitted. Each entry is installed on every run, and detection is off.
-- With nothing to update, default runs skip and `--only go` fails.
+- With nothing to update, or when `go env` fails, default runs skip and `--only go` fails. On macOS and Linux, a failure of `go env` is shown in go's own words.
 - Side effects: rebuilds and installs Go binaries to `$GOBIN` or `$GOPATH/bin`.
 
 ### 8.18 `macos`

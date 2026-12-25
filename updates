@@ -4566,9 +4566,9 @@ go_installed_binaries() {
 	# Else a go.mod in the current directory can make go download a toolchain.
 	local -x GOTOOLCHAIN=local
 	local bin_dir="" info=""
-	bin_dir="$(go env GOBIN 2>/dev/null)"
+	bin_dir="$(go env GOBIN)" || return 1
 	if [ -z "$bin_dir" ]; then
-		bin_dir="$(go env GOPATH 2>/dev/null)"
+		bin_dir="$(go env GOPATH)" || return 1
 		[ -n "$bin_dir" ] || return 0
 		bin_dir="${bin_dir%%:*}/bin"
 	fi
@@ -4623,7 +4623,7 @@ module_go() {
 
 	local -a specs=()
 	# shellcheck disable=SC2034 # name is for the inventory and --check
-	local entry name package module version tags
+	local entry name package module version tags installed=""
 	local -a packages=() modules=() versions=() all_tags=()
 	if [ -n "$GO_BINARIES" ]; then
 		for entry in $(normalize_module_list "$GO_BINARIES"); do
@@ -4633,13 +4633,17 @@ module_go() {
 			esac
 		done
 	else
+		if ! installed="$(go_installed_binaries)"; then
+			module_unavailable go "go env failed"
+			return $?
+		fi
 		while read -r name package module version tags; do
 			[ -n "$package" ] || continue
 			packages+=("$package")
 			modules+=("$module")
 			versions+=("$version")
 			all_tags+=("$tags")
-		done <<<"$(go_installed_binaries)"
+		done <<<"$installed"
 	fi
 
 	if [ "${#specs[@]}" -eq 0 ] && [ "${#packages[@]}" -eq 0 ]; then
@@ -5065,7 +5069,10 @@ check_go() {
 	ensure_cmd_or_skip go go || return $?
 	local installed="" newest="" listed=""
 	listed=" $(normalize_module_list "$GO_BINARIES") "
-	installed="$(go_installed_binaries)"
+	if ! installed="$(go_installed_binaries)"; then
+		module_unavailable go "go env failed"
+		return $?
+	fi
 	# With GO_BINARIES, check only what it lists without a pinned version.
 	if [ -n "$GO_BINARIES" ]; then
 		installed="$(awk -v listed="${listed//@latest/}" 'index(listed, " " $2 " ")' <<<"$installed")"
@@ -5331,7 +5338,7 @@ inventory_mise() {
 }
 
 inventory_go() {
-	INVENTORY="$(go_installed_binaries | awk '{ print $1 "\t" $4 }')"
+	INVENTORY="$(go_installed_binaries 2>/dev/null | awk '{ print $1 "\t" $4 }')"
 }
 
 # record_change <package> <from> <to>, for the module that is running

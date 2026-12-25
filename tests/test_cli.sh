@@ -1676,6 +1676,7 @@ touch "${go_detect_path}/bin/one"
 write_stub_to_dir "$go_detect_bin" go 'echo "go $*" >>"$CALL_LOG"
 # A go.mod here asks for a newer Go, which go would download for these commands.
 case "$1" in env | version) [ "${GOTOOLCHAIN:-}" = local ] || exit 1 ;; esac
+[ -z "${GO_STUB_ERROR:-}" ] || { echo "$GO_STUB_ERROR" >&2; exit 2; }
 case "$1 $2" in
 "env GOBIN") ;;
 "env GOPATH") echo "${GO_STUB_PATH:+$GO_STUB_PATH:/second}" ;;
@@ -1740,6 +1741,14 @@ rc=0
 out="$(go_detect --check)" || rc=$?
 [ "$rc" -eq 1 ]
 grep -q '^  go        failed (could not find the newest version of example.com/ahead)$' <<<"$out"
+# A go that cannot run is not the same as having no binaries.
+for option in --dry-run --check; do
+	rc=0
+	out="$(GO_STUB_ERROR='go: cannot find GOROOT directory: /gone' go_detect "$option")" || rc=$?
+	[ "$rc" -eq 1 ]
+	grep -q '^go: cannot find GOROOT directory: /gone$' <<<"$out"
+	grep -q '^ERROR: go: go env failed$' <<<"$out"
+done
 
 UPDATES_TEST_CASE
 
