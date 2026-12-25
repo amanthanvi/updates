@@ -5495,14 +5495,24 @@ recap_trim_note() {
 	local module="$1" note="$2"
 	note="${note#"${module}: "}"
 	note="${note%"; skipping"}"
-	# Show home-relative paths as ~/... (unquoted patterns stay Bash 3.2 safe).
-	# shellcheck disable=SC2088 # a literal ~/ is the intended display text
-	local home_prefix="${HOME:-}/" home_short="~/"
-	case "$home_prefix" in
+	# Show home-relative paths as ~/..., but not a longer path or a URL that has
+	# the home directory in it.
+	local home="${HOME:-}" before rest out=""
+	home="${home%/}/"
+	case "$home" in
 	/ | *[*?[\\]*) ;;
-	*) note="${note//$home_prefix/$home_short}" ;;
+	*)
+		while rest="${note#*"$home"}" && [ "$rest" != "$note" ]; do
+			before="${note%%"$home"*}"
+			case "$before" in
+			*[[:alnum:]._~/-]) out="${out}${before}${home}" ;;
+			*) out="${out}${before}~/" ;;
+			esac
+			note="$rest"
+		done
+		;;
 	esac
-	stdout_print "$note"
+	stdout_print "${out}${note}"
 }
 
 record_module_result() {
