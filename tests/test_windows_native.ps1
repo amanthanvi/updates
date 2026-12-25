@@ -2632,21 +2632,35 @@ if (Should-RunTest 'native payload runs Skills update module') {
     }
 }
 
-if (Should-RunTest 'native Skills module starts from a network folder') {
-    Invoke-TestCase 'native Skills module starts from a network folder' {
+if (Should-RunTest 'native Skills module uses the current folder only for its project') {
+    Invoke-TestCase 'native Skills module uses the current folder only for its project' {
         # PowerShell puts its provider in front of the path of a network folder.
         Push-Location ('Microsoft.PowerShell.Core\FileSystem::{0}' -f $repoRoot)
         try {
             & {
                 . (Resolve-RepoWindowsPayloadSource -RepoRoot $repoRoot)
-                function Resolve-ApplicationCommand { return 'skills' }
+                function Resolve-ApplicationCommand { return $script:SkillsCommand }
+                function Write-WarnLine { param([string]$Message) $script:SkillsWarning = $Message }
                 function Invoke-LoggedProcess {
-                    param([string]$FilePath, [string[]]$ArgumentList, [string]$WorkingDirectory, [switch]$NoInput)
-                    $script:SkillsDirectory = $WorkingDirectory
+                    param([string]$FilePath, [string[]]$ArgumentList, [string]$WorkingDirectory = 'install folder', [switch]$NoInput)
+                    $script:SkillsRun = '{0} in {1}' -f ($ArgumentList -join ' '), $WorkingDirectory
                     return [pscustomobject]@{ ExitCode = 0; Stdout = ''; Stderr = ''; Output = '' }
                 }
+                $script:SkillsCommand = 'skills.cmd'
+                $script:SkillsWarning = ''
                 Assert-Equal -Expected 0 -Actual (Invoke-ModuleSkills) -Message 'the Skills module should succeed'
-                Assert-Equal -Expected $repoRoot -Actual $script:SkillsDirectory -Message 'skills should get a path that a process can start in'
+                Assert-Equal -Expected 'update --global in install folder' -Actual $script:SkillsRun -Message 'npx would run a copy of skills that the current folder brings along'
+                $script:SkillsProject = $true
+                Assert-Equal -Expected 0 -Actual (Invoke-ModuleSkills) -Message 'the Skills module should succeed for a project'
+                Assert-Equal -Expected "update --project --global in $repoRoot" -Actual $script:SkillsRun -Message 'skills should get a path that a process can start in'
+
+                function Get-Location { return [pscustomobject]@{ ProviderPath = '\\server\share' } }
+                Assert-Equal -Expected 0 -Actual (Invoke-ModuleSkills) -Message 'the Skills module should succeed in a network folder'
+                Assert-Equal -Expected 'update --global in install folder' -Actual $script:SkillsRun -Message 'cmd.exe would look for the project in the Windows folder'
+                Assert-Match -Text $script:SkillsWarning -Pattern 'network folder' -Message 'the project that is left out should be mentioned'
+                $script:SkillsCommand = 'skills.exe'
+                $null = Invoke-ModuleSkills
+                Assert-Equal -Expected 'update --project --global in \\server\share' -Actual $script:SkillsRun -Message 'a program that is not a batch file can start in a network folder'
             }
         } finally {
             Pop-Location
@@ -2916,16 +2930,22 @@ if (Should-RunTest 'native modules continue after one part fails') {
                 param([string]$FilePath, [string[]]$ArgumentList, [switch]$NoInput)
                 if ($ArgumentList -contains 'index') {
                     $script:IndexQuery = '{0} (stdin closed: {1})' -f ($ArgumentList -join ' '), $NoInput
-                    return [pscustomobject]@{ ExitCode = 1; Stdout = "  Could not fetch URL https://pypi.org/simple/pip/: connection error: no route - skipping`n"; Stderr = ''; Output = '' }
+                    return [pscustomobject]@{ ExitCode = $script:IndexExitCode; Stdout = "  Could not fetch URL https://pypi.org/simple/pip/: connection error: no route - skipping`n"; Stderr = ''; Output = '' }
                 }
                 return [pscustomobject]@{ ExitCode = 0; Stdout = ''; Stderr = ''; Output = '' }
             }
+            $script:IndexExitCode = 1
             Assert-Equal -Expected 1 -Actual (Invoke-ModulePython) -Message 'an unreachable package index should fail the module'
             Assert-Equal -Expected 'python: pip could not read its package index: connection error: no route' -Actual $script:ModuleLastError -Message 'the reason should be shown'
             Assert-Equal -Expected '-m pip --disable-pip-version-check index versions pip -vv --no-input (stdin closed: True)' -Actual $script:IndexQuery -Message '-n should keep the index query from using a login that pip list did not'
             $script:NonInteractive = $false
             Assert-Equal -Expected 1 -Actual (Invoke-ModulePython) -Message 'an unreachable package index should fail the module without -n too'
             Assert-Equal -Expected '-m pip --disable-pip-version-check index versions pip -vv (stdin closed: True)' -Actual $script:IndexQuery -Message 'without -n the index query should use a login from keyring, but never wait for one'
+            # Another index has pip, but the list may lack packages from this one.
+            $script:IndexExitCode = 0
+            function Write-WarnLine { param([string]$Message) $script:IndexWarning = $Message }
+            Assert-Equal -Expected 0 -Actual (Invoke-ModulePython) -Message 'one unreachable index of several should not fail the module'
+            Assert-Equal -Expected 'python: pip could not read one of its package indexes: connection error: no route' -Actual $script:IndexWarning -Message 'an index that was left out should be mentioned'
         }
     }
 }
@@ -3091,6 +3111,7 @@ if (Should-RunTest 'native check reads what each tool prints') {
                     @{ Expected = 0; Reply = @(0, "pip (26.3.1)`r`n", '') },
                     @{ Expected = 0; Reply = @(1, "  Could not fetch URL https://corp/simple/pip/: 404 Client Error: Not Found for url: https://corp/simple/pip/ - skipping`r`n", "ERROR: No matching distribution found for pip`r`n") },
                     @{ Expected = 0; Reply = @(1, '', "ERROR: unknown command `"index`"`r`n") },
+                    @{ Expected = 3; Reply = @(0, "  Could not fetch URL https://corp/simple/pip/: connection error: no route - skipping`r`npip (26.3.1)`r`n", '') },
                     @{ Expected = 1; Reply = @(1, "  Could not fetch URL https://pypi.org/simple/pip/: connection error: no route - skipping`r`n", "ERROR: No matching distribution found for pip`r`n") }
                 )) {
                 $script:Replies['python -m pip --disable-pip-version-check index versions pip -vv --no-input'] = $case.Reply

@@ -1596,7 +1596,8 @@ function Write-PythonEnvironmentWarning {
 }
 
 # pip lists nothing as outdated, and succeeds, when it cannot read its package
-# index. So ask the index for pip itself. Returns why that failed, or ''.
+# index. So ask the index for pip itself. Returns why that failed, and whether
+# another index did answer, or nothing.
 # --no-input also makes pip ignore a login from keyring, so NoInput has to match
 # the list. Nobody would see pip ask for a login, so its input is always closed.
 function Get-PipIndexProblem {
@@ -1606,10 +1607,13 @@ function Get-PipIndexProblem {
     if ($NoInput) { $arguments += '--no-input' }
     $result = Invoke-Query -FilePath $script:PythonTarget.FilePath -ArgumentList $arguments -NoInput
     # An index answers 403 or 404 for a package that it does not have.
-    if ($result.ExitCode -ne 0 -and $result.Stdout -match '(?m)Could not fetch URL \S+: (?!40[34] Client Error)(.+?)(?: - skipping)?\r?$') {
-        return $Matches[1]
+    if ($result.Stdout -match '(?m)Could not fetch URL \S+: (?!40[34] Client Error)(.+?)(?: - skipping)?\r?$') {
+        $partial = $result.ExitCode -eq 0
+        return [pscustomobject]@{
+            Partial = $partial
+            Message = 'pip could not read {0}: {1}' -f $(if ($partial) { 'one of its package indexes' } else { 'its package index' }), $Matches[1]
+        }
     }
-    return ''
 }
 
 function Invoke-ModulePython {
@@ -1664,8 +1668,13 @@ function Invoke-ModulePython {
 
     if ($packages.Count -eq 0) {
         $problem = Get-PipIndexProblem -NoInput:$script:NonInteractive
+        if ($problem -and $problem.Partial) {
+            # Not a failure: a private index may be reachable only at work.
+            Write-WarnLine ('python: {0}' -f $problem.Message)
+            return 0
+        }
         if ($problem) {
-            Write-ErrorLine ('python: pip could not read its package index: {0}' -f $problem)
+            Write-ErrorLine ('python: {0}' -f $problem.Message)
             return 1
         }
         Write-LogLine 'All Python packages are up-to-date.'
@@ -2035,15 +2044,25 @@ function Invoke-ModuleSkills {
         $arguments = @('--yes', 'skills')
     }
     $arguments += 'update'
+    # Only the project needs the current folder. npx would run a copy of skills
+    # that this folder brings along.
+    $location = @{}
     if ($script:SkillsProject) {
-        $arguments += '--project'
+        $folder = (Get-Location -PSProvider FileSystem).ProviderPath
+        if ($folder.StartsWith('\\') -and $filePath -notlike '*.exe') {
+            # cmd.exe cannot start there, and would use the Windows folder.
+            Write-WarnLine 'skills: leaving out the project, because it is in a network folder'
+        } else {
+            $location.WorkingDirectory = $folder
+            $arguments += '--project'
+        }
     }
     $arguments += '--global'
 
     # A question would stay hidden until the command ends. Without input, skills
     # asks nothing and refuses updates with critical security findings, which
     # --yes would install.
-    $result = Invoke-LoggedProcess -FilePath $filePath -ArgumentList $arguments -WorkingDirectory (Get-Location -PSProvider FileSystem).ProviderPath -NoInput
+    $result = Invoke-LoggedProcess -FilePath $filePath -ArgumentList $arguments @location -NoInput
     if ($result.ExitCode -ne 0) {
         Write-ErrorLine 'skills: update failed'
         return 1
@@ -2231,8 +2250,8 @@ function Get-CheckPython {
     if ($script:CheckRows.Count -eq 0) {
         $problem = Get-PipIndexProblem -NoInput
         if ($problem) {
-            $script:CheckNote = 'pip could not read its package index: {0}' -f $problem
-            return 1
+            $script:CheckNote = $problem.Message
+            return $(if ($problem.Partial) { 3 } else { 1 })
         }
     }
     return 0
