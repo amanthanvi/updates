@@ -9,6 +9,7 @@ import os
 from pathlib import Path
 import pty
 import select
+import shutil
 import signal
 import subprocess
 import sys
@@ -646,6 +647,44 @@ class ExecutionTests(unittest.TestCase):
         for name in ('stdout', 'stderr'):
             (self.root / name).unlink(missing_ok=True)
         return self.start('git', module, extra).wait(timeout=timeout)
+
+    def commit(self, name, text='more\n'):
+        """Add a commit to the remote of a repo."""
+        work = self.root / 'work'
+        self.git('clone', '-q', str(self.root / (name + '.git')), str(work))
+        with (work / 'file').open('a') as stream:
+            stream.write(text)
+        self.git('commit', '-q', '-a', '-m', 'more', cwd=work)
+        self.git('push', '-q', cwd=work)
+        shutil.rmtree(work)
+
+    def post_pull(self, name, body):
+        script = self.repo(name) / 'scripts' / 'update.sh'
+        script.parent.mkdir()
+        script.write_text('#!/bin/sh\n' + body)
+        script.chmod(0o755)
+
+    def test_git_maintenance_ends_before_the_post_pull_script(self):
+        self.make_repos('kept')
+        repo, hooks = self.repo('kept'), self.root / 'hooks'
+        hooks.mkdir()
+        hook = hooks / 'pre-auto-gc'
+        hook.write_text('#!/bin/sh\necho begin >>"$PROBE_DIR/order"\n/bin/sleep .5\necho end >>"$PROBE_DIR/order"\n')
+        hook.chmod(0o755)
+        for key, value in (('core.hooksPath', str(hooks)), ('gc.auto', '1'), ('maintenance.strategy', 'gc')):
+            self.git('config', key, value, cwd=repo)
+        # Git guesses how many loose objects there are from those in one directory.
+        for number in (163, 453, 885):
+            blob = self.root / 'blob'
+            blob.write_text(f'x{number}')
+            self.assertTrue(self.git('hash-object', '-w', str(blob), cwd=repo).startswith('17'))
+        self.commit('kept')
+        self.post_pull('kept', 'echo script >>"$PROBE_DIR/order"\n')
+        self.assertEqual(self.run_updates('repos'), 0, self.output('stderr'))
+        order = self.output('order').split()
+        self.assertIn('begin', order, 'No maintenance ran')
+        self.assertEqual(order[-1], 'script')
+        self.assertEqual(order[:-1], ['begin', 'end'] * (len(order) // 2))
 
     def test_check_and_n_open_no_password_dialog(self):
         self.make_repos('web')
