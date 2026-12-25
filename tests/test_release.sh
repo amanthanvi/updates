@@ -45,6 +45,9 @@ cp "$ROOT/scripts/release-lib.sh" "$fixture/release-lib.sh"
 printf 'UPDATES_VERSION="9.8.7"\n' >"$fixture/updates"
 printf '$script:UpdatesVersion = '\''9.8.7'\''\n' >"$fixture/updates-main.ps1"
 printf '# Changelog\n\n## [9.8.7]\n' >"$fixture/CHANGELOG.md"
+printf '    [string]$Version = '\''9.8.7'\'',\n' >"$fixture/install-windows.ps1"
+printf '$version = '\''9.8.7'\''\n' >"$fixture/README.md"
+printf '# Specification (v9.8.7)\n' >"$fixture/SPEC.md"
 
 validate_fixture() {
 	(
@@ -73,6 +76,12 @@ printf 'UPDATES_VERSION="9.8.7"\n' >"$fixture/updates"
 printf '$script:UpdatesVersion = '\''9.8.7'\''\n$script:UpdatesVersion = Get-Version\n' >"$fixture/updates-main.ps1"
 expect_failure "shared validator rejects Windows version reassignment" validate_fixture 9.8.7 v9.8.7
 printf '$script:UpdatesVersion = '\''9.8.7'\''\n' >"$fixture/updates-main.ps1"
+for file in install-windows.ps1 README.md SPEC.md; do
+	cp "$fixture/$file" "$TMP_ROOT/current"
+	sed 's/9\.8\.7/9.8.6/' "$TMP_ROOT/current" >"$fixture/$file"
+	expect_failure "shared validator rejects an old version in $file" validate_fixture 9.8.7 v9.8.7
+	cp "$TMP_ROOT/current" "$fixture/$file"
+done
 
 validate_output() {
 	(
@@ -104,6 +113,7 @@ make_release_repo() {
 	printf 'UPDATES_VERSION="9.8.7"\n' >"$repo/updates"
 	printf '$script:UpdatesVersion = '\''9.8.7'\''\n' >"$repo/updates-main.ps1"
 	printf '# Changelog\n\n## [9.8.7]\n' >"$repo/CHANGELOG.md"
+	cp "$fixture/install-windows.ps1" "$fixture/README.md" "$fixture/SPEC.md" "$repo/"
 	for script in lint test release-build release-verify-dist; do
 		printf '#!/usr/bin/env bash\nexit 0\n' >"$repo/scripts/$script.sh"
 		chmod +x "$repo/scripts/$script.sh"

@@ -119,6 +119,9 @@ release_validate_invariants() {
 	fi
 
 	grep -q "^## \\[$version\\]" "$changelog_path" || release_fail "CHANGELOG.md missing entry for version $version"
+	grep -Fq "[string]\$Version = '$version'" install-windows.ps1 || release_fail "install-windows.ps1 does not install version $version by default"
+	grep -Fq "\$version = '$version'" README.md || release_fail "README.md does not install version $version on Windows"
+	grep -Fq "Specification (v$version)" SPEC.md || release_fail "SPEC.md title does not name version $version"
 }
 
 release_resolve_path() {
