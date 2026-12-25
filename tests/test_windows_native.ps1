@@ -504,8 +504,9 @@ if (Should-RunTest 'updates.cmd forwards --version through bootstrap to the real
 if (Should-RunTest 'updates.ps1 exits 130 on Ctrl+C') {
     Invoke-TestCase 'updates.ps1 exits 130 on Ctrl+C' {
         Invoke-WithTempInstall {
-            param($installRoot)
+            param($testRoot)
 
+            $installRoot = Join-Path $testRoot 'with a space'
             Copy-RepoWindowsBootstrap -RepoRoot $repoRoot -InstallRoot $installRoot
 
             $readyPath = Join-Path $installRoot 'ctrl-c-ready.txt'
