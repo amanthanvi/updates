@@ -3547,6 +3547,37 @@ assert any(e.get("message", "").endswith("(got: a\x1b[31mb\x01c\\u0041)") for e 
 
 UPDATES_TEST_CASE
 
+run_test "a signal while a tool is starting leaves nothing running" <<'UPDATES_TEST_CASE'
+gap_dir="${tmp_dir}/gap"
+mkdir -p "${gap_dir}/bin"
+write_stub_to_dir "${gap_dir}/bin" uname 'echo Darwin'
+# A tool with a worker of its own. skills has no version list, so it is the only
+# command that this run starts.
+# shellcheck disable=SC2016
+write_stub_to_dir "${gap_dir}/bin" skills 'sleep 20 &
+echo "$!" >"$GAP_WORKER.new"
+mv "$GAP_WORKER.new" "$GAP_WORKER"
+wait'
+# Send the signal right after each step of starting a tool.
+# shellcheck disable=SC2016
+for step in 'exec_interruptible "$@" <&0' 'COMMAND_PIDS+=("$child")' 'COMMAND_TOOL_PIDS+=("$child")' 'command_heartbeat "$label" <&0'; do
+	awk -v step="$step" '{ print } index($0, "\t" step) {
+		print "until [ -e \"$GAP_WORKER\" ]; do sleep 0.05; done; kill -TERM $$; :"
+	}' "$SCRIPT" >"${gap_dir}/updates"
+	rm -f "${gap_dir}/worker"
+	rc=0
+	GAP_WORKER="${gap_dir}/worker" PATH="${gap_dir}/bin:${BASE_PATH}" "$SYSTEM_BASH" "${gap_dir}/updates" --only skills --no-color >"${gap_dir}/out" 2>&1 || rc=$?
+	[ "$rc" -eq 143 ]
+	worker="$(cat "${gap_dir}/worker")"
+	if kill -0 "$worker" 2>/dev/null || ps -A -o args= | grep -F "${gap_dir}/updates" | grep -Fv grep; then
+		kill "$worker" 2>/dev/null || true
+		echo "Expected nothing to survive a signal after: ${step}" >&2
+		exit 1
+	fi
+done
+
+UPDATES_TEST_CASE
+
 run_test "a tool's background process does not hold our output open" <<'UPDATES_TEST_CASE'
 daemon_bin="${tmp_dir}/daemon-bin"
 mkdir -p "$daemon_bin"
