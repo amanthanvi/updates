@@ -1824,8 +1824,8 @@ function Get-GoInstalledBinaries {
         $module = $Matches[1]
         $version = $Matches[2]
         $tags = if ($block -match '(?m)^\tbuild\t-tags=(\S+)') { $Matches[1] } else { '' }
-        # "C:\Users\me\go\bin\tool.exe: go1.25.7"
-        $name = (($block -split "`r?`n")[0] -replace ': [^:]*$', '' -split '[\\/]')[-1] -replace '\.exe$', ''
+        # "C:\Users\me\go\bin\tool.exe: go1.25.7 X:nodwarf5"
+        $name = (($block -split "`r?`n")[0] -replace ': .*$', '' -split '[\\/]')[-1] -replace '\.exe$', ''
         [pscustomobject]@{ Name = $name; Package = $package; Module = $module; Version = $version; Tags = $tags }
     }
 }

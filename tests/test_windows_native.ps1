@@ -2938,8 +2938,8 @@ if (Should-RunTest 'native go module detects and updates installed binaries') {
             $script:Calls = New-Object System.Collections.Generic.List[string]
             $script:Latest = "example.com/tools v1.10.0`r`nexample.com/current v2.0.0`r`nexample.com/tagged v0.2.0`r`nexample.com/ahead v2.9.0`r`nexample.com/major/v2 v2.0.0`r`n"
             function New-GoInfo {
-                param([string]$File, [string]$Package, [string]$Module, [string]$Version, [string]$Sum, [string]$Extra = '')
-                return ("{0}: go1.25.7`r`n`tpath`t{1}`r`n`tmod`t{2}`t{3}`t{4}`r`n`tbuild`t-compiler=gc`r`n{5}" -f $File, $Package, $Module, $Version, $Sum, $Extra)
+                param([string]$File, [string]$Package, [string]$Module, [string]$Version, [string]$Sum, [string]$Extra = '', [string]$Go = 'go1.25.7')
+                return ("{0}: {6}`r`n`tpath`t{1}`r`n`tmod`t{2}`t{3}`t{4}`r`n`tbuild`t-compiler=gc`r`n{5}" -f $File, $Package, $Module, $Version, $Sum, $Extra, $Go)
             }
             function Resolve-ApplicationCommand { return 'go' }
             function Test-Path { return $true }
@@ -2949,7 +2949,7 @@ if (Should-RunTest 'native go module detects and updates installed binaries') {
                     'env' { if ($ArgumentList[1] -eq 'GOPATH') { 'C:\go' } else { '' } }
                     'version' {
                         (New-GoInfo 'C:\go\bin\old.exe' 'example.com/tools/old' 'example.com/tools' 'v1.9.0' 'h1:x=') +
-                        (New-GoInfo 'C:\go\bin\current.exe' 'example.com/current' 'example.com/current' 'v2.0.0' 'h1:x=') +
+                        (New-GoInfo 'C:\go\bin\current.exe' 'example.com/current' 'example.com/current' 'v2.0.0' 'h1:x=' -Go 'go1.25.7 X:nodwarf5') +
                         (New-GoInfo 'C:\go\bin\tagged.exe' 'example.com/tagged' 'example.com/tagged' 'v0.1.0' 'h1:x=' "`tbuild`t-tags=extended,fast`r`n") +
                         (New-GoInfo 'C:\go\bin\local.exe' 'example.com/local' 'example.com/local' 'v1.0.0' '') +
                         (New-GoInfo 'C:\go\bin\devel.exe' 'example.com/devel' 'example.com/devel' '(devel)' '') +
