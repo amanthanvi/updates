@@ -1532,8 +1532,9 @@ bun_is_standalone_install() {
 		;;
 	"${BUN_INSTALL:-${home_dir}/.bun}/bin/bun")
 		# BUN_INSTALL can also name the folder of a Bun that a manager installed.
-		case "$(readlink -f "$bun_path" 2>/dev/null)" in
-		'' | */Cellar/* | */mise/* | */node_modules/*) ;;
+		# The folder counts too, because readlink has no -f before macOS 12.3.
+		case "$(cd "${bun_path%/*}" && pwd -P)/ $(readlink -f "$bun_path" 2>/dev/null || readlink "$bun_path")" in
+		*/Cellar/* | */mise/* | */node_modules/*) ;;
 		*) return 0 ;;
 		esac
 		;;

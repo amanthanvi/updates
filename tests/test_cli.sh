@@ -1531,14 +1531,20 @@ for dir in data Cellar mise npm/lib/node_modules; do
 	mkdir -p "${own_bun_home}/${dir}"
 	cp -R "${own_bun_home}/.bun" "${own_bun_home}/${dir}/bun"
 done
-mkdir "${own_bun_home}/opt" "${own_bun_home}/npm/bin"
+mkdir "${own_bun_home}/opt" "${own_bun_home}/npm/bin" "${own_bun_home}/old-macos"
 ln -s ../Cellar/bun "${own_bun_home}/opt/bun"
 ln -s ../lib/node_modules/bun/bin/bun "${own_bun_home}/npm/bin/bun"
-for case in 'data/bun|1' 'opt/bun|0' 'mise/bun|0' 'npm|0'; do
-	own_bun_dir="${own_bun_home}/${case%|*}"
-	: >"$CALL_LOG"
-	BUN_INSTALL="$own_bun_dir" run_own_bun >/dev/null
-	[ "$(grep -c '^bun upgrade$' "$CALL_LOG")" -eq "${case#*|}" ]
+# readlink has no -f before macOS 12.3.
+# shellcheck disable=SC2016
+write_stub_to_dir "${own_bun_home}/old-macos" readlink '[ "$1" != -f ] || { echo "readlink: illegal option -- f" >&2; exit 1; }
+exec /usr/bin/readlink "$@"'
+for old in '' "${own_bun_home}/old-macos:"; do
+	for case in 'data/bun|1' 'opt/bun|0' 'mise/bun|0' 'npm|0'; do
+		own_bun_dir="${own_bun_home}/${case%|*}"
+		: >"$CALL_LOG"
+		PATH="${old}${PATH}" BUN_INSTALL="$own_bun_dir" run_own_bun >/dev/null
+		[ "$(grep -c '^bun upgrade$' "$CALL_LOG")" -eq "${case#*|}" ]
+	done
 done
 own_bun_dir="${own_bun_home}/.bun"
 # Bun cannot say whether it would update itself, so a check does not either.
