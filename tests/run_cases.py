@@ -28,6 +28,16 @@ SUITES = {
     'execution': [sys.executable, 'tests/test_execution.py'],
     'release': [BASH, 'tests/test_release.sh'],
 }
+if ON_WINDOWS:
+    # Windows has no process groups. A job holds all that a case starts, even what
+    # has lost its parent, and can end it together.
+    import ctypes
+    from ctypes import wintypes
+    KERNEL32 = ctypes.WinDLL('kernel32')
+    KERNEL32.CreateJobObjectW.argtypes = [wintypes.LPVOID, wintypes.LPCWSTR]
+    KERNEL32.CreateJobObjectW.restype = wintypes.HANDLE
+    KERNEL32.AssignProcessToJobObject.argtypes = [wintypes.HANDLE, wintypes.HANDLE]
+    KERNEL32.TerminateJobObject.argtypes = [wintypes.HANDLE, wintypes.UINT]
 # The exit status when no case matches the filter, as unittest and pytest use.
 NO_MATCH = 5
 # This one waits 30 seconds for the default progress interval and does almost no
@@ -69,6 +79,9 @@ class Case:
             self.process = subprocess.Popen(
                 SUITES[self.suite] + ['--case', self.name, (folder / 'done').as_posix()], cwd=ROOT, env=env,
                 stdin=subprocess.DEVNULL, stdout=output, stderr=subprocess.STDOUT, start_new_session=True)
+        if ON_WINDOWS:
+            self.job = KERNEL32.CreateJobObjectW(None, None)
+            KERNEL32.AssignProcessToJobObject(self.job, int(self.process._handle))
 
     def finished(self):
         status = self.process.poll()
@@ -90,9 +103,7 @@ class Case:
 
     def stop(self):
         if ON_WINDOWS:
-            # Windows has neither process groups nor these signals.
-            subprocess.run(['taskkill', '/F', '/T', '/PID', str(self.process.pid)],
-                           stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            KERNEL32.TerminateJobObject(self.job, 1)
             self.process.kill()
             self.process.wait()
             return
@@ -204,7 +215,12 @@ def main():
         # Some cases take write permission away from folders of their own.
         for folder, _, _ in os.walk(root):
             os.chmod(folder, 0o700)
-        shutil.rmtree(root, ignore_errors=True)
+        # Windows keeps the files of a stopped case open for a moment.
+        for _ in range(50):
+            shutil.rmtree(root, ignore_errors=True)
+            if not root.exists():
+                break
+            time.sleep(.1)
 
     failed = [case for case in ended if case.problem]
     print(f'\n{len(ended)} of {len(cases)} registered cases ran in {time.monotonic() - started:.1f}s '
