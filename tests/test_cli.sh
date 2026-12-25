@@ -2548,6 +2548,28 @@ fi
 
 UPDATES_TEST_CASE
 
+run_test "node engine check keeps --dry-run when a configured flag lacks its value" <<'UPDATES_TEST_CASE'
+write_ncu_stub '{"example-cli":"2.0.0"}'
+# shellcheck disable=SC2016
+write_stub npm 'echo "npm $*" >>"$CALL_LOG"'
+config_home_node_flag_value="${tmp_dir}/home-node-flag-value"
+mkdir -p "$config_home_node_flag_value"
+# npm takes the argument after such a flag as its value, unless that is "--".
+for flag in --prefix --registry; do
+	echo "NODE_NPM_INSTALL_FLAGS=--legacy-peer-deps ${flag}" >"${config_home_node_flag_value}/.updatesrc"
+	: >"$CALL_LOG"
+	HOME="$config_home_node_flag_value" "$SCRIPT" --only node --no-emoji --no-color >/dev/null 2>&1
+	grep -q -- "^npm install -g --legacy-peer-deps --dry-run --ignore-scripts --engine-strict --loglevel=error ${flag} -- example-cli@2.0.0$" "$CALL_LOG"
+	grep -q -- "^npm install -g --legacy-peer-deps ${flag} -- example-cli@2.0.0$" "$CALL_LOG"
+done
+# A flag that needs no value must not get the last word.
+echo "NODE_NPM_INSTALL_FLAGS=--no-dry-run" >"${config_home_node_flag_value}/.updatesrc"
+: >"$CALL_LOG"
+HOME="$config_home_node_flag_value" "$SCRIPT" --only node --no-emoji --no-color >/dev/null 2>&1
+grep -q -- '^npm install -g --no-dry-run --dry-run --ignore-scripts --engine-strict --loglevel=error -- example-cli@2.0.0$' "$CALL_LOG"
+
+UPDATES_TEST_CASE
+
 run_test "node falls back from an incapable local ncu to engine-aware npx" <<'UPDATES_TEST_CASE'
 # shellcheck disable=SC2016
 write_stub ncu '

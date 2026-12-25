@@ -44,6 +44,30 @@ function Invoke-WithTempInstall {
     }
 }
 
+# Run $Body with the payload's functions loaded and $Npm in npm's place. $Npm gets
+# the joined arguments and returns an exit code and stderr; $script:NpmCalls and
+# $script:NpmMessages keep the calls, and the warnings and errors.
+function Invoke-WithFakeNpm {
+    param([scriptblock]$Npm, [scriptblock]$Body)
+
+    . (Resolve-RepoWindowsPayloadSource -RepoRoot $repoRoot)
+    $script:LogLevelNum = 0
+    $script:NpmCalls = [System.Collections.Generic.List[string]]::new()
+    $script:NpmMessages = [System.Collections.Generic.List[string]]::new()
+    $script:NpmReply = $Npm
+    function Write-WarnLine { param([string]$Message) $script:NpmMessages.Add($Message) }
+    function Write-ErrorLine { param([string]$Message) $script:NpmMessages.Add($Message) }
+    function Invoke-CapturedProcess {
+        param([string]$FilePath, [string[]]$ArgumentList)
+        $script:NpmCalls.Add($ArgumentList -join ' ')
+        $reply = @(& $script:NpmReply ($ArgumentList -join ' ')) + @(0, '')
+        $stdout = if ($ArgumentList[0] -eq 'config') { $reply[1] } else { '' }
+        $stderr = if ($ArgumentList[0] -eq 'config') { '' } else { $reply[1] }
+        return [pscustomobject]@{ ExitCode = $reply[0]; Stdout = $stdout; Stderr = $stderr; Output = $stdout + $stderr }
+    }
+    . $Body
+}
+
 function New-MatchedVersionedPayload {
     param([string]$InstallRoot, [string]$Version)
     $payload = Get-Content -LiteralPath (Resolve-RepoWindowsPayloadSource -RepoRoot $repoRoot) -Raw
@@ -937,6 +961,25 @@ if (Should-RunTest 'native payload rejects an engine-incompatible candidate retu
             Assert-Equal -Expected 1 -Actual ([regex]::Matches($marker, '(?im)^npm .*npm@12\.0\.1\r?$').Count) -Message 'engine-incompatible candidate should only receive the preflight'
             Assert-Match -Text $marker -Pattern '(?im)^npm install -g --registry=https://registry\.example\.invalid --force false -f=true -fg --silent -- example-cli@2\.0\.0\r?$' -Message 'later compatible package should retain configured install flags'
             Assert-Match -Text $result.Output -Pattern 'skipping npm@12\.0\.1 because it is incompatible with the active Node runtime' -Message 'engine skip should be actionable'
+        }
+    }
+}
+
+if (Should-RunTest 'native node engine check keeps --dry-run when a configured flag lacks its value') {
+    Invoke-TestCase 'native node engine check keeps --dry-run when a configured flag lacks its value' {
+        Invoke-WithFakeNpm -Npm { 0 } -Body {
+            # npm takes the argument after such a flag as its value, unless that is "--".
+            foreach ($flag in @('--prefix', '--registry')) {
+                $script:NpmCalls.Clear()
+                $script:NodeNpmInstallFlags = "--legacy-peer-deps $flag"
+                Assert-Equal -Expected 0 -Actual (Invoke-NpmGlobalInstall -Npm 'npm' -Packages @('example-cli@2.0.0')) -Message 'the install should succeed'
+                Assert-Equal -Expected "install -g --legacy-peer-deps --dry-run --ignore-scripts --engine-strict --loglevel=error $flag -- example-cli@2.0.0|install -g --legacy-peer-deps $flag -- example-cli@2.0.0" -Actual ($script:NpmCalls -join '|') -Message 'the check must stay a dry run'
+            }
+            # A flag that needs no value must not get the last word.
+            $script:NpmCalls.Clear()
+            $script:NodeNpmInstallFlags = '--no-dry-run'
+            $null = Invoke-NpmGlobalInstall -Npm 'npm' -Packages @('example-cli@2.0.0')
+            Assert-Equal -Expected 'install -g --no-dry-run --dry-run --ignore-scripts --engine-strict --loglevel=error -- example-cli@2.0.0' -Actual $script:NpmCalls[0] -Message 'the check must stay a dry run'
         }
     }
 }

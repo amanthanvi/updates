@@ -1226,8 +1226,15 @@ function Test-NpmCandidateEngine {
         }
         $preflightOptionList.Add($option)
     }
+    # npm takes the argument after a flag that lacks its value as that value, but
+    # never "--". Such a flag goes last: before --dry-run, it would turn this
+    # check into an install.
+    $lastOption = @($preflightOptionList | Select-Object -Last 1 | Where-Object { $_ -like '-*' -and $_ -notlike '--no-*' -and $_ -notlike '*=*' })
+    if ($lastOption.Count -gt 0) {
+        $preflightOptionList.RemoveAt($preflightOptionList.Count - 1)
+    }
     $preflightOptions = @($preflightOptionList)
-    $preflightOptions += @('--dry-run', '--ignore-scripts', '--engine-strict', '--loglevel=error')
+    $preflightOptions += @('--dry-run', '--ignore-scripts', '--engine-strict', '--loglevel=error') + $lastOption
     $preflightArgs = New-NpmInstallArguments -Options $preflightOptions -Packages @($Package)
     $forceWasSet = Test-Path Env:NPM_CONFIG_FORCE
     $engineStrictWasSet = Test-Path Env:NPM_CONFIG_ENGINE_STRICT

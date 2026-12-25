@@ -1263,6 +1263,20 @@ npm_preflight_candidate_engine() {
 		preflight_options+=("$flag")
 	done
 
+	# npm takes the argument after a flag that lacks its value as that value,
+	# but never "--". Such a flag goes last: before --dry-run, it would turn
+	# this check into an install.
+	local last_option="" count="${#preflight_options[@]}"
+	if [ "$count" -gt 0 ]; then
+		case "${preflight_options[count - 1]}" in
+		--no-* | *=*) ;;
+		-*)
+			last_option="${preflight_options[count - 1]}"
+			unset "preflight_options[count - 1]"
+			;;
+		esac
+	fi
+
 	local npm_log_dir="" npm_err_log=""
 	command_temp_dir npm_log_dir || {
 		command_outcome_set ok command-succeeded ""
@@ -1270,10 +1284,10 @@ npm_preflight_candidate_engine() {
 	}
 
 	npm_err_log="$npm_log_dir/stderr"
-	debug "+ npm install -g ${preflight_options[*]} --dry-run --ignore-scripts --engine-strict --loglevel=error -- ${package}"
+	debug "+ npm install -g ${preflight_options[*]} --dry-run --ignore-scripts --engine-strict --loglevel=error ${last_option:+${last_option} }-- ${package}"
 	npm_config_force=false npm_config_engine_strict=true npm_config_loglevel=error \
 		NPM_CONFIG_FORCE=false NPM_CONFIG_ENGINE_STRICT=true NPM_CONFIG_LOGLEVEL=error \
-		command_execute "node: checking engine compatibility for ${package}" npm install -g "${preflight_options[@]}" --dry-run --ignore-scripts --engine-strict --loglevel=error -- "$package" >/dev/null 2>"$npm_err_log"
+		command_execute "node: checking engine compatibility for ${package}" npm install -g "${preflight_options[@]}" --dry-run --ignore-scripts --engine-strict --loglevel=error ${last_option:+"$last_option"} -- "$package" >/dev/null 2>"$npm_err_log"
 	if grep -q 'EBADENGINE' "$npm_err_log"; then
 		command_outcome_set skip incompatible-engine "package is incompatible with the active Node runtime"
 	else
