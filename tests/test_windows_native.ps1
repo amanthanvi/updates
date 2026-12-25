@@ -2600,7 +2600,7 @@ if (Should-RunTest 'native payload runs Skills update module') {
             Assert-Equal -Expected 0 -Actual $result.ExitCode -Message "Skills module should succeed`n$($result.Output)"
             $calls = Get-Content -LiteralPath $log -Raw
             Assert-Match -Text $calls -Pattern '(?m)^skills:update --global\s*$' -Message 'Skills module should update only global skills by default'
-            Assert-Equal -Expected $projectDir -Actual (Get-Content -LiteralPath $cwdLog -Raw).Trim() -Message 'Skills should run from the caller project, not the updates installation'
+            Assert-Equal -Expected $installRoot -Actual (Get-Content -LiteralPath $cwdLog -Raw).Trim() -Message 'Skills should run outside the caller project unless it updates that project'
 
             $emptyPath = Join-Path $installRoot 'empty-skills-path'
             $null = New-Item -ItemType Directory -Path $emptyPath -Force
