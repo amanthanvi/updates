@@ -3212,7 +3212,8 @@ def version_satisfies(version, specifier):
     if not specifier:
         return True
     try:
-        return Version(str(version)) in specifier
+        # The version is chosen already, so a prerelease counts, as in pip check.
+        return specifier.contains(Version(str(version)), prereleases=True)
     except InvalidVersion:
         return False
 
@@ -3260,16 +3261,18 @@ if not user_roots:
 installed = {}
 user_installed = {}
 requirements = []
-for dist in importlib_metadata.distributions():
+# Python uses the first copy of a package on its path. The others, and what they
+# require, do not count. Like pip, leave out the current directory ("").
+for dist in importlib_metadata.distributions(path=[entry for entry in sys.path if entry]):
     name = dist.metadata.get("Name")
     if not name:
         continue
     key = canonicalize_name(name)
-    in_user_site = distribution_is_under(dist, user_roots)
-    if key not in installed or in_user_site:
-        installed[key] = str(dist.version)
-    if in_user_site:
+    if distribution_is_under(dist, user_roots):
         user_installed.setdefault(key, str(dist.version))
+    if key in installed:
+        continue
+    installed[key] = str(dist.version)
     for req_text in dist.requires or []:
         requirements.append((key, name, req_text))
 
@@ -3902,10 +3905,39 @@ node_require_ncu() {
 	return 2
 }
 
+node_require_npm() {
+	ensure_cmd_or_skip npm node || return $?
+	is_wsl || return 0
+	# WSL also searches the PATH of Windows, so this can be the npm of Windows.
+	local root=""
+	command_capture root "node: locating global packages" npm root -g 2>/dev/null
+	if [[ "$root" = *\\* ]]; then
+		module_unavailable node "this npm belongs to Windows; install Node.js in WSL, or run updates on Windows"
+		return $?
+	fi
+}
+
+# npm link ties a global package to a checkout someone works in, and installing a
+# release would replace that link. Drop such packages from the
+# "<package>\t<version>" lines in the variable <list>.
+node_drop_linked() {
+	local list="$1" root="" name version unlinked=""
+	[ -n "${!list}" ] || return 0
+	command_capture root "node: locating global packages" npm root -g 2>/dev/null && [ -n "$root" ] || return 0
+	while IFS=$'\t' read -r name version; do
+		if [ -L "${root}/${name}" ]; then
+			[ "$CHECK" -eq 1 ] || log "node: leaving ${name} alone, because npm link ties it to a local folder."
+			continue
+		fi
+		unlinked="${unlinked}${name}"$'\t'"${version}"$'\n'
+	done <<<"${!list}"
+	printf -v "$list" '%s' "$unlinked"
+}
+
 module_node() {
 	log "npm globals $(emoji "📦")"
 	node_require_ncu || return $?
-	ensure_cmd_or_skip npm node || return $?
+	node_require_npm || return $?
 
 	if [ "$DRY_RUN" -eq 1 ]; then
 		log "DRY RUN: $(ncu_command_label)"
@@ -3930,6 +3962,7 @@ module_node() {
 		err "node: failed to parse ncu JSON output"
 		return 1
 	fi
+	node_drop_linked pairs
 
 	local -a packages=()
 	local name ver
@@ -4035,6 +4068,22 @@ python_warn_venv() {
 	[ -z "$PYTHON_VENV" ] || warn "python: using the active virtual environment (${PYTHON_VENV}), not global packages"
 }
 
+# pip lists nothing as outdated, and exits 0, when it cannot read its package
+# index. Print that problem from the log of this pip run. A release that it did
+# find came from another index. An index answers 403 or 404 for a package that it
+# does not have.
+pip_index_problem() {
+	awk '
+		/Found link/ { found = 1 }
+		/Could not fetch URL/ && !/: 40[34] Client Error/ {
+			sub(/.*Could not fetch URL [^ ]*: /, "")
+			sub(/ - skipping$/, "")
+			reason = $0
+		}
+		END { if (reason != "") print "pip could not read " (found ? "one of its package indexes: " : "its package index: ") reason }
+	' "$1" 2>/dev/null
+}
+
 module_python() {
 	log "Python globals $(emoji "🐍")"
 	python_prepare || return $?
@@ -4062,7 +4111,11 @@ module_python() {
 		pip_install_args+=(--user)
 	fi
 	if [ "$break_system" -eq 1 ]; then
-		pip_install_args+=(--break-system-packages)
+		# pip before 23.0.1 has no such option, and fails when it is given.
+		local pip_help=""
+		if ! python_capture pip_help "python: checking pip capabilities" -m pip install --help 2>/dev/null || [[ "$pip_help" = *--break-system-packages* ]]; then
+			pip_install_args+=(--break-system-packages)
+		fi
 	fi
 
 	local -a pip_guard_install_args=()
@@ -4098,8 +4151,12 @@ module_python() {
 		return 0
 	fi
 
-	local outdated_json
-	if ! command_capture outdated_json "python: checking outdated packages" "${pip_list_args[@]}"; then
+	local outdated_json list_log_dir="" index_problem=""
+	command_temp_dir list_log_dir || {
+		err "python: failed to create temp dir for the pip log"
+		return 1
+	}
+	if ! PIP_LOG="${list_log_dir}/log" command_capture outdated_json "python: checking outdated packages" "${pip_list_args[@]}"; then
 		err "python: failed to query outdated packages"
 		return 1
 	fi
@@ -4117,8 +4174,24 @@ module_python() {
 		packages+=("$pkg")
 	done <<<"$names"
 
+	index_problem="$(pip_index_problem "${list_log_dir}/log")"
+	command_remove_temp "$list_log_dir"
+	case "$index_problem" in
+	'') ;;
+	*' one of '*)
+		# Not a failure: a private index may be reachable only at work.
+		warn "python: ${index_problem}"
+		;;
+	*)
+		err "python: ${index_problem}"
+		return 1
+		;;
+	esac
+
 	if [ "${#packages[@]}" -eq 0 ]; then
-		if [ "$use_user" -eq 1 ]; then
+		if [ -n "$index_problem" ]; then
+			return 0
+		elif [ "$use_user" -eq 1 ]; then
 			log "All user-site Python packages are up-to-date. $(emoji "✅")"
 		else
 			log "All Python packages are up-to-date. $(emoji "✅")"
@@ -4312,6 +4385,8 @@ for p in json.loads(text[end:]):
 	while [ "$next" -lt "${#packages[@]}" ] || [ "${#pids[@]}" -gt 0 ]; do
 		while [ "$next" -lt "${#packages[@]}" ] && [ "${#pids[@]}" -lt "$PARALLEL" ]; do
 			pkg="${packages[$next]}"
+			# While pip replaces its own files, no other pip can run.
+			case " $pkg ${pid_pkgs[*]} " in *" pip "*) [ "${#pids[@]}" -eq 0 ] || break ;; esac
 			COMMAND_PROGRESS_STYLE='command' command_progress "python: installing $pkg"
 			exec_interruptible "${pip_install_args[@]}" "$pkg" </dev/null >"${pip_log_dir}/${pkg}.log" 2>&1 3<&- 4>&- 5>&- 6>&- 8>&- &
 			child=$!
@@ -4494,7 +4569,8 @@ module_gh() {
 command_manager_note() {
 	local path="" real="" manager=""
 	path="$(command -v "$1" 2>/dev/null)" || return 0
-	real="$(readlink -f "$path" 2>/dev/null)" || real="$path"
+	# readlink has no -f before macOS 12.3.
+	real="$(readlink -f "$path" 2>/dev/null || readlink "$path")" || real="$path"
 	case "$real" in
 	*/.bun/*) manager=Bun ;;
 	*/pnpm/*) manager=pnpm ;;
@@ -4991,7 +5067,7 @@ check_linux() {
 
 check_node() {
 	node_require_ncu || return $?
-	ensure_cmd_or_skip npm node || return $?
+	node_require_npm || return $?
 	local raw="" pairs=""
 	local -a ncu=("$NCU_CMD")
 	[ "$NCU_MODE" != npx ] || ncu+=(--yes npm-check-updates)
@@ -5000,6 +5076,7 @@ check_node() {
 		CHECK_NOTE="could not parse the npm-check-updates output"
 		return 1
 	fi
+	node_drop_linked pairs
 	inventory_node || INVENTORY=""
 	check_add "$(awk -F '\t' '
 		NR == FNR { version[$1] = $2; next }
@@ -5028,16 +5105,24 @@ check_bun() {
 check_python() {
 	python_prepare || return $?
 	python_warn_venv
-	local raw="" rows=""
+	local raw="" rows="" log_dir=""
 	local -a args=(-m pip --disable-pip-version-check list --outdated --format=json --exclude-editable --no-input)
 	[ "$PYTHON_USE_USER" -eq 0 ] || args+=(--user)
-	query raw "$PYTHON_CMD" ${PYTHON_CMD_ARG:+"$PYTHON_CMD_ARG"} "${args[@]}" || check_failed || return 1
+	command_temp_dir log_dir || return 1
+	PIP_LOG="${log_dir}/log" query raw "$PYTHON_CMD" ${PYTHON_CMD_ARG:+"$PYTHON_CMD_ARG"} "${args[@]}" || check_failed || return 1
 	if ! python_capture rows "python: reading outdated package list" -c 'import sys, json
 for p in json.load(sys.stdin): print("%s\t%s\t%s" % (p["name"], p.get("version", ""), p.get("latest_version", "")))' <<<"$raw" 2>/dev/null; then
 		CHECK_NOTE="could not parse the pip output"
 		return 1
 	fi
+	CHECK_NOTE="$(pip_index_problem "${log_dir}/log")"
+	command_remove_temp "$log_dir"
 	check_add "$rows"
+	case "$CHECK_NOTE" in
+	'') ;;
+	*' one of '*) [ -n "$rows" ] || return 3 ;;
+	*) return 1 ;;
+	esac
 }
 
 check_uv() {
