@@ -1929,6 +1929,16 @@ function Test-GoVersionNewer {
     return ([version]$Matches[1] -gt $installedVersion)
 }
 
+# Say why there is nothing to update: a broken Go, for example with a stale
+# GOROOT, lists no binaries either.
+function Resolve-NoGoBinaries {
+    param([string]$Go)
+
+    $result = Invoke-CapturedProcess -FilePath $Go -ArgumentList @('env', 'GOBIN')
+    if ($result.ExitCode -eq 0) { return (Resolve-MissingDependency -ModuleName 'go' -Detail 'no binaries installed with go install found.') }
+    return (Resolve-MissingDependency -ModuleName 'go' -Detail ('go env failed: {0}' -f (Get-FailureReason -Result $result)))
+}
+
 function Invoke-ModuleGo {
     $go = Resolve-ApplicationCommand @('go.exe', 'go')
     if (-not $go) {
@@ -1952,9 +1962,7 @@ function Invoke-ModuleGo {
     }
 
     $binaries = @(Get-GoInstalledBinaries -Go $go)
-    if ($binaries.Count -eq 0) {
-        return (Resolve-MissingDependency -ModuleName 'go' -Detail 'no binaries installed with go install found.')
-    }
+    if ($binaries.Count -eq 0) { return (Resolve-NoGoBinaries -Go $go) }
     if ($script:DryRun) {
         foreach ($binary in $binaries) {
             Write-LogLine ('DRY RUN: go install {0}@latest (if newer than {1})' -f $binary.Package, $binary.Version)
@@ -2323,21 +2331,20 @@ function Get-CheckUv {
     if (-not $uv) { return (Resolve-MissingDependency -ModuleName 'uv' -Detail 'uv not found.') }
     $result = Invoke-Query -FilePath $uv -ArgumentList @('tool', 'list', '--outdated')
     if ($result.ExitCode -ne 0) {
-        if ($result.Stderr -match 'unexpected argument') {
-            $script:CheckNote = 'this uv has no uv tool list --outdated'
-            return 3
-        }
-        return (Set-CheckFailure -Result $result)
+        if ($result.Stderr -notmatch 'unexpected argument') { return (Set-CheckFailure -Result $result) }
+        $script:CheckNote = 'this uv has no uv tool list --outdated'
     }
     Add-CheckRows -Text $result.Stdout -Pattern '^(?<package>\S+) v(?<from>\S+) .*\[latest: (?<to>[^\]]+)\]'
     if (Test-UvStandaloneInstall -UvPath $uv) {
         $self = Invoke-Query -FilePath $uv -ArgumentList @('self', 'update', '--dry-run')
         if ($self.ExitCode -eq 0) {
-            Add-CheckRows -Text $self.Output -Pattern '^Would update (?<package>uv) from v(?<from>\S+) to v(?<to>\S+)'
-        } elseif (-not (Test-UvRefusal -Result $self)) {
+            # "Would update uv from v0.13.0 to v0.14.0", or "to the latest version"
+            Add-CheckRows -Text $self.Output -Pattern '^Would update (?<package>uv) from v(?<from>\S+) to (?:the |v)?(?<to>\S+)'
+        } elseif (-not (Test-UvRefusal -Result $self) -and $self.Stderr -notmatch 'unexpected argument') {
             return (Set-CheckFailure -Result $self)
         }
     }
+    if ($script:CheckNote -and $script:CheckRows.Count -eq 0) { return 3 }
     return 0
 }
 
@@ -2345,14 +2352,13 @@ function Get-CheckPipx {
     $pipx = Resolve-ApplicationCommand @('pipx.exe', 'pipx')
     if (-not $pipx) { return (Resolve-MissingDependency -ModuleName 'pipx' -Detail 'pipx not found.') }
     $result = Invoke-Query -FilePath $pipx -ArgumentList @('list', '--outdated')
-    if ($result.ExitCode -ne 0) {
-        if ($result.Stderr -match 'unrecognized arguments') {
-            $script:CheckNote = 'this pipx has no pipx list --outdated'
-            return 3
-        }
-        return (Set-CheckFailure -Result $result)
+    if ($result.ExitCode -ne 0 -and $result.Stderr -match 'unrecognized arguments') {
+        $script:CheckNote = 'this pipx has no pipx list --outdated'
+        return 3
     }
     Add-CheckRows -Text $result.Stdout -Pattern '^(?<package>\S+): (?<from>\S+) -> (?<to>\S+)'
+    # It fails when it cannot check one app, but still lists the others.
+    if ($result.ExitCode -ne 0) { return (Set-CheckFailure -Result $result) }
     return 0
 }
 
@@ -2375,8 +2381,9 @@ function Get-CheckGh {
     }
     if ([string]::IsNullOrWhiteSpace($list.Stdout)) { return (Skip-Module -ModuleName 'gh' -Reason 'no gh extensions installed.') }
     $result = Invoke-Query -FilePath $gh -ArgumentList @('extension', 'upgrade', '--all', '--dry-run')
-    if ($result.ExitCode -ne 0) { return (Set-CheckFailure -Result $result) }
     Add-CheckRows -Text $result.Output -Pattern '^\s*\[(?<package>[^\]]*)\]: would have upgraded from (?<from>\S+) to (?<to>\S+)'
+    # It fails when it cannot check one extension, but still lists the others.
+    if ($result.ExitCode -ne 0) { return (Set-CheckFailure -Result $result) }
     return 0
 }
 
@@ -2384,16 +2391,16 @@ function Get-CheckGo {
     $go = Resolve-ApplicationCommand @('go.exe', 'go')
     if (-not $go) { return (Resolve-MissingDependency -ModuleName 'go' -Detail 'go not found.') }
     $binaries = @(Get-GoInstalledBinaries -Go $go)
+    if ($binaries.Count -eq 0 -and [string]::IsNullOrWhiteSpace($script:GoBinaries)) { return (Resolve-NoGoBinaries -Go $go) }
     # With GO_BINARIES, check only what it lists without a pinned version.
     if (-not [string]::IsNullOrWhiteSpace($script:GoBinaries)) {
         $listed = @(Split-ModuleList -Value $script:GoBinaries | ForEach-Object { $_ -replace '@latest$', '' })
+        $known = @($binaries | ForEach-Object { $_.Package; '{0}@{1}' -f $_.Package, $_.Version })
+        $unchecked = @($listed | Where-Object { $_ -cnotin $known })
+        if ($unchecked.Count -gt 0) { $script:CheckNote = 'cannot compare {0}' -f ($unchecked -join ', ') }
         $binaries = @($binaries | Where-Object { $_.Package -cin $listed })
-        if ($binaries.Count -eq 0) {
-            $script:CheckNote = 'what GO_BINARIES lists is pinned or not installed yet'
-            return 3
-        }
+        if ($binaries.Count -eq 0) { return $(if ($unchecked.Count -gt 0) { 3 } else { 0 }) }
     }
-    if ($binaries.Count -eq 0) { return (Resolve-MissingDependency -ModuleName 'go' -Detail 'no binaries installed with go install found.') }
     $latest = Get-GoLatestVersions -Go $go -Modules @($binaries | ForEach-Object { $_.Module })
     $missing = @()
     foreach ($binary in $binaries) {
@@ -2403,7 +2410,7 @@ function Get-CheckGo {
             Add-CheckRow -Package $binary.Name -From $binary.Version -To $latest[$binary.Module]
         }
     }
-    if ($missing.Count -eq 0) { return 0 }
+    if ($missing.Count -eq 0) { return $(if ($script:CheckNote -and $script:CheckRows.Count -eq 0) { 3 } else { 0 }) }
     $script:CheckNote = 'could not find the newest version of {0}' -f ($missing -join ', ')
     return 1
 }
@@ -2582,9 +2589,8 @@ function Get-ModuleInventory {
             if (-not $rustup) { return $null }
             $inventory = [ordered]@{}
             foreach ($line in ((Invoke-Query -FilePath $rustup -ArgumentList @('toolchain', 'list')).Stdout -split "`r?`n")) {
-                # A toolchain named after a version never changes.
                 $toolchain = ($line.Trim() -split ' ')[0]
-                if (-not $toolchain -or $toolchain -match '^\d') { continue }
+                if (-not $toolchain) { continue }
                 $version = Invoke-Query -FilePath $rustup -ArgumentList @('run', $toolchain, 'rustc', '--version')
                 if ($version.ExitCode -eq 0) { $inventory[$toolchain] = $version.Stdout.Trim() -replace '^rustc ', '' }
             }
