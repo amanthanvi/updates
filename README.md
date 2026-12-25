@@ -162,11 +162,11 @@ Unsupported modules skip during default selection; explicitly selecting one with
 
 A scheduler starts jobs with a short `PATH`, so tools can seem to be missing, and missing tools are skipped. Set `PATH`, and use `--require` for the modules that must run, so that a missing tool fails the job. Use `-n`, because nobody can answer a prompt. If a run is still going, the next one stops with an error instead of overlapping.
 
-cron (macOS or Linux), daily at 09:00. Cron mails you only what the job prints, which here is one line when a run fails:
+cron (macOS or Linux), daily at 09:00. `--skip linux` leaves out the system packages, because nobody can type the `sudo` password; if you use Homebrew, add `brew` to `--require`. Cron mails you only what the job prints, which here is one line when a run fails:
 
 ```cron
-PATH=/opt/homebrew/bin:/usr/local/bin:/home/me/.local/bin:/usr/bin:/bin
-0 9 * * * updates -n --require brew,node >"$HOME/updates.log" 2>&1 || echo "updates failed: see ~/updates.log"
+PATH=/opt/homebrew/bin:/home/linuxbrew/.linuxbrew/bin:/usr/local/bin:/home/me/.local/bin:/usr/bin:/bin
+0 9 * * * updates -n --skip linux --require node >"$HOME/updates.log" 2>&1 || echo "updates failed: see ~/updates.log"
 ```
 
 systemd user timer (Linux):
