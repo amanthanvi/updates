@@ -833,7 +833,7 @@ Purpose: update AI coding CLIs that a package manager does not own.
 - **Metrics:** JSONL events include per-module timing (`seconds` field) and overall `total_seconds`.
 - **Alerts:** Not applicable (CLI tool, not a service). Users can parse JSONL `summary` events for CI alerting.
 - **Debugging:**
-  - `--log-level debug` prints every command before execution.
+  - `--log-level debug` prints the commands that update something before they run, prefixed with `+`, except self-update's own and non-guarded Bash pip upgrades, which show as `python: installing <package>`. Read-only queries may be missing.
   - `--json` provides structured events for programmatic analysis.
   - Self-update logs detailed skip reasons at debug level.
 
