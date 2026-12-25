@@ -255,7 +255,7 @@ Control characters in strings are escaped, so every line is valid JSON. `timesta
 
 ### 3.9 --check
 
-Lists what a run with the same options would update. It installs nothing, never uses `sudo`, never asks a question, and never self-updates. It may refresh a tool's own index: `brew outdated` updates Homebrew's on Homebrew's schedule, and repos are fetched, not merged. Without a usable `ncu`, `node` runs npm-check-updates through `npx`, which downloads it to npm's cache, as a run does.
+Lists what a run with the same options would update. It installs nothing, never uses `sudo`, never asks a question, except through a custom SSH command (see below), and never self-updates. It may refresh a tool's own index: `brew outdated` updates Homebrew's on Homebrew's schedule, and repos are fetched, not merged. Without a usable `ncu`, `node` runs npm-check-updates through `npx`, which downloads it to npm's cache, as a run does.
 
 - Each selected module ends in one state: outdated, up to date, can't tell, skipped, or failed. "Can't tell" means the tool has no read-only query; it is never reported as up to date.
 - A check that failed partway still lists what it found, and counts it in `packages`.
