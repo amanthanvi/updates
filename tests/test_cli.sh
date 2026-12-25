@@ -2867,6 +2867,36 @@ grep -q 'npm warn allow-scripts install scripts need approval' "$npm_allow_scrip
 
 UPDATES_TEST_CASE
 
+run_test "node keeps the saved allow-scripts list when it retries" <<'UPDATES_TEST_CASE'
+write_ncu_stub '{"opencode-ai":"1.17.8"}'
+config_home_saved_scripts="${tmp_dir}/home-saved-scripts"
+mkdir -p "$config_home_saved_scripts"
+echo "NODE_NPM_INSTALL_FLAGS=--legacy-peer-deps" >"${config_home_saved_scripts}/.updatesrc"
+# shellcheck disable=SC2016
+write_stub npm '
+echo "npm $*" >>"$CALL_LOG"
+case " $* " in
+*" config get -g --legacy-peer-deps -- allow-scripts "*) printf "%b\n" "$NPM_SAVED"; exit "$NPM_CONFIG_RC" ;;
+*" --dry-run "* | *" --allow-scripts="*) ;;
+*) echo "npm warn install-scripts Run \`npm install -g --allow-scripts=koffi\` to allow these scripts once" >&2 ;;
+esac
+'
+# On the command line, the list replaces the saved one: npm would block scripts
+# that the user already approved. An unclear answer adds nothing.
+while IFS="|" read -r saved config_rc expected; do
+	: >"$CALL_LOG"
+	NPM_SAVED="$saved" NPM_CONFIG_RC="$config_rc" HOME="$config_home_saved_scripts" "$SCRIPT" --only node --no-emoji --no-color >/dev/null 2>&1 </dev/null
+	grep -Fxq -- "npm install -g --allow-scripts=${expected} --legacy-peer-deps -- opencode-ai@1.17.8" "$CALL_LOG"
+done <<'EOF'
+esbuild,sharp@1.0.0|0|koffi,esbuild,sharp@1.0.0
+|0|koffi
+undefined|0|koffi
+esbuild|1|koffi
+a=1\nb=2|0|koffi
+EOF
+
+UPDATES_TEST_CASE
+
 run_test "node does not take an ignored npm setting for scripts that need approval" <<'UPDATES_TEST_CASE'
 write_ncu_stub '{"opencode-ai":"1.17.8"}'
 # npm 11.17 tags these lines allow-scripts, and later versions install-scripts.

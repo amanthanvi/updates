@@ -1361,7 +1361,14 @@ run_npm_global_install_one() {
 			fi
 			warn "node: npm install scripts need approval for ${package}; retrying once with npm-provided allow-scripts list"
 			command_remove_temp "$npm_log_dir"
-			install_options=("$COMMAND_OUTCOME_RETRY_ARG" "${install_options[@]}")
+			# On the command line, the list replaces the saved one, and npm would
+			# block scripts that the user already approved.
+			local saved_scripts=""
+			command_capture saved_scripts "node: reading the saved allow-scripts list" npm config get -g "${install_options[@]}" -- allow-scripts 2>/dev/null || saved_scripts=""
+			case "$saved_scripts" in
+			undefined | *$'\n'*) saved_scripts="" ;;
+			esac
+			install_options=("${COMMAND_OUTCOME_RETRY_ARG}${saved_scripts:+,${saved_scripts}}" "${install_options[@]}")
 			scripts_retried=1
 			;;
 		fail:incompatible-engine)

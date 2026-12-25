@@ -45,8 +45,8 @@ function Invoke-WithTempInstall {
 }
 
 # Run $Body with the payload's functions loaded and $Npm in npm's place. $Npm gets
-# the joined arguments and returns an exit code and stderr; $script:NpmCalls and
-# $script:NpmMessages keep the calls, and the warnings and errors.
+# the joined arguments and returns an exit code and stderr, or stdout for npm
+# config. $script:NpmCalls keeps the calls, and $script:NpmMessages what was said.
 function Invoke-WithFakeNpm {
     param([scriptblock]$Npm, [scriptblock]$Body)
 
@@ -60,10 +60,10 @@ function Invoke-WithFakeNpm {
     function Invoke-CapturedProcess {
         param([string]$FilePath, [string[]]$ArgumentList)
         $script:NpmCalls.Add($ArgumentList -join ' ')
-        $reply = @(& $script:NpmReply ($ArgumentList -join ' ')) + @(0, '')
-        $stdout = if ($ArgumentList[0] -eq 'config') { $reply[1] } else { '' }
-        $stderr = if ($ArgumentList[0] -eq 'config') { '' } else { $reply[1] }
-        return [pscustomobject]@{ ExitCode = $reply[0]; Stdout = $stdout; Stderr = $stderr; Output = $stdout + $stderr }
+        $code, $text = & $script:NpmReply ($ArgumentList -join ' ')
+        $stdout = if ($ArgumentList[0] -eq 'config') { [string]$text } else { '' }
+        $stderr = if ($ArgumentList[0] -eq 'config') { '' } else { [string]$text }
+        return [pscustomobject]@{ ExitCode = $code; Stdout = $stdout; Stderr = $stderr; Output = $stdout + $stderr }
     }
     . $Body
 }
@@ -973,6 +973,34 @@ if (Should-RunTest 'native node engine check keeps --dry-run when a configured f
             $script:NodeNpmInstallFlags = '--no-dry-run'
             $null = Invoke-NpmGlobalInstall -Npm 'npm' -Packages @('example-cli@2.0.0')
             Assert-Equal -Expected 'install -g --no-dry-run --dry-run --ignore-scripts --engine-strict --no-force --loglevel=error -- example-cli@2.0.0' -Actual $script:NpmCalls[0] -Message 'the check must stay a dry run'
+        }
+    }
+}
+
+if (Should-RunTest 'native node keeps the saved allow-scripts list when it retries') {
+    Invoke-TestCase 'native node keeps the saved allow-scripts list when it retries' {
+        Invoke-WithFakeNpm -Npm {
+            param($Arguments)
+            if ($Arguments -eq 'config get -g --legacy-peer-deps -- allow-scripts') { return $script:NpmSaved }
+            if ($Arguments -match '--dry-run|--allow-scripts=') { return 0 }
+            return @(0, "npm warn install-scripts Run ``npm install -g --allow-scripts=koffi`` to allow these scripts once`n")
+        } -Body {
+            # On the command line, the list replaces the saved one: npm would block
+            # scripts that the user already approved. An unclear answer adds nothing.
+            $script:NodeNpmInstallFlags = '--legacy-peer-deps'
+            foreach ($case in @(
+                    @(@(0, "esbuild,sharp@1.0.0`n"), 'koffi,esbuild,sharp@1.0.0'),
+                    @(@(0, "sharp@1.0.0||1.1.0`n"), 'koffi,sharp@1.0.0 || 1.1.0'),
+                    @(@(0, "`n"), 'koffi'),
+                    @(@(0, "undefined`n"), 'koffi'),
+                    @(@(1, "esbuild`n"), 'koffi'),
+                    @(@(0, "a=1`nb=2`n"), 'koffi')
+                )) {
+                $script:NpmSaved = $case[0]
+                $script:NpmCalls.Clear()
+                Assert-Equal -Expected 0 -Actual (Invoke-NpmGlobalInstall -Npm 'npm' -Packages @('opencode-ai@1.17.8')) -Message 'the retry should succeed'
+                Assert-Equal -Expected "install -g --allow-scripts=$($case[1]) --legacy-peer-deps -- opencode-ai@1.17.8" -Actual $script:NpmCalls[-1] -Message 'the retry should name the saved packages too'
+            }
         }
     }
 }

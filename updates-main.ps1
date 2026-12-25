@@ -1297,7 +1297,16 @@ function Invoke-NpmGlobalInstallOne {
                 return 0
             }
             Write-WarnLine ("node: npm install scripts need approval for {0}; retrying once with npm-provided allow-scripts list" -f $Package)
-            $options = @($outcome.RetryArgument) + @($options)
+            # On the command line, the list replaces the saved one, and npm would
+            # block scripts that the user already approved. With spaces around it,
+            # || is quoted; cmd.exe would act on a bare one.
+            $retryArgument = $outcome.RetryArgument
+            $saved = Invoke-CapturedProcess -FilePath $Npm -ArgumentList (@('config', 'get', '-g') + $options + @('--', 'allow-scripts'))
+            $savedScripts = $saved.Stdout.Trim() -replace '\s*\|\|\s*', ' || '
+            if ($saved.ExitCode -eq 0 -and $savedScripts -and $savedScripts -ne 'undefined' -and $savedScripts -notmatch '[\r\n&<>^%"]') {
+                $retryArgument += ",$savedScripts"
+            }
+            $options = @($retryArgument) + @($options)
             $scriptsRetried = $true
             continue
         }
