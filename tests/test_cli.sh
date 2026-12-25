@@ -2541,7 +2541,7 @@ echo "npx runs in $PWD" >>"$CALL_LOG"
 echo "{\"example-cli\":\"2.0.0\"}"
 '
 # shellcheck disable=SC2016
-write_stub npm 'echo "npm $*" >>"$CALL_LOG"'
+write_stub npm 'echo "npm $*" >>"$CALL_LOG"; echo "npm runs in $PWD" >>"$CALL_LOG"'
 : >"$CALL_LOG"
 out="$("$SCRIPT" --dry-run --only node --no-emoji --no-color)"
 echo "$out" | grep -q 'DRY RUN: npx --yes npm-check-updates -g --enginesNode --jsonUpgraded --packageManager npm'
@@ -2552,8 +2552,10 @@ fi
 out="$("$SCRIPT" --only node --no-emoji --no-color)"
 echo "$out" | grep -q '^==> node END (OK)'
 grep -q '^npx --yes npm-check-updates -g --enginesNode --jsonUpgraded --packageManager npm$' "$CALL_LOG"
-# npx would run a copy that the current project brings along.
+# npx would run a copy that the current project brings along. npm goes with it,
+# because asdf and mise choose the Node version by directory.
 grep -qx 'npx runs in /' "$CALL_LOG"
+[ "$(grep '^npm runs in ' "$CALL_LOG" | sort -u)" = 'npm runs in /' ]
 : >"$CALL_LOG"
 "$SCRIPT" --check --only node --no-emoji --no-color >/dev/null 2>&1 || true
 grep -qx 'npx runs in /' "$CALL_LOG"

@@ -943,8 +943,9 @@ exec_interruptible() {
 	trap - EXIT INT TERM
 	# Python imports modules from the current directory, and npx prefers a
 	# project's own copy of a package, so a checkout could run its own code here.
+	# npm goes with them: asdf and mise choose the Node version by directory.
 	case "$1" in
-	py | python | python3 | ncu | npx)
+	py | python | python3 | ncu | npm | npx)
 		set -- "$(command_path "$1")" "${@:2}"
 		cd / || exit
 		;;
