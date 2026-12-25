@@ -2630,7 +2630,8 @@ function Test-GitCheckout {
         return $false
     }
     try {
-        $result = Invoke-CapturedProcess -FilePath $git -ArgumentList @('-C', $script:InstallRoot, 'rev-parse', '--is-inside-work-tree')
+        # The install may be below a home folder that is itself a repository.
+        $result = Invoke-CapturedProcess -FilePath $git -ArgumentList @('-C', $script:InstallRoot, 'ls-files', '--error-unmatch', 'updates.ps1')
     } catch {
         return $false
     }

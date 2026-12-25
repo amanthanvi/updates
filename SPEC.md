@@ -775,6 +775,7 @@ Purpose: update AI coding CLIs that a package manager does not own.
   - a valid `install-source.json`
   - a user-writable install root proven by a real create/delete probe
   - a non-symlink, non-git-checkout, non-mixed/manual partial install
+- On native Windows, an install counts as a git checkout when Git tracks its `updates.ps1`. One that only sits below another repository, such as a versioned home folder, does not.
 - Native Windows apply flow:
   - validate receipt + release metadata
   - download and verify `updates-windows.zip`, `updates-release.json`, and `SHA256SUMS`

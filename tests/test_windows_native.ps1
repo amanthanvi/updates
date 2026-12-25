@@ -2081,6 +2081,24 @@ if (Should-RunTest 'native payload self-update rejects redirected mutation roots
     }
 }
 
+if (Should-RunTest 'native payload self-updates an install below a versioned home folder') {
+    Invoke-TestCase 'native payload self-updates an install below a versioned home folder' {
+        Invoke-WithTempInstall {
+            param($testRoot)
+            $installRoot = Join-Path $testRoot 'Programs/updates'
+            Install-RepoWindowsRuntime -RepoRoot $repoRoot -InstallRoot $installRoot
+            & git init --quiet $testRoot
+            & {
+                . (Resolve-RepoWindowsPayloadSource -RepoRoot $repoRoot)
+                $script:InstallRoot = $installRoot
+                Assert-True -Condition (-not (Test-GitCheckout)) -Message 'an install that Git does not track is not a checkout'
+                & git -C $installRoot add updates.ps1
+                Assert-True -Condition (Test-GitCheckout) -Message 'an install that Git tracks is a checkout'
+            }
+        }
+    }
+}
+
 if (Should-RunTest 'native payload self-update skips live metadata fetch when cache is fresh') {
     Invoke-TestCase 'native payload self-update skips live metadata fetch when cache is fresh' {
         Invoke-WithTempInstall {
