@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Subprocess regressions using isolated, marker-controlled command stubs."""
 import fcntl
+import io
 import json
 import os
 from pathlib import Path
@@ -581,19 +582,20 @@ class ExecutionTests(unittest.TestCase):
 
 
 def main(args):
-    """Serve tests/run_cases.py: print the cases, or run one of them."""
+    """Serve tests/run_cases.py, or run as an ordinary unittest script."""
     if args == ['--list']:
         print('\n'.join(unittest.defaultTestLoader.getTestCaseNames(ExecutionTests)))
         return 0
     if args[:1] == ['--case'] and len(args) == 3:
         name, done_file = args[1:]
-        result = unittest.TextTestRunner(verbosity=0).run(ExecutionTests(name))
+        report = io.StringIO()
+        result = unittest.TextTestRunner(stream=report, verbosity=0).run(ExecutionTests(name))
         if not result.wasSuccessful() or result.skipped or result.testsRun != 1:
+            print(report.getvalue())
             return 1
         Path(done_file).write_text(name)
         return 0
-    runner = str(ROOT / 'tests' / 'run_cases.py')
-    os.execv(sys.executable, [sys.executable, runner, '--suite', 'execution'] + args)
+    unittest.main(verbosity=2)
 
 
 if __name__ == '__main__':
