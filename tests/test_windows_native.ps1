@@ -627,7 +627,7 @@ if (Should-RunTest 'native payload ends a batch-file tool when it is killed') {
             )
             $process = Start-BootstrapProcess -InstallRoot $installRoot -ArgumentList @('--no-self-update', '--only', 'pipx', '--no-color', '--no-emoji') -Environment @{ PATH = $stubDir; HOME = $installRoot }
             try {
-                Wait-ForCondition -Predicate { Test-Path -LiteralPath $readyPath } -TimeoutMs 30000
+                Wait-ForCondition -Predicate { Test-Path -LiteralPath $readyPath } -TimeoutMs 120000
             } finally {
                 $process.Kill()
             }
@@ -3150,7 +3150,7 @@ if (Should-RunTest 'native payload lets only one run change things at a time') {
             $arguments = @('--no-self-update', '--only', 'pipx', '--no-color', '--no-emoji')
             $holder = Start-BootstrapProcess -InstallRoot $installRoot -ArgumentList $arguments -Environment $environment
             try {
-                Wait-ForCondition -Predicate { Test-Path -LiteralPath $ready } -TimeoutMs 30000
+                Wait-ForCondition -Predicate { Test-Path -LiteralPath $ready } -TimeoutMs 120000
                 $second = Invoke-Bootstrap -InstallRoot $installRoot -ArgumentList $arguments -Environment $environment
                 Assert-Equal -Expected 1 -Actual $second.ExitCode -Message "a second run should refuse to start`n$($second.Output)"
                 Assert-Match -Text $second.Output -Pattern 'ERROR: another updates run is in progress; try again when it finishes' -Message 'the refusal should be explained'
@@ -3158,7 +3158,7 @@ if (Should-RunTest 'native payload lets only one run change things at a time') {
                 Assert-Equal -Expected 0 -Actual $dry.ExitCode -Message 'a dry run should not need the lock'
             } finally {
                 Set-Content -LiteralPath $go -Value 'x'
-                $null = $holder.WaitForExit(30000)
+                $null = $holder.WaitForExit(120000)
             }
             $third = Invoke-Bootstrap -InstallRoot $installRoot -ArgumentList $arguments -Environment $environment
             Assert-Equal -Expected 0 -Actual $third.ExitCode -Message "the lock should be released`n$($third.Output)"

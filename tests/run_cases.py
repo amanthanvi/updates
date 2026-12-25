@@ -38,6 +38,14 @@ if ON_WINDOWS:
     KERNEL32.CreateJobObjectW.restype = wintypes.HANDLE
     KERNEL32.AssignProcessToJobObject.argtypes = [wintypes.HANDLE, wintypes.HANDLE]
     KERNEL32.TerminateJobObject.argtypes = [wintypes.HANDLE, wintypes.UINT]
+    KERNEL32.QueryInformationJobObject.argtypes = [
+        wintypes.HANDLE, ctypes.c_int, wintypes.LPVOID, wintypes.DWORD, wintypes.LPVOID]
+
+    class JobCounts(ctypes.Structure):
+        """JOBOBJECT_BASIC_ACCOUNTING_INFORMATION, which is information class 1."""
+        _fields_ = [('times', ctypes.c_int64 * 4), ('page_faults', ctypes.c_uint32),
+                    ('processes', ctypes.c_uint32), ('active', ctypes.c_uint32),
+                    ('terminated', ctypes.c_uint32)]
 # The exit status when no case matches the filter, as unittest and pytest use.
 NO_MATCH = 5
 # This one waits 30 seconds for the default progress interval and does almost no
@@ -75,12 +83,13 @@ class Case:
         env = {key: value for key, value in os.environ.items() if not key.startswith('XDG_')}
         env.update(HOME=str(home), TMPDIR=str(temp))
         self.started = time.monotonic()
+        if ON_WINDOWS:
+            self.job = KERNEL32.CreateJobObjectW(None, None)
         with (folder / 'output').open('wb') as output:
             self.process = subprocess.Popen(
                 SUITES[self.suite] + ['--case', self.name, (folder / 'done').as_posix()], cwd=ROOT, env=env,
                 stdin=subprocess.DEVNULL, stdout=output, stderr=subprocess.STDOUT, start_new_session=True)
         if ON_WINDOWS:
-            self.job = KERNEL32.CreateJobObjectW(None, None)
             KERNEL32.AssignProcessToJobObject(self.job, int(self.process._handle))
 
     def finished(self):
@@ -106,6 +115,12 @@ class Case:
             KERNEL32.TerminateJobObject(self.job, 1)
             self.process.kill()
             self.process.wait()
+            # The job is told to end, and its processes are gone a little later.
+            counts = JobCounts()
+            limit = time.monotonic() + 30
+            while (KERNEL32.QueryInformationJobObject(self.job, 1, ctypes.byref(counts), ctypes.sizeof(counts), None)
+                   and counts.active and time.monotonic() < limit):
+                time.sleep(.05)
             return
         # A case ends what it started before it ends itself.
         for sig in (signal.SIGTERM, signal.SIGKILL):
@@ -168,9 +183,13 @@ def run(cases, jobs, root):
                 ended.append(case)
                 case.report()
     finally:
-        for case in running:
-            if case.process:
-                case.stop()
+        started = [case for case in running if case.process]
+        if ON_WINDOWS:
+            # All at once, because each stop below waits for its processes to end.
+            for case in started:
+                KERNEL32.TerminateJobObject(case.job, 1)
+        for case in started:
+            case.stop()
     return ended
 
 
@@ -216,11 +235,11 @@ def main():
         for folder, _, _ in os.walk(root):
             os.chmod(folder, 0o700)
         # Windows keeps the files of a stopped case open for a moment.
-        for _ in range(50):
-            shutil.rmtree(root, ignore_errors=True)
-            if not root.exists():
-                break
+        limit = time.monotonic() + 30
+        shutil.rmtree(root, ignore_errors=True)
+        while root.exists() and time.monotonic() < limit:
             time.sleep(.1)
+            shutil.rmtree(root, ignore_errors=True)
 
     failed = [case for case in ended if case.problem]
     print(f'\n{len(ended)} of {len(cases)} registered cases ran in {time.monotonic() - started:.1f}s '
