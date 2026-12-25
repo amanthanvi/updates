@@ -2035,6 +2035,7 @@ if (Should-RunTest 'native payload self-update skips live metadata fetch when ca
             Install-RepoWindowsRuntime -RepoRoot $repoRoot -InstallRoot $installRoot -Version $previousReleaseVersion -WithReceipt
             $payloadSource = Resolve-RepoWindowsPayloadSource -RepoRoot $repoRoot
             $localAppData = Join-Path $installRoot 'localappdata'
+            $markerPath = Join-Path $installRoot 'live-metadata-marker.txt'
             $null = New-Item -ItemType Directory -Path $localAppData -Force
 
             & {
@@ -2052,13 +2053,18 @@ if (Should-RunTest 'native payload self-update skips live metadata fetch when ca
                 function Test-InstallRootWritable { return $true }
                 function Test-GitCheckout { return $false }
                 function Test-SymlinkedInstall { return $false }
-                function Get-LatestReleaseMetadata { throw 'Get-LatestReleaseMetadata should not run with a fresh cache' }
+                function Get-LatestReleaseMetadata {
+                    [System.IO.File]::WriteAllText($markerPath, 'fetched')
+                    throw 'Get-LatestReleaseMetadata should not run with a fresh cache'
+                }
 
                 $cachePath = Get-SelfUpdateCachePath
                 $null = Write-SelfUpdateCache -Path $cachePath -CheckedAt (Get-SelfUpdateEpoch) -LatestTag 'v2.0.0'
                 $result = Invoke-WindowsSelfUpdate -OriginalArgs @()
                 Assert-True -Condition ($null -eq $result) -Message 'fresh current-version cache should skip self-update work'
             }
+
+            Assert-True -Condition (-not (Test-Path -LiteralPath $markerPath)) -Message 'fresh current-version cache should not fetch live metadata'
         }
     }
 }
