@@ -249,7 +249,7 @@ When `--json` is passed:
 | `check_summary` | `event`, `packages`, `outdated`, `current`, `unknown`, `skip`, `fail`, `timestamp` | `--check` completes; `packages` counts updates, the rest count modules |
 | `doctor_summary` | `event`, `ok`, `warn`, `fail`, `timestamp`                              | Doctor completes                               |
 
-Control characters in strings are escaped, so every line is valid JSON. `timestamp` is ISO 8601 UTC (e.g. `2026-02-07T12:00:00Z`).
+Control characters in strings are escaped, on native Windows also all non-ASCII characters (`\uXXXX`), so every line is valid JSON whatever the console's code page is. `timestamp` is ISO 8601 UTC (e.g. `2026-02-07T12:00:00Z`).
 
 `upgrade` events come after the module's work and before its `module_end`, from comparing installed versions before and after (§7.5). Modules without an inventory emit none.
 
@@ -545,7 +545,7 @@ Purpose: upgrade installed Windows packages and applications via Windows Package
 - Requires: `winget`
 - Non-dry-run: `winget upgrade --all --silent --accept-source-agreements --accept-package-agreements`
 - Exit codes `0x8A150014` and `0x8A15002B` (nothing to upgrade) succeed; `0x8A150109` and `0x8A15010B` (restart to finish) succeed with a warning; any other non-zero code fails and is shown in the error.
-- `--check` reads the table that `winget upgrade` prints and compares the rows with the count winget prints, which covers all its tables. If they differ, the module "can't tell". Packages in the separate table for explicit targeting are left out, because `--all` does not upgrade them.
+- `--check` reads the table that `winget upgrade` prints and compares the rows with the count winget prints, which covers all its tables. If they differ, or if a translated column name contains a space (Korean), the module "can't tell". winget before 1.29 cuts long cells when its output is captured; such an ID or version ends in `…`, and the module's remark says so. Packages in the separate table for explicit targeting are left out, because `--all` does not upgrade them.
 - `--dry-run`: prints the command that would run; no package-manager preview parsing is required.
 - Side effects: upgrades winget-managed packages/apps.
 
@@ -666,7 +666,7 @@ Purpose: update globally installed agent skills and, optionally, those of the pr
   - Without either, default runs log and skip; explicit `--only skills` fails.
 - Non-dry-run: `skills update --global`, or `skills update --project --global` with `SKILLS_PROJECT=1`. On native Windows, a project in a network folder is left out with a warning when `skills` or `npx` is a batch file, because `cmd.exe` cannot start there.
 - Working directory: preserve the caller's directory on Bash and native Windows; never substitute the `updates` installation directory.
-- With `-n` / `--non-interactive`, and always on native Windows (where a question would stay hidden until the command ends), the skills CLI gets no input. It then asks nothing, keeps skills that were deleted upstream, and fails on an update with critical security findings. `--yes` **MUST NOT** be passed, because it installs those.
+- With `-n` / `--non-interactive`, and always on native Windows, the skills CLI gets no input. It then asks nothing, keeps skills that were deleted upstream, and fails on an update with critical security findings. `--yes` **MUST NOT** be passed, because it installs those.
 - Dry run: prints the resolved command; executes nothing.
 - Side effects: refreshes tracked skills from their recorded sources (local/node_modules-sourced skills are skipped by the skills CLI itself).
 

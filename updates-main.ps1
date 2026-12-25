@@ -121,7 +121,7 @@ $script:ModuleRegistry = @(
 )
 
 function Get-Timestamp {
-    return (Get-Date).ToUniversalTime().ToString('yyyy-MM-ddTHH:mm:ssZ')
+    return (Get-Date).ToUniversalTime().ToString('yyyy-MM-ddTHH:mm:ssZ', [cultureinfo]::InvariantCulture)
 }
 
 function Write-HumanLine {
@@ -149,7 +149,7 @@ function Write-JsonEvent {
         $Data.timestamp = Get-Timestamp
     }
 
-    [Console]::Out.WriteLine(($Data | ConvertTo-Json -Compress))
+    [Console]::Out.WriteLine(($Data | ConvertTo-Json -Compress -EscapeHandling EscapeNonAscii))
 }
 
 function Write-ProgressLine {
@@ -221,7 +221,8 @@ function Write-ErrorLine {
 function Fail-Usage {
     param([string]$Message)
 
-    Write-ErrorLine $Message
+    # The folder of the log file may not exist yet.
+    try { Write-ErrorLine $Message } catch { }
     exit 2
 }
 
@@ -454,7 +455,7 @@ function Read-Config {
 
         $key = $Matches[1]
         $value = $Matches[2].Trim()
-        if (($value.StartsWith('"') -and $value.EndsWith('"')) -or ($value.StartsWith("'") -and $value.EndsWith("'"))) {
+        if ($value.Length -ge 2 -and (($value.StartsWith('"') -and $value.EndsWith('"')) -or ($value.StartsWith("'") -and $value.EndsWith("'")))) {
             $value = $value.Substring(1, $value.Length - 2)
         }
 
@@ -612,6 +613,9 @@ function Ensure-LogFileReady {
     if (-not $script:LogFile) {
         return
     }
+    # .NET resolves a relative path against the folder this process started in,
+    # not against PowerShell's current location.
+    $script:LogFile = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($script:LogFile)
     $parent = Split-Path -Parent $script:LogFile
     if ($parent) {
         $null = New-Item -ItemType Directory -Path $parent -Force
@@ -875,6 +879,8 @@ public static class UpdatesConsoleGuard
         if ((ctrlType == 0 || ctrlType == 1) && batch != null)
         {
             s_cancelled = true;
+            // cmd.exe now asks "Terminate batch job (Y/N)?", which needs no answer.
+            Console.SetOut(System.IO.TextWriter.Null);
             try
             {
                 // The program in the batch file got Ctrl+C too. Let it clean up.
@@ -910,7 +916,8 @@ function Invoke-CapturedProcess {
         [string]$FilePath,
         [string[]]$ArgumentList = @(),
         [string]$WorkingDirectory = $script:InstallRoot,
-        [switch]$NoInput
+        [switch]$NoInput,
+        [switch]$Show
     )
 
     $psi = [System.Diagnostics.ProcessStartInfo]::new()
@@ -930,13 +937,37 @@ function Invoke-CapturedProcess {
     $process = [System.Diagnostics.Process]::Start($psi)
     if ($NoInput) { $process.StandardInput.Close() }
     if ($isGuardedBatch) { [UpdatesConsoleGuard]::BatchStarted($process) }
-    $stdoutTask = $process.StandardOutput.ReadToEndAsync()
-    $stderrTask = $process.StandardError.ReadToEndAsync()
+    $streams = @(foreach ($reader in $process.StandardOutput, $process.StandardError) {
+        $buffer = [char[]]::new(4096)
+        @{ Reader = $reader; Buffer = $buffer; Read = $reader.ReadAsync($buffer, 0, 4096); Text = [System.Text.StringBuilder]::new() }
+    })
+    $open = $streams
+    while ($open) {
+        # What the tool left running can hold the streams open after it exited.
+        if ($isGuardedBatch -and $process.HasExited) {
+            [UpdatesConsoleGuard]::BatchFinished()
+            $isGuardedBatch = $false
+        }
+        $index = [System.Threading.Tasks.Task]::WaitAny([System.Threading.Tasks.Task[]]@($open.Read), 200)
+        if ($index -lt 0) { continue }
+        $stream = $open[$index]
+        $count = $stream.Read.GetAwaiter().GetResult()
+        if ($count -eq 0) {
+            $open = @($open | Where-Object { $_ -ne $stream })
+            continue
+        }
+        $text = [string]::new($stream.Buffer, 0, $count)
+        $null = $stream.Text.Append($text)
+        if ($Show) {
+            # The tool must not be cut off when its output cannot be shown.
+            try { Write-ProcessText -Text $text -IsError:($stream -eq $streams[1]) } catch { $Show = $false }
+        }
+        $stream.Read = $stream.Reader.ReadAsync($stream.Buffer, 0, 4096)
+    }
     $process.WaitForExit()
     if ($isGuardedBatch) { [UpdatesConsoleGuard]::BatchFinished() }
-    [System.Threading.Tasks.Task]::WaitAll(@($stdoutTask, $stderrTask))
-    $stdout = $stdoutTask.GetAwaiter().GetResult()
-    $stderr = $stderrTask.GetAwaiter().GetResult()
+    $stdout = $streams[0].Text.ToString()
+    $stderr = $streams[1].Text.ToString()
 
     return [pscustomobject]@{
         ExitCode = $process.ExitCode
@@ -946,24 +977,29 @@ function Invoke-CapturedProcess {
     }
 }
 
+function Write-ProcessText {
+    param([string]$Text, [switch]$IsError)
+
+    if ($IsError -or $script:JsonMode) {
+        [Console]::Error.Write($Text)
+    } else {
+        [Console]::Out.Write($Text)
+    }
+}
+
 function Write-ProcessResultOutput {
     param($Result)
 
-    if ($Result.Stdout) {
-        if ($script:JsonMode) {
-            [Console]::Error.Write($Result.Stdout)
-        } else {
-            [Console]::Out.Write($Result.Stdout)
-        }
-        if ($script:LogFile) {
-            [System.IO.File]::AppendAllText($script:LogFile, $Result.Stdout, [System.Text.UTF8Encoding]::new($false))
-        }
-    }
-    if ($Result.Stderr) {
-        [Console]::Error.Write($Result.Stderr)
-        if ($script:LogFile) {
-            [System.IO.File]::AppendAllText($script:LogFile, $Result.Stderr, [System.Text.UTF8Encoding]::new($false))
-        }
+    Write-ProcessText -Text $Result.Stdout
+    Write-ProcessText -Text $Result.Stderr -IsError
+    Add-ProcessLog -Result $Result
+}
+
+function Add-ProcessLog {
+    param($Result)
+
+    if ($script:LogFile) {
+        [System.IO.File]::AppendAllText($script:LogFile, $Result.Output, [System.Text.UTF8Encoding]::new($false))
     }
 }
 
@@ -1005,9 +1041,9 @@ function Invoke-LoggedProcess {
         return [pscustomobject]@{ ExitCode = 0; Stdout = ''; Stderr = ''; Output = '' }
     }
 
-    $result = Invoke-CapturedProcess -FilePath $FilePath -ArgumentList $ArgumentList -WorkingDirectory $WorkingDirectory -NoInput:$NoInput
+    $result = Invoke-CapturedProcess -FilePath $FilePath -ArgumentList $ArgumentList -WorkingDirectory $WorkingDirectory -NoInput:$NoInput -Show:(-not $Capture)
     if (-not $Capture) {
-        Write-ProcessResultOutput -Result $result
+        Add-ProcessLog -Result $result
     }
     return $result
 }
@@ -1893,6 +1929,16 @@ function Test-GoVersionNewer {
     return ([version]$Matches[1] -gt $installedVersion)
 }
 
+# Say why there is nothing to update: a broken Go, for example with a stale
+# GOROOT, lists no binaries either.
+function Resolve-NoGoBinaries {
+    param([string]$Go)
+
+    $result = Invoke-CapturedProcess -FilePath $Go -ArgumentList @('env', 'GOBIN')
+    if ($result.ExitCode -eq 0) { return (Resolve-MissingDependency -ModuleName 'go' -Detail 'no binaries installed with go install found.') }
+    return (Resolve-MissingDependency -ModuleName 'go' -Detail ('go env failed: {0}' -f (Get-FailureReason -Result $result)))
+}
+
 function Invoke-ModuleGo {
     $go = Resolve-ApplicationCommand @('go.exe', 'go')
     if (-not $go) {
@@ -1916,9 +1962,7 @@ function Invoke-ModuleGo {
     }
 
     $binaries = @(Get-GoInstalledBinaries -Go $go)
-    if ($binaries.Count -eq 0) {
-        return (Resolve-MissingDependency -ModuleName 'go' -Detail 'no binaries installed with go install found.')
-    }
+    if ($binaries.Count -eq 0) { return (Resolve-NoGoBinaries -Go $go) }
     if ($script:DryRun) {
         foreach ($binary in $binaries) {
             Write-LogLine ('DRY RUN: go install {0}@latest (if newer than {1})' -f $binary.Package, $binary.Version)
@@ -2081,9 +2125,8 @@ function Invoke-ModuleSkills {
     }
     $arguments += '--global'
 
-    # A question would stay hidden until the command ends. Without input, skills
-    # asks nothing and refuses updates with critical security findings, which
-    # --yes would install.
+    # Without input, skills asks nothing and refuses updates with critical security
+    # findings, which --yes would install.
     $result = Invoke-LoggedProcess -FilePath $filePath -ArgumentList $arguments @location -NoInput
     if ($result.ExitCode -ne 0) {
         Write-CommandError 'skills: update failed' -Result $result
@@ -2156,7 +2199,8 @@ function Read-WingetTable {
     for ($rule = 1; $rule -lt $lines.Count; $rule++) {
         if ($lines[$rule] -notmatch '^-{10,}$') { continue }
         $starts = @([regex]::Matches($lines[$rule - 1], '\S+') | ForEach-Object { $_.Index })
-        if ($starts.Count -lt 4) { return $false }
+        # A translated column name with a space in it hides where columns start.
+        if ($starts.Count -notin 4, 5) { return $false }
         $end = if ($starts.Count -gt 4) { $starts[4] } else { 0 }
         $rows = @()
         for ($row = $rule + 1; $row -lt $lines.Count; $row++) {
@@ -2174,9 +2218,9 @@ function Read-WingetTable {
             if ($null -ne $main -or $after -notmatch '^\D*(\d{1,6})\D*$') { return $false }
             $main = $rows
             $expected = [int]$Matches[1]
-        } elseif ($null -eq $main -and $after -and -not $after.Contains('--include-unknown')) {
+        } elseif ($null -eq $main -and $after -and $after -notmatch '--include-(unknown|pinned)') {
             # On its own, such a table ends with nothing or with a note about
-            # unknown versions, which names this option in any language.
+            # unknown versions or pins, which names an option in any language.
             return $false
         }
         $total += $rows.Count
@@ -2198,6 +2242,7 @@ function Get-CheckWinget {
     if (-not $winget) { return (Resolve-MissingDependency -ModuleName 'winget' -Detail 'winget not found.') }
     $result = Invoke-Query -FilePath $winget -ArgumentList @('upgrade', '--accept-source-agreements')
     if ($result.ExitCode -in @(-1978335212, -1978335189)) { return 0 }
+    if ($result.ExitCode -eq -1) { return (Set-CheckFailure -Result $result) }
     if ($result.ExitCode -ne 0) {
         $script:CheckNote = 'winget upgrade exited 0x{0:X8}' -f $result.ExitCode
         return 1
@@ -2205,6 +2250,9 @@ function Get-CheckWinget {
     if (-not (Read-WingetTable -Text $result.Stdout)) {
         $script:CheckNote = 'could not read the table winget printed'
         return 3
+    }
+    if ($script:CheckRows | Where-Object { "$_".Contains([char]0x2026) }) {
+        $script:CheckNote = 'winget cut off what ends in an ellipsis; winget 1.29 and later do not'
     }
     return 0
 }
@@ -2283,21 +2331,20 @@ function Get-CheckUv {
     if (-not $uv) { return (Resolve-MissingDependency -ModuleName 'uv' -Detail 'uv not found.') }
     $result = Invoke-Query -FilePath $uv -ArgumentList @('tool', 'list', '--outdated')
     if ($result.ExitCode -ne 0) {
-        if ($result.Stderr -match 'unexpected argument') {
-            $script:CheckNote = 'this uv has no uv tool list --outdated'
-            return 3
-        }
-        return (Set-CheckFailure -Result $result)
+        if ($result.Stderr -notmatch 'unexpected argument') { return (Set-CheckFailure -Result $result) }
+        $script:CheckNote = 'this uv has no uv tool list --outdated'
     }
     Add-CheckRows -Text $result.Stdout -Pattern '^(?<package>\S+) v(?<from>\S+) .*\[latest: (?<to>[^\]]+)\]'
     if (Test-UvStandaloneInstall -UvPath $uv) {
         $self = Invoke-Query -FilePath $uv -ArgumentList @('self', 'update', '--dry-run')
         if ($self.ExitCode -eq 0) {
-            Add-CheckRows -Text $self.Output -Pattern '^Would update (?<package>uv) from v(?<from>\S+) to v(?<to>\S+)'
-        } elseif (-not (Test-UvRefusal -Result $self)) {
+            # "Would update uv from v0.13.0 to v0.14.0", or "to the latest version"
+            Add-CheckRows -Text $self.Output -Pattern '^Would update (?<package>uv) from v(?<from>\S+) to (?:the |v)?(?<to>\S+)'
+        } elseif (-not (Test-UvRefusal -Result $self) -and $self.Stderr -notmatch 'unexpected argument') {
             return (Set-CheckFailure -Result $self)
         }
     }
+    if ($script:CheckNote -and $script:CheckRows.Count -eq 0) { return 3 }
     return 0
 }
 
@@ -2305,14 +2352,13 @@ function Get-CheckPipx {
     $pipx = Resolve-ApplicationCommand @('pipx.exe', 'pipx')
     if (-not $pipx) { return (Resolve-MissingDependency -ModuleName 'pipx' -Detail 'pipx not found.') }
     $result = Invoke-Query -FilePath $pipx -ArgumentList @('list', '--outdated')
-    if ($result.ExitCode -ne 0) {
-        if ($result.Stderr -match 'unrecognized arguments') {
-            $script:CheckNote = 'this pipx has no pipx list --outdated'
-            return 3
-        }
-        return (Set-CheckFailure -Result $result)
+    if ($result.ExitCode -ne 0 -and $result.Stderr -match 'unrecognized arguments') {
+        $script:CheckNote = 'this pipx has no pipx list --outdated'
+        return 3
     }
     Add-CheckRows -Text $result.Stdout -Pattern '^(?<package>\S+): (?<from>\S+) -> (?<to>\S+)'
+    # It fails when it cannot check one app, but still lists the others.
+    if ($result.ExitCode -ne 0) { return (Set-CheckFailure -Result $result) }
     return 0
 }
 
@@ -2335,8 +2381,9 @@ function Get-CheckGh {
     }
     if ([string]::IsNullOrWhiteSpace($list.Stdout)) { return (Skip-Module -ModuleName 'gh' -Reason 'no gh extensions installed.') }
     $result = Invoke-Query -FilePath $gh -ArgumentList @('extension', 'upgrade', '--all', '--dry-run')
-    if ($result.ExitCode -ne 0) { return (Set-CheckFailure -Result $result) }
     Add-CheckRows -Text $result.Output -Pattern '^\s*\[(?<package>[^\]]*)\]: would have upgraded from (?<from>\S+) to (?<to>\S+)'
+    # It fails when it cannot check one extension, but still lists the others.
+    if ($result.ExitCode -ne 0) { return (Set-CheckFailure -Result $result) }
     return 0
 }
 
@@ -2344,16 +2391,16 @@ function Get-CheckGo {
     $go = Resolve-ApplicationCommand @('go.exe', 'go')
     if (-not $go) { return (Resolve-MissingDependency -ModuleName 'go' -Detail 'go not found.') }
     $binaries = @(Get-GoInstalledBinaries -Go $go)
+    if ($binaries.Count -eq 0 -and [string]::IsNullOrWhiteSpace($script:GoBinaries)) { return (Resolve-NoGoBinaries -Go $go) }
     # With GO_BINARIES, check only what it lists without a pinned version.
     if (-not [string]::IsNullOrWhiteSpace($script:GoBinaries)) {
         $listed = @(Split-ModuleList -Value $script:GoBinaries | ForEach-Object { $_ -replace '@latest$', '' })
+        $known = @($binaries | ForEach-Object { $_.Package; '{0}@{1}' -f $_.Package, $_.Version })
+        $unchecked = @($listed | Where-Object { $_ -cnotin $known })
+        if ($unchecked.Count -gt 0) { $script:CheckNote = 'cannot compare {0}' -f ($unchecked -join ', ') }
         $binaries = @($binaries | Where-Object { $_.Package -cin $listed })
-        if ($binaries.Count -eq 0) {
-            $script:CheckNote = 'what GO_BINARIES lists is pinned or not installed yet'
-            return 3
-        }
+        if ($binaries.Count -eq 0) { return $(if ($unchecked.Count -gt 0) { 3 } else { 0 }) }
     }
-    if ($binaries.Count -eq 0) { return (Resolve-MissingDependency -ModuleName 'go' -Detail 'no binaries installed with go install found.') }
     $latest = Get-GoLatestVersions -Go $go -Modules @($binaries | ForEach-Object { $_.Module })
     $missing = @()
     foreach ($binary in $binaries) {
@@ -2363,7 +2410,7 @@ function Get-CheckGo {
             Add-CheckRow -Package $binary.Name -From $binary.Version -To $latest[$binary.Module]
         }
     }
-    if ($missing.Count -eq 0) { return 0 }
+    if ($missing.Count -eq 0) { return $(if ($script:CheckNote -and $script:CheckRows.Count -eq 0) { 3 } else { 0 }) }
     $script:CheckNote = 'could not find the newest version of {0}' -f ($missing -join ', ')
     return 1
 }
@@ -2542,9 +2589,8 @@ function Get-ModuleInventory {
             if (-not $rustup) { return $null }
             $inventory = [ordered]@{}
             foreach ($line in ((Invoke-Query -FilePath $rustup -ArgumentList @('toolchain', 'list')).Stdout -split "`r?`n")) {
-                # A toolchain named after a version never changes.
                 $toolchain = ($line.Trim() -split ' ')[0]
-                if (-not $toolchain -or $toolchain -match '^\d') { continue }
+                if (-not $toolchain) { continue }
                 $version = Invoke-Query -FilePath $rustup -ArgumentList @('run', $toolchain, 'rustc', '--version')
                 if ($version.ExitCode -eq 0) { $inventory[$toolchain] = $version.Stdout.Trim() -replace '^rustc ', '' }
             }
@@ -3516,7 +3562,7 @@ function Write-RetryHint {
 function Invoke-SelectedModules {
     $selected = @(Get-SelectedModules)
     $notRun = @()
-    $startAt = Get-Date
+    $runTime = [System.Diagnostics.Stopwatch]::StartNew()
 
     foreach ($moduleName in $selected) {
         Write-ModuleStartEvent -ModuleName $moduleName
@@ -3528,7 +3574,7 @@ function Invoke-SelectedModules {
         $script:ModuleWarningCount = 0
         $script:ModuleChanged = $null
         $changesBefore = $script:Changes.Count
-        $moduleStart = Get-Date
+        $moduleTime = [System.Diagnostics.Stopwatch]::StartNew()
         try {
             $before = Get-ModuleInventory -ModuleName $moduleName
         } catch {
@@ -3560,7 +3606,7 @@ function Invoke-SelectedModules {
             }
         }
         $script:CurrentModule = 'main'
-        $seconds = [int][Math]::Round(((Get-Date) - $moduleStart).TotalSeconds)
+        $seconds = [int][Math]::Round($moduleTime.Elapsed.TotalSeconds)
         $stopAfterFailure = $false
 
         switch ($rc) {
@@ -3600,7 +3646,7 @@ function Invoke-SelectedModules {
         Write-WarnLine ('no module ran: all {0} selected modules were skipped; if this is a scheduled run, check its PATH' -f $script:Skipped.Count)
     }
 
-    $totalSeconds = [int][Math]::Round(((Get-Date) - $startAt).TotalSeconds)
+    $totalSeconds = [int][Math]::Round($runTime.Elapsed.TotalSeconds)
     Write-SummaryEvent -TotalSeconds $totalSeconds
     Write-RunRecap -NotRun $notRun
     Write-ProgressLine (Format-Summary -Ok $script:Successes.Count -Skip $script:Skipped.Count -Fail $script:Failures.Count -TotalSeconds $totalSeconds)
