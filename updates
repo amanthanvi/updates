@@ -1215,10 +1215,11 @@ npm_allow_scripts_arg_from_log() {
 }
 
 # npm 11.17 tags these lines allow-scripts, and later versions install-scripts.
-# With the same tag it says that it ignores a setting, which blocks no script.
+# With the same tag it says that it ignores a setting or one of its entries, which
+# is no script to approve.
 npm_allow_scripts_warning_in_log() {
 	local npm_err_log="$1"
-	awk '/npm warn (allow|install)-scripts / && !/ ignor(ed|ing) / { found = 1 } END { exit !found }' "$npm_err_log"
+	awk '/npm warn (allow|install)-scripts / && !/npm warn [a-z]*-scripts (\.npmrc allow-scripts setting is being ignored|(CLI flag|\.npmrc): ignoring) / { found = 1 } END { exit !found }' "$npm_err_log"
 }
 
 # Set NPM_SAVED_SCRIPTS to the entries of the saved allow-scripts list, each after

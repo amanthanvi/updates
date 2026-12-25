@@ -3119,7 +3119,7 @@ done
 write_stub npm '
 case " $* " in
 *" --dry-run "*) ;;
-*) echo "npm warn install-scripts 1 package had install scripts blocked" >&2 ;;
+*) echo "npm warn install-scripts   ignored-cli@1.0.0 (postinstall: echo this is ignored now)" >&2 ;;
 esac
 '
 "$SCRIPT" --only node --no-emoji --no-color >/dev/null 2>"$npm_ignored_setting_stderr"
