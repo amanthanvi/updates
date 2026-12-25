@@ -997,16 +997,19 @@ if (Should-RunTest 'native node checks all npm packages at once and installs the
             return 0
         } -Body {
             $script:NodeNpmInstallFlags = '--force --before=2030-01-01'
-            Assert-Equal -Expected 0 -Actual (Invoke-NpmGlobalInstall -Npm 'npm' -Packages @('a-cli@2.0.0', 'b-cli@2.0.0', 'npm@12.3.0', 'y-cli@2.0.0', 'z-cli@2.0.0')) -Message 'the installs should succeed'
-            # npm checks its own version too, so the packages after npm wait for the new one.
+            Assert-Equal -Expected 0 -Actual (Invoke-NpmGlobalInstall -Npm 'npm' -Packages @('a-cli@2.0.0', 'b-cli@2.0.0', 'node@24.1.0', 'node-gyp@2.0.0', 'npm@12.3.0', 'z-cli@2.0.0')) -Message 'the installs should succeed'
+            # The packages after node or npm wait for the new one: npm checks both
+            # versions. One package after npm needs a check of its own.
             Assert-Equal -Actual ($script:NpmCalls -join '|') -Message 'npm calls' -Expected (@(
-                    "$check a-cli@2.0.0 b-cli@2.0.0 npm@12.3.0"
+                    "$check a-cli@2.0.0 b-cli@2.0.0 node@24.1.0"
                     "$install -- a-cli@2.0.0"
                     "$install -- b-cli@2.0.0"
                     "$install --legacy-peer-deps -- b-cli@2.0.0"
+                    "$install -- node@24.1.0"
+                    "$check node-gyp@2.0.0 npm@12.3.0"
+                    "$install -- node-gyp@2.0.0"
                     "$install -- npm@12.3.0"
-                    "$check y-cli@2.0.0 z-cli@2.0.0"
-                    "$install -- y-cli@2.0.0"
+                    "$check z-cli@2.0.0"
                     "$install -- z-cli@2.0.0"
                 ) -join '|')
             # One package needs one check.

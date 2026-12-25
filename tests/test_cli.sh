@@ -2631,7 +2631,7 @@ grep -q -- '^npm install -g --prefix --force --legacy-peer-deps --dry-run --dry-
 UPDATES_TEST_CASE
 
 run_test "node checks all npm packages at once and installs them one by one" <<'UPDATES_TEST_CASE'
-write_ncu_stub '{"a-cli":"2.0.0","b-cli":"2.0.0","npm":"12.3.0","y-cli":"2.0.0","z-cli":"2.0.0"}'
+write_ncu_stub '{"a-cli":"2.0.0","b-cli":"2.0.0","node":"24.1.0","node-gyp":"2.0.0","npm":"12.3.0","z-cli":"2.0.0"}'
 config_home_node_batch="${tmp_dir}/home-node-batch"
 mkdir -p "$config_home_node_batch"
 echo "NODE_NPM_INSTALL_FLAGS=--force --before=2030-01-01" >"${config_home_node_batch}/.updatesrc"
@@ -2650,17 +2650,20 @@ esac
 : >"$CALL_LOG"
 out="$(HOME="$config_home_node_batch" "$SCRIPT" --only node --no-emoji --no-color 2>/dev/null)"
 grep -q '^==> node END (OK)' <<<"$out"
-# npm checks its own version too, so the packages after npm wait for the new one.
+# The packages after node or npm wait for the new one: npm checks both versions.
+# One package after npm needs a check of its own.
 diff - "$CALL_LOG" <<'EOF'
 ncu --help enginesNode
 ncu -g --enginesNode --jsonUpgraded --packageManager npm
-npm install -g --force --before=2030-01-01 --dry-run --dry-run --ignore-scripts --engine-strict --no-force --loglevel=info -- a-cli@2.0.0 b-cli@2.0.0 npm@12.3.0
+npm install -g --force --before=2030-01-01 --dry-run --dry-run --ignore-scripts --engine-strict --no-force --loglevel=info -- a-cli@2.0.0 b-cli@2.0.0 node@24.1.0
 npm install -g --force --before=2030-01-01 -- a-cli@2.0.0
 npm install -g --force --before=2030-01-01 -- b-cli@2.0.0
 npm install -g --force --before=2030-01-01 --legacy-peer-deps -- b-cli@2.0.0
+npm install -g --force --before=2030-01-01 -- node@24.1.0
+npm install -g --force --before=2030-01-01 --dry-run --dry-run --ignore-scripts --engine-strict --no-force --loglevel=info -- node-gyp@2.0.0 npm@12.3.0
+npm install -g --force --before=2030-01-01 -- node-gyp@2.0.0
 npm install -g --force --before=2030-01-01 -- npm@12.3.0
-npm install -g --force --before=2030-01-01 --dry-run --dry-run --ignore-scripts --engine-strict --no-force --loglevel=info -- y-cli@2.0.0 z-cli@2.0.0
-npm install -g --force --before=2030-01-01 -- y-cli@2.0.0
+npm install -g --force --before=2030-01-01 --dry-run --dry-run --ignore-scripts --engine-strict --no-force --loglevel=info -- z-cli@2.0.0
 npm install -g --force --before=2030-01-01 -- z-cli@2.0.0
 EOF
 # One package needs one check.

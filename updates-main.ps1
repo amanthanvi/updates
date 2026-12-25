@@ -1318,9 +1318,9 @@ function Invoke-NpmGlobalInstall {
     $group = @()
     foreach ($package in $Packages) {
         $group += $package
-        # npm checks its own version too, so the packages after npm itself wait for
-        # the new one.
-        if ($package -notlike 'npm@*' -and $package -ne $Packages[-1]) {
+        # The npm packages node and npm can replace the running ones, and npm checks
+        # both versions, so the packages after them wait for the new one.
+        if ($package -notlike 'node@*' -and $package -notlike 'npm@*' -and $package -ne $Packages[-1]) {
             continue
         }
         # A clean check of the whole group saves one check for each package.

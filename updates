@@ -1172,9 +1172,9 @@ run_npm_global_install() {
 	local -a group=()
 	for package in "$@"; do
 		group+=("$package")
-		# npm checks its own version too, so the packages after npm itself wait
-		# for the new one.
-		[[ "$package" = npm@* || "$package" = "${*: -1}" ]] || continue
+		# The npm packages node and npm can replace the running ones, and npm checks
+		# both versions, so the packages after them wait for the new one.
+		[[ "$package" = node@* || "$package" = npm@* || "$package" = "${*: -1}" ]] || continue
 		# A clean check of the whole group saves one check for each package.
 		NPM_ENGINES_CHECKED=0
 		if [ "${#group[@]}" -gt 1 ]; then
