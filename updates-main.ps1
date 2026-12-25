@@ -1618,11 +1618,22 @@ function Invoke-ModulePython {
 
     # pip would also replace an editable install when another package's new release
     # needs a newer version of it, so hold each one at the version it has. The
-    # minimums stop pip from installing an older release of a package instead.
-    $result = Invoke-LoggedProcess -FilePath $python.FilePath -ArgumentList ($python.Prefix + @('-m', 'pip', '--disable-pip-version-check', 'list', '--editable', '--format=json', '--no-input')) -Capture
+    # minimums stop pip from going back to older releases that fit it instead.
+    $constraints = @()
     try {
-        if ($result.ExitCode -ne 0) { throw 'pip list failed' }
-        $constraints = @($result.Stdout | ConvertFrom-Json | ForEach-Object { '{0}=={1}' -f $_.name, $_.version })
+        foreach ($kind in @('--editable', '--exclude-editable')) {
+            $result = Invoke-LoggedProcess -FilePath $python.FilePath -ArgumentList ($python.Prefix + @('-m', 'pip', '--disable-pip-version-check', 'list', $kind, '--format=json', '--no-input')) -Capture
+            if ($result.ExitCode -ne 0) { throw 'pip list failed' }
+            foreach ($item in @($result.Stdout | ConvertFrom-Json)) {
+                if ($kind -eq '--editable') {
+                    $constraints += '{0}=={1}' -f $item.name, $item.version
+                } elseif ($item.version -match '^((\d+!)?\d+(\.\d+)*(\.post\d+)?)(\+|$)') {
+                    # Not for a prerelease, which would allow others, or a version pip cannot compare.
+                    $constraints += '{0}>={1}' -f $item.name, $Matches[1]
+                }
+            }
+            if ($constraints.Count -eq 0) { break }
+        }
     } catch {
         Write-ErrorLine 'python: failed to list editable installs'
         return 1
@@ -1631,8 +1642,6 @@ function Invoke-ModulePython {
     $failed = $false
     try {
         if ($constraints.Count -gt 0) {
-            # A minimum cannot have a local version, and a prerelease would allow others.
-            $constraints += @($packages | Where-Object { $_.version -notmatch '\d(a|b|rc)\d|dev' } | ForEach-Object { '{0}>={1}' -f $_.name, ($_.version -split '\+')[0] })
             $constraintsFile = [System.IO.Path]::GetTempFileName()
             [System.IO.File]::WriteAllLines($constraintsFile, [string[]]$constraints)
             $installPrefix += @('-c', $constraintsFile)

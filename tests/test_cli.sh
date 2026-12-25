@@ -1008,6 +1008,10 @@ if [ "${1:-}" = "-m" ] && [ "${2:-}" = "pip" ]; then
 				echo "${PYTHON_STUB_EDITABLE:-[]}"
 				exit 0
 				;;
+			"--exclude-editable --format=json"*)
+				echo "$PYTHON_STUB_INSTALLED"
+				exit 0
+				;;
 			esac
 			if [ "${PYTHON_GUARD_PLANNED_OWNER_CONFLICT:-0}" = "1" ]; then
 				echo "[{\"name\":\"legacyowner\",\"version\":\"1.0\",\"latest_version\":\"2.0\"},{\"name\":\"legacydep\",\"version\":\"1.0\",\"latest_version\":\"2.0\"}]"
@@ -1344,16 +1348,18 @@ UPDATES_TEST_CASE
 run_test "python holds editable installs at their version" <<'UPDATES_TEST_CASE'
 setup_python_guard_fixture
 : >"$CALL_LOG"
-editable='[{"name":"mylib","version":"1.0.dev1+g1a2b"}]'
-PYTHON_STUB_EDITABLE="$editable" "$SCRIPT" --only python --pip-force --no-emoji >/dev/null
+export PYTHON_STUB_EDITABLE='[{"name":"mylib","version":"1.0.dev1+g1a2b"}]'
+export PYTHON_STUB_INSTALLED='[{"name":"idna","version":"3.1"},{"name":"torch","version":"2.9.1.post1+cu130"},{"name":"beta","version":"2.0rc1"},{"name":"distro-info","version":"1.1build1"}]'
+"$SCRIPT" --only python --pip-force --no-emoji >/dev/null
 grep -Eq '^python -m pip install -U --break-system-packages -c [^ ]+/constraints.txt --no-input idna$' "$CALL_LOG"
-# Without the minimums, pip could go back to an older release that fits mylib.
-[ "$(grep -c '^constraints: mylib==1.0.dev1+g1a2b idna>=3.1 pyelftools>=0.31 unicorn>=2.1.2 $' "$CALL_LOG")" -eq 3 ]
+# Without the minimums, pip could go back to older releases that fit mylib.
+[ "$(grep -c '^constraints: mylib==1.0.dev1+g1a2b idna>=3.1 torch>=2.9.1.post1 $' "$CALL_LOG")" -eq 3 ]
 # The guarded path plans with them too.
 : >"$CALL_LOG"
-PYTHON_STUB_EDITABLE="$editable" PYTHONUSERBASE="$python_user_base" PYTHONPATH="$python_path" "$SCRIPT" --only python --no-emoji >/dev/null
+PYTHONUSERBASE="$python_user_base" PYTHONPATH="$python_path" "$SCRIPT" --only python --no-emoji >/dev/null
 grep -Eq '^python -m pip install -U --user --break-system-packages --only-binary=:all: -c [^ ]+/constraints.txt --dry-run --report .+ idna pyelftools$' "$CALL_LOG"
 grep -Eq '^python -m pip install -U --user --break-system-packages --only-binary=:all: -c [^ ]+/constraints.txt idna pyelftools$' "$CALL_LOG"
+unset PYTHON_STUB_EDITABLE PYTHON_STUB_INSTALLED
 
 UPDATES_TEST_CASE
 
@@ -3476,7 +3482,6 @@ case "$*" in
 *sys.base_prefix*) echo "venv:/work/project/.venv" ;;
 *EXTERNALLY-MANAGED*) echo 1 ;;
 *"list --editable"*) echo "[]" ;;
-*raw_decode*) cat >/dev/null ;;
 *json.load*) cat >/dev/null; echo django ;;
 esac'
 venv_others="brew,shell,repos,linux,winget,node,bun,uv,mas,pipx,rustup,gh,claude,codex,opencode,cursor,pi,skills,mise,go,macos"

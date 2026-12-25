@@ -4040,27 +4040,28 @@ module_python() {
 
 	# pip would also replace an editable install when another package's new release
 	# needs a newer version of it, so hold each one at the version it has. The
-	# minimums stop pip from installing an older release of a package instead.
-	local editables="" constraints="" constraints_dir=""
-	if ! python_capture editables "python: listing editable installs" -m pip --disable-pip-version-check list --editable --format=json --no-input ||
-		! python_capture constraints "python: reading editable installs" -c '
-import json, re, sys
-text = sys.stdin.read().strip()
-editable, end = json.JSONDecoder().raw_decode(text)
-if editable:
-    for p in editable:
-        print(p["name"] + "==" + p["version"])
-    for p in json.loads(text[end:]):
-        # A minimum cannot have a local version, and a prerelease would allow others.
-        if not re.search(r"\d(a|b|rc)\d|dev", p["version"]):
-            print(p["name"] + ">=" + p["version"].split("+")[0])
-' <<<"${editables} ${outdated_json}"; then
+	# minimums stop pip from going back to older releases that fit it instead.
+	local editables="" installed="" constraints="" constraints_dir=""
+	if ! python_capture editables "python: listing editable installs" -m pip --disable-pip-version-check list --editable --format=json --no-input; then
 		err "python: failed to list editable installs"
 		return 1
 	fi
-	if [ -n "$constraints" ]; then
-		if ! command_temp_dir constraints_dir || ! printf '%s\n' "$constraints" >"${constraints_dir}/constraints.txt"; then
-			err "python: failed to create the pip constraints file"
+	if [ "$editables" != "[]" ]; then
+		if ! python_capture installed "python: listing installed packages" -m pip --disable-pip-version-check list --exclude-editable --format=json --no-input ||
+			! python_capture constraints "python: reading installed packages" -c '
+import json, re, sys
+text = sys.stdin.read().strip()
+editable, end = json.JSONDecoder().raw_decode(text)
+for p in editable:
+    print(p["name"] + "==" + p["version"])
+for p in json.loads(text[end:]):
+    # Not for a prerelease, which would allow others, or a version pip cannot compare.
+    final = re.match(r"((\d+!)?\d+(\.\d+)*(\.post\d+)?)(\+|$)", p["version"])
+    if final:
+        print(p["name"] + ">=" + final.group(1))
+' <<<"${editables} ${installed}" ||
+			! command_temp_dir constraints_dir || ! printf '%s\n' "$constraints" >"${constraints_dir}/constraints.txt"; then
+			err "python: failed to write the pip constraints that protect editable installs"
 			return 1
 		fi
 		pip_install_args+=(-c "${constraints_dir}/constraints.txt")
