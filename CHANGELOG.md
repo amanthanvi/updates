@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Fixed
+
+- On macOS and Linux, a run could keep printing `still running` until Ctrl+C after its command had finished, if the command ended just as one of these messages was due.
+
 ## [2.6.0] - 2026-12-25
 
 ### Changed

@@ -504,6 +504,38 @@ class ExecutionTests(unittest.TestCase):
     def test_log_helper_ends_when_the_run_is_killed(self):
         self.killed_run_leaves_no_helpers('npm-fail', 'node', 2)
 
+    def override_builtins(self, code):
+        path = self.root / 'overrides'
+        path.write_text(code)
+        self.env['BASH_ENV'] = str(path)
+
+    def test_a_lost_stop_line_does_not_stall_the_run(self):
+        # When the helper's timer fires just as the line that stops it arrives,
+        # Bash can take the line and still report a timeout.
+        self.override_builtins('read() {\n'
+                               '  builtin read "$@" || return\n'
+                               '  case "${*: -1}" in 8) echo >>"$PROBE_DIR/lost"; return 142 ;; esac\n'
+                               '}\n')
+        self.env['UPDATES_PROGRESS_INTERVAL'] = '1'
+        process = self.start('brew', 'brew')
+        self.until(lambda: (self.root / 'ready').exists())
+        (self.root / 'release').touch()
+        self.assertEqual(process.wait(timeout=10), 0, self.output('stdout') + self.output('stderr'))
+        self.assertNotEqual(self.output('lost'), '', 'No stop line was lost')
+
+    def test_progress_continues_for_a_command_of_another_user(self):
+        # kill -0 fails for a command that sudo runs as root.
+        self.override_builtins('kill() {\n'
+                               '  [ "$1" != -0 ] || [ "$2" = "$$" ] || { echo >>"$PROBE_DIR/refused"; return 1; }\n'
+                               '  builtin kill "$@"\n'
+                               '}\n')
+        self.env['UPDATES_PROGRESS_INTERVAL'] = '1'
+        process = self.start('brew', 'brew')
+        self.until(lambda: self.output('stdout').count('still running (') >= 3, timeout=10)
+        self.assertNotEqual(self.output('refused'), '', 'Nothing checked the command')
+        (self.root / 'release').touch()
+        self.assertEqual(process.wait(timeout=5), 0)
+
     def test_instant_commands_never_stall_the_run(self):
         # A command can end before its heartbeat helper has started. Each run
         # must still exit and close its output at once, not after the interval.
