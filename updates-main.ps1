@@ -2745,7 +2745,7 @@ function Test-VersionedPayloadManifest {
 function Test-PayloadRuns {
     param([string]$VersionRoot, [string]$ExpectedVersion)
 
-    $entry = (Join-Path $VersionRoot 'updates-main.ps1').Replace("'", "''")
+    $entry = [System.Management.Automation.Language.CodeGeneration]::EscapeSingleQuotedStringContent((Join-Path $VersionRoot 'updates-main.ps1'))
     try {
         $result = Invoke-CapturedProcess -FilePath (Get-Process -Id $PID).Path -ArgumentList @(
             '-NoLogo', '-NoProfile', '-ExecutionPolicy', 'Bypass', '-Command', "& '$entry' -CliArgs '--version'; exit `$LASTEXITCODE"

@@ -1994,6 +1994,21 @@ if (Should-RunTest 'native payload self-update refuses a new version that cannot
     }
 }
 
+if (Should-RunTest 'native payload starts a staged payload in a folder with a typographic quote') {
+    Invoke-TestCase 'native payload starts a staged payload in a folder with a typographic quote' {
+        Invoke-WithTempInstall {
+            param($testRoot)
+            $installRoot = Join-Path $testRoot ("O{0}Neil's" -f [char]0x2019)
+            New-MatchedVersionedPayload -InstallRoot $installRoot -Version $currentReleaseVersion
+            & {
+                . (Resolve-RepoWindowsPayloadSource -RepoRoot $repoRoot)
+                $script:InstallRoot = $installRoot
+                Assert-True -Condition (Test-PayloadRuns -VersionRoot (Join-Path $installRoot "versions/$currentReleaseVersion") -ExpectedVersion $currentReleaseVersion) -Message 'the payload should start'
+            }
+        }
+    }
+}
+
 if (Should-RunTest 'native payload self-update rejects redirected mutation roots') {
     Invoke-TestCase 'native payload self-update rejects redirected mutation roots' {
         Invoke-WithTempInstall {
