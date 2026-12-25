@@ -663,7 +663,7 @@ Purpose: update globally installed agent skills and, optionally, those of the pr
   - Without either, default runs log and skip; explicit `--only skills` fails.
 - Non-dry-run: `skills update --global`, or `skills update --project --global` with `SKILLS_PROJECT=1`. On native Windows, a project in a network folder is left out with a warning when `skills` or `npx` is a batch file, because `cmd.exe` cannot start there.
 - Working directory: preserve the caller's directory on Bash and native Windows; never substitute the `updates` installation directory.
-- With `-n` / `--non-interactive`, and always on native Windows (where a question would stay hidden until the command ends), the skills CLI gets no input. It then asks nothing, keeps skills that were deleted upstream, and fails on an update with critical security findings. `--yes` **MUST NOT** be passed, because it installs those.
+- With `-n` / `--non-interactive`, and always on native Windows, the skills CLI gets no input. It then asks nothing, keeps skills that were deleted upstream, and fails on an update with critical security findings. `--yes` **MUST NOT** be passed, because it installs those.
 - Dry run: prints the resolved command; executes nothing.
 - Side effects: refreshes tracked skills from their recorded sources (local/node_modules-sourced skills are skipped by the skills CLI itself).
 
