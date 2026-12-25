@@ -2997,6 +2997,18 @@ write_stub sudo 'echo "sudo $*" >>"$CALL_LOG"; if [ "${1:-}" = "-n" ]; then shif
 out="$(PATH="$LINUX_PM_PATH" "$SCRIPT" --only linux --non-interactive --dry-run --no-emoji --no-color)"
 echo "$out" | grep -q 'DRY RUN:.*dnf upgrade'
 
+# Without root or sudo, a default run skips the module and --only fails it.
+no_sudo_bin="${tmp_dir}/no-sudo-bin"
+mkdir -p "$no_sudo_bin"
+write_stub_to_dir "$no_sudo_bin" id 'echo 1000'
+rm -f "${stub_bin}/sudo" "${LINUX_PM_PATH#*:}/sudo"
+out="$(PATH="${no_sudo_bin}:${LINUX_PM_PATH}" "$SCRIPT" --dry-run --skip "brew,shell,repos,winget,node,bun,python,uv,mas,pipx,rustup,gh,claude,codex,opencode,cursor,pi,skills,mise,go,macos" --no-emoji --no-color 2>&1)"
+grep -q '^Skipping linux: requires root or sudo\.$' <<<"$out"
+if PATH="${no_sudo_bin}:${LINUX_PM_PATH}" "$SCRIPT" --dry-run --only linux --no-emoji --no-color >/dev/null 2>&1; then
+	echo "Expected --only linux to fail without root or sudo" >&2
+	exit 1
+fi
+
 UPDATES_TEST_CASE
 
 run_test "Linux pacman module (non-interactive dry-run)" <<'UPDATES_TEST_CASE'

@@ -3679,8 +3679,8 @@ module_linux() {
 	local -a sudo_prefix=()
 	if [ "$(id -u)" -ne 0 ]; then
 		if ! cmd_exists sudo; then
-			err "linux: requires root or sudo"
-			return 1
+			module_unavailable linux "requires root or sudo"
+			return $?
 		fi
 		sudo_prefix=(sudo)
 		if [ "$NON_INTERACTIVE" -eq 1 ]; then
