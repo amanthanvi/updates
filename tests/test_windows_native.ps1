@@ -2785,6 +2785,23 @@ if (Should-RunTest 'native config accepts a value that is a single quote') {
     }
 }
 
+if (Should-RunTest 'native durations ignore clock changes') {
+    Invoke-TestCase 'native durations ignore clock changes' {
+        & {
+            . (Resolve-RepoWindowsPayloadSource -RepoRoot $repoRoot)
+            $script:LogLevelNum = 0
+            $script:Clock = [datetime]'2026-03-29T01:59:45'
+            # As at the start of daylight saving time.
+            function Get-Date { $script:Clock = $script:Clock.AddHours(1); return $script:Clock }
+            function Get-SelectedModules { return 'pipx' }
+            function Get-ModuleInventory { return $null }
+            function Invoke-Module { return 0 }
+            Assert-Equal -Expected 0 -Actual (Invoke-SelectedModules) -Message 'the run should succeed'
+            Assert-True -Condition ($script:ModuleResults[0].Seconds -lt 60) -Message ('a quick module took {0}s' -f $script:ModuleResults[0].Seconds)
+        }
+    }
+}
+
 if (Should-RunTest 'native payload matches module names in any case') {
     Invoke-TestCase 'native payload matches module names in any case' {
         Invoke-WithTempInstall {
