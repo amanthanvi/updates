@@ -206,7 +206,7 @@ To be told about updates without installing them, schedule `updates --check` and
 
 `updates` optionally reads `~/.updatesrc` for defaults (CLI flags override; pass `--no-config` to ignore). The file is parsed as line-oriented `KEY=value`, tolerates a UTF-8 BOM, and resolves home via `HOME` or `USERPROFILE` on Windows.
 
-Native Windows note: `PARALLEL` remains part of the shared config surface for the Bash implementation, but the PowerShell runtime warns and ignores it; explicit `--parallel <N>` is rejected on native Windows.
+Native Windows note: `PARALLEL` remains part of the shared config surface for the Bash implementation, but the PowerShell runtime warns and ignores it; explicit `--parallel <N>` is rejected on native Windows. So are `--brew-mode`, `--[no-]brew-cleanup`, `--[no-]mas-upgrade`, and `--[no-]macos-updates`, because their modules do not exist there.
 
 Example:
 

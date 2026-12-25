@@ -104,6 +104,8 @@ The CLI takes no positional arguments. Unknown options or unexpected arguments *
 
 ### 3.3 Options
 
+Native Windows has no `brew`, `mas`, or `macos` module, so `--brew-mode`, `--[no-]brew-cleanup`, `--[no-]mas-upgrade`, and `--[no-]macos-updates` are unknown options there (exit `2`). It ignores the config keys for them.
+
 Information:
 
 - `-h`, `--help`: print help and exit `0`.
