@@ -134,5 +134,9 @@ else
 	pass "verification failure leaves no tag"
 fi
 
+if command -v make >/dev/null 2>&1; then
+	expect_success "make install creates the bin folder" make -C "$ROOT" install BINDIR="$TMP_ROOT/prefix/bin"
+fi
+
 printf 'release tests: %s passed, %s failed\n' "$PASS" "$FAIL"
 [ "$FAIL" -eq 0 ]
