@@ -2329,12 +2329,14 @@ if (Should-RunTest 'native payload runs its modules when self-update goes wrong'
                 foreach ($case in @(
                     @{ Name = 'a proxy page'; Fetch = { '<html>blocked</html>' }; Warning = 'updates: self-update failed; continuing.' },
                     @{ Name = 'an empty answer'; Fetch = { }; Warning = 'updates: self-update failed; continuing.' },
+                    @{ Name = 'no network'; Fetch = { throw 'offline' }; Warning = '' },
+                    @{ Name = 'no network for --self-update'; Fetch = { throw 'offline' }; Arguments = @('--self-update'); Warning = 'updates: self-update metadata fetch failed; continuing.' },
                     @{ Name = 'no temp drive'; Fetch = { $newer }; Temp = 'Q:\missing'; Warning = 'updates: self-update failed; continuing.' }
                 )) {
                     & {
                         . (Resolve-RepoWindowsPayloadSource -RepoRoot $repoRoot)
                         $script:InstallRoot = $installRoot
-                        $script:EffectiveCliArgs = @('--no-config', '--no-color', '--no-emoji')
+                        $script:EffectiveCliArgs = @('--no-config', '--no-color', '--no-emoji') + @($case['Arguments'] | Where-Object { $_ })
                         $env:LOCALAPPDATA = Join-Path $installRoot $case.Name
                         if ($case['Temp']) { $env:TEMP = $env:TMP = $case.Temp }
                         function Test-GitCheckout { return $false }

@@ -3063,7 +3063,11 @@ function Invoke-WindowsSelfUpdate {
         try {
             $release = Get-LatestReleaseMetadata
         } catch {
-            Write-WarnLine 'updates: self-update metadata fetch failed; continuing.'
+            Write-DebugLine ('self-update: metadata fetch failed: {0}' -f $_.Exception.Message)
+            # Being offline is normal, so only a check that was asked for warns.
+            if ($script:ForceSelfUpdate) {
+                Write-WarnLine 'updates: self-update metadata fetch failed; continuing.'
+            }
             return
         }
 
