@@ -1280,6 +1280,31 @@ grep -q '^ERROR: python: pip upgrade failed: guarded user-site package set: ERRO
 
 UPDATES_TEST_CASE
 
+run_test "python guard counts only the copy of a package that Python uses" <<'UPDATES_TEST_CASE'
+setup_python_guard_fixture
+python_copies_stderr="${tmp_dir}/python-copies-stderr.log"
+python_checkout="${tmp_dir}/python-checkout"
+# The user site has pyelftools 0.31, which accepts any idna, and a pwntools that
+# refuses the new unicorn. The checkout in the current directory does not count.
+mkdir -p "${python_system_site}/pyelftools-0.20.dist-info" "${python_checkout}/pwntools.egg-info"
+printf 'Metadata-Version: 2.1\nName: pwntools\nVersion: 5.0\n' >"${python_checkout}/pwntools.egg-info/PKG-INFO"
+printf 'Metadata-Version: 2.1\nName: pyelftools\nVersion: 0.20\nRequires-Dist: idna<3.11\n' >"${python_system_site}/pyelftools-0.20.dist-info/METADATA"
+: >"$CALL_LOG"
+(
+	cd "$python_checkout"
+	PYTHONUSERBASE="$python_user_base" PYTHONPATH="$python_path" "$SCRIPT" --only python --no-emoji >/dev/null 2>&1
+)
+grep -q '^python -m pip install -U --user --break-system-packages --only-binary=:all: idna pyelftools$' "$CALL_LOG"
+
+# With PYTHONPATH, another copy can come before the user site.
+: >"$CALL_LOG"
+PYTHONUSERBASE="$python_user_base" PYTHONPATH="${python_system_site}:${python_path}" "$SCRIPT" --only python --no-emoji >/dev/null 2>"$python_copies_stderr"
+rm -r "${python_system_site}/pyelftools-0.20.dist-info"
+grep -q '^WARN: python: skipping idna: pyelftools requires idna<3\.11, planned idna==3\.11$' "$python_copies_stderr"
+grep -q '^python -m pip install -U --user --break-system-packages --only-binary=:all: pyelftools$' "$CALL_LOG"
+
+UPDATES_TEST_CASE
+
 run_test "python guarded user-site skips system-only dependency installs" <<'UPDATES_TEST_CASE'
 setup_python_guard_fixture
 : >"$CALL_LOG"
