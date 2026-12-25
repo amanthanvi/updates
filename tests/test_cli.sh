@@ -1449,6 +1449,31 @@ done
 
 UPDATES_TEST_CASE
 
+run_test "python upgrades pip while no other pip runs" <<'UPDATES_TEST_CASE'
+alone_bin="${tmp_dir}/python-alone-bin"
+mkdir -p "$alone_bin"
+write_stub_to_dir "$alone_bin" uname 'echo Darwin'
+# shellcheck disable=SC2016
+write_stub_to_dir "$alone_bin" python '
+case "$*" in
+*sys.base_prefix* | *EXTERNALLY-MANAGED*) echo 0 ;;
+*"list --editable"*) echo "[]" ;;
+*json.load*) cat >/dev/null; printf "idna\npip\nsix\n" ;;
+*"install -U"*) echo "start ${*: -1}" >>"$CALL_LOG"; sleep 0.3; echo "end ${*: -1}" >>"$CALL_LOG" ;;
+esac'
+: >"$CALL_LOG"
+PATH="${alone_bin}:${BASE_PATH}" "$SCRIPT" --only python --no-emoji >/dev/null 2>&1
+diff - "$CALL_LOG" <<'EXPECTED'
+start idna
+end idna
+start pip
+end pip
+start six
+end six
+EXPECTED
+
+UPDATES_TEST_CASE
+
 run_test "python holds editable installs at their version" <<'UPDATES_TEST_CASE'
 setup_python_guard_fixture
 : >"$CALL_LOG"

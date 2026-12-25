@@ -4329,6 +4329,8 @@ for p in json.loads(text[end:]):
 	while [ "$next" -lt "${#packages[@]}" ] || [ "${#pids[@]}" -gt 0 ]; do
 		while [ "$next" -lt "${#packages[@]}" ] && [ "${#pids[@]}" -lt "$PARALLEL" ]; do
 			pkg="${packages[$next]}"
+			# While pip replaces its own files, no other pip can run.
+			case " $pkg ${pid_pkgs[*]} " in *" pip "*) [ "${#pids[@]}" -eq 0 ] || break ;; esac
 			COMMAND_PROGRESS_STYLE='command' command_progress "python: installing $pkg"
 			exec_interruptible "${pip_install_args[@]}" "$pkg" </dev/null >"${pip_log_dir}/${pkg}.log" 2>&1 3<&- 4>&- 5>&- 6>&- 8>&- &
 			child=$!
