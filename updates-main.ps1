@@ -1683,7 +1683,10 @@ function Invoke-ModulePython {
     try {
         foreach ($kind in $kinds) {
             $result = Invoke-LoggedProcess -FilePath $python.FilePath -ArgumentList ($python.Prefix + @('-m', 'pip', '--disable-pip-version-check', 'list', $kind, '--format=json', '--no-input')) -Capture
-            if ($result.ExitCode -ne 0) { throw 'pip list failed' }
+            if ($result.ExitCode -ne 0) {
+                Write-ProcessResultOutput -Result $result
+                throw 'pip list failed'
+            }
             foreach ($item in @($result.Stdout | ConvertFrom-Json)) {
                 if ($kind -eq '--user') {
                     $userPackages += $item.name

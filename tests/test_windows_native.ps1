@@ -2858,6 +2858,13 @@ if (Should-RunTest 'native modules continue after one part fails') {
             Assert-Equal -Expected 'mylib==1.0.dev1+g1a2b one>=1 torch===2.9.1.post1+cu130 beta===2.0rc1 old===1.1build1' -Actual $script:Constraints -Message 'packages outside the user site should be held at their version'
             function Test-ExternallyManagedPython { return $false }
 
+            function Write-ProcessResultOutput { param($Result) $script:Shown = $Result.Output }
+            $script:Shown = ''
+            $script:ReplyText = 'ERROR: broken metadata'
+            $script:Reply = { param($Command) if ($Command -match 'list --editable') { 2 } else { 0 } }
+            Assert-Equal -Expected 1 -Actual (Invoke-ModulePython) -Message 'a failed list of editable installs should fail the module'
+            Assert-Equal -Expected 'ERROR: broken metadata' -Actual $script:Shown -Message 'the error from pip should be shown'
+
             $script:Calls.Clear()
             $script:ClaudeChannel = 'stable'
             $script:Reply = { param($Command) 0 }
