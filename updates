@@ -2417,13 +2417,13 @@ run_doctor() {
 		if self_update_is_git_checkout "$self_path"; then
 			doctor_record self_update_path warn "git checkout detected; self-update is intentionally disabled"
 		elif [ -L "$self_path" ]; then
-			doctor_record self_update_path warn "symlink install detected; update through its package manager"
+			doctor_record self_update_path warn "symlink install detected; self-update is off, so update the file it points to or reinstall a regular copy"
 		elif [ -w "$(dirname "$self_path")" ]; then
 			doctor_record self_update_path ok "installed copy is writable"
 		elif cmd_exists sudo; then
 			doctor_record self_update_path warn "installed copy is not writable; it updates only with --self-update, which uses sudo (reinstall to ~/.local/bin to avoid it)"
 		else
-			doctor_record self_update_path warn "installed copy is not writable; update through its package manager or reinstall to ~/.local/bin"
+			doctor_record self_update_path warn "installed copy is not writable; reinstall to ~/.local/bin"
 		fi
 	fi
 
