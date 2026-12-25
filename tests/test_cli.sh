@@ -3533,6 +3533,17 @@ out="$("$SCRIPT" --only bun --log-file "$tmp_dir" --no-color 2>&1)" || rc=$?
 
 UPDATES_TEST_CASE
 
+run_test "a nested run writes its own log file" <<'UPDATES_TEST_CASE'
+nested_dir="${tmp_dir}/nested-log"
+mkdir -p "${nested_dir}/bin"
+# shellcheck disable=SC2016
+write_stub_to_dir "${nested_dir}/bin" brew '[ "$1" != update ] || "$NESTED_SCRIPT" --only bun --log-file "$NESTED_DIR/inner.log" --no-color'
+NESTED_SCRIPT="$SCRIPT" NESTED_DIR="$nested_dir" PATH="${nested_dir}/bin:${PATH}" "$SCRIPT" --only brew --log-file "${nested_dir}/outer.log" --no-color >/dev/null 2>&1
+grep -q '^==> bun END (OK)' "${nested_dir}/inner.log"
+grep -q '^==> brew END (OK)' "${nested_dir}/outer.log"
+
+UPDATES_TEST_CASE
+
 run_test "--log-file + --json interaction" <<'UPDATES_TEST_CASE'
 log_file_json="${tmp_dir}/test-log-file-json.log"
 json_log_stderr="${tmp_dir}/json-log-stderr.log"
@@ -4294,10 +4305,12 @@ setup_self_update_case lock
 # shellcheck disable=SC2016
 write_stub_to_dir "${su_dir}/bin" brew 'cat "$XDG_CACHE_HOME/updates/run.lock" >>"$CALL_LOG"'
 : >"$CALL_LOG"
-"${su_env[@]}" "$su_script" --only brew --no-color >/dev/null 2>&1
+"${su_env[@]}" "$su_script" --only brew --log-file "${su_dir}/log" --no-color >/dev/null 2>&1
 [ "$("$su_script" --version)" = "$SELF_UPDATE_NEXT_TEST_VERSION" ]
 [ -s "$CALL_LOG" ]
 [ ! -e "${su_dir}/xdg/updates/run.lock" ]
+# The restarted run does not log its output a second time.
+[ "$(grep -c '^==> brew START' "${su_dir}/log")" -eq 1 ]
 
 UPDATES_TEST_CASE
 

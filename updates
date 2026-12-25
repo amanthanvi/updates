@@ -2403,8 +2403,7 @@ maybe_self_update() {
 	if semver_is_valid "$installed_version" && ! semver_lt "$installed_version" "$latest"; then
 		command_remove_temp "$tmp_dir"
 		warn "updates: another run already updated to ${installed_version}; restarting"
-		export UPDATES_SELF_UPDATED=1
-		exec "$self_path" "${ORIGINAL_ARGS[@]}"
+		self_update_restart "$self_path"
 	fi
 
 	if [ "${#elevate[@]}" -gt 0 ] && [ "$NON_INTERACTIVE" -eq 0 ]; then
@@ -2432,8 +2431,12 @@ maybe_self_update() {
 	command_remove_temp "$tmp_dir"
 
 	warn "updates: updated to ${latest}; restarting"
-	export UPDATES_SELF_UPDATED=1
-	exec "$self_path" "${ORIGINAL_ARGS[@]}"
+	self_update_restart "$self_path"
+}
+
+self_update_restart() {
+	export UPDATES_SELF_UPDATED=1 UPDATES_LOG_REDIRECTED="$LOG_TEES"
+	exec "$1" "${ORIGINAL_ARGS[@]}"
 }
 
 ###############################################################################
@@ -6017,11 +6020,14 @@ main() {
 		return $?
 	fi
 
-	if [ -n "$LOG_FILE" ] && [ "${UPDATES_LOG_REDIRECTED:-0}" != "1" ]; then
+	# Set only by a run that updated itself and restarted: its tee still runs.
+	# Version 2.5.0 and older pass 1 instead of the PIDs.
+	LOG_TEES="${UPDATES_LOG_REDIRECTED:-}"
+	unset UPDATES_LOG_REDIRECTED
+	if [ -n "$LOG_FILE" ] && [ -z "$LOG_TEES" ]; then
 		mkdir -p -- "$(dirname -- "$LOG_FILE")" || die "Failed to create log dir"
 		# Closing a named pipe again would end the program that reads it.
 		[ -p "$LOG_FILE" ] || { : >>"$LOG_FILE"; } 2>/dev/null || die "Cannot write to the log file: $LOG_FILE"
-		export UPDATES_LOG_REDIRECTED=1
 		# A pipe to tee could otherwise take the number of a stream that the
 		# caller closed, and tee would then read its own output.
 		[ -e /dev/fd/1 ] || exec >/dev/null
