@@ -4569,7 +4569,8 @@ module_gh() {
 command_manager_note() {
 	local path="" real="" manager=""
 	path="$(command -v "$1" 2>/dev/null)" || return 0
-	real="$(readlink -f "$path" 2>/dev/null)" || real="$path"
+	# readlink has no -f before macOS 12.3.
+	real="$(readlink -f "$path" 2>/dev/null || readlink "$path")" || real="$path"
 	case "$real" in
 	*/.bun/*) manager=Bun ;;
 	*/pnpm/*) manager=pnpm ;;
