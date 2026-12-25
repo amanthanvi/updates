@@ -3675,6 +3675,15 @@ done
 
 UPDATES_TEST_CASE
 
+run_test "JSONL leaves out bytes that are not UTF-8" <<'UPDATES_TEST_CASE'
+{ "$SCRIPT" --json --only $'caf\351-\303\251' 2>/dev/null || true; } | "$SYSTEM_PYTHON3" -c '
+import json, sys
+event = json.loads(sys.stdin.buffer.read().decode("utf-8"))
+assert event["message"] == "Unknown module in --only: caf-\u00e9", event
+'
+
+UPDATES_TEST_CASE
+
 run_test "tools see the values the user exported" <<'UPDATES_TEST_CASE'
 exported_bin="${tmp_dir}/exported-bin"
 mkdir -p "$exported_bin"
