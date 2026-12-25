@@ -3876,6 +3876,18 @@ node_require_ncu() {
 	return 2
 }
 
+node_require_npm() {
+	ensure_cmd_or_skip npm node || return $?
+	is_wsl || return 0
+	# WSL also searches the PATH of Windows, so this can be the npm of Windows.
+	local root=""
+	command_capture root "node: locating global packages" npm root -g 2>/dev/null
+	if [[ "$root" = *\\* ]]; then
+		module_unavailable node "this npm belongs to Windows; install Node.js in WSL, or run updates on Windows"
+		return $?
+	fi
+}
+
 # npm link ties a global package to a checkout someone works in, and installing a
 # release would replace that link. Drop such packages from the
 # "<package>\t<version>" lines in the variable <list>.
@@ -3896,7 +3908,7 @@ node_drop_linked() {
 module_node() {
 	log "npm globals $(emoji "📦")"
 	node_require_ncu || return $?
-	ensure_cmd_or_skip npm node || return $?
+	node_require_npm || return $?
 
 	if [ "$DRY_RUN" -eq 1 ]; then
 		log "DRY RUN: $(ncu_command_label)"
@@ -4978,7 +4990,7 @@ check_linux() {
 
 check_node() {
 	node_require_ncu || return $?
-	ensure_cmd_or_skip npm node || return $?
+	node_require_npm || return $?
 	local raw="" pairs=""
 	local -a ncu=("$NCU_CMD")
 	[ "$NCU_MODE" != npx ] || ncu+=(--yes npm-check-updates)

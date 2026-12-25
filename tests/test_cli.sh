@@ -2561,6 +2561,32 @@ grep -q '^              plain 1.1.0$' <<<"$out"
 
 UPDATES_TEST_CASE
 
+run_test "node leaves the npm of Windows alone in WSL" <<'UPDATES_TEST_CASE'
+write_ncu_stub '{"plain":"1.1.0"}'
+# shellcheck disable=SC2016
+write_stub npm '
+echo "npm $*" >>"$CALL_LOG"
+[ "$*" != "root -g" ] || printf "%s\n" "${NPM_STUB_ROOT:-C:\\Users\\me\\AppData\\Roaming\\npm\\node_modules}"
+'
+: >"$CALL_LOG"
+rc=0
+out="$(WSL_DISTRO_NAME=Debian "$SCRIPT" --only node --no-emoji --no-color 2>&1)" || rc=$?
+if grep -q '^npm install' "$CALL_LOG"; then
+	echo "Expected no install into the npm of Windows" >&2
+	exit 1
+fi
+[ "$rc" -eq 1 ]
+grep -q '^ERROR: node: this npm belongs to Windows' <<<"$out"
+rc=0
+out="$(WSL_DISTRO_NAME=Debian "$SCRIPT" --check --only node --no-color 2>&1)" || rc=$?
+[ "$rc" -eq 1 ]
+grep -q '^  node      failed (this npm belongs to Windows' <<<"$out"
+# Linux's own npm in WSL works as anywhere else.
+WSL_DISTRO_NAME=Debian NPM_STUB_ROOT=/usr/lib/node_modules "$SCRIPT" --only node --no-emoji --no-color >/dev/null 2>&1
+grep -q '^npm install -g -- plain@1.1.0$' "$CALL_LOG"
+
+UPDATES_TEST_CASE
+
 run_test "node rejects an engine-incompatible candidate returned by ncu" <<'UPDATES_TEST_CASE'
 write_ncu_stub '{"npm":"12.0.1","example-cli":"2.0.0"}'
 # shellcheck disable=SC2016
