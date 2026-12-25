@@ -2199,6 +2199,7 @@ function Get-CheckWinget {
     if (-not $winget) { return (Resolve-MissingDependency -ModuleName 'winget' -Detail 'winget not found.') }
     $result = Invoke-Query -FilePath $winget -ArgumentList @('upgrade', '--accept-source-agreements')
     if ($result.ExitCode -in @(-1978335212, -1978335189)) { return 0 }
+    if ($result.ExitCode -eq -1) { return (Set-CheckFailure -Result $result) }
     if ($result.ExitCode -ne 0) {
         $script:CheckNote = 'winget upgrade exited 0x{0:X8}' -f $result.ExitCode
         return 1
