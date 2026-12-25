@@ -171,7 +171,7 @@ Python:
 
 **Deprecated flags (accepted with WARN in 0.9.0; removed in 1.0.0):**
 
-| Old flag                         | Replacement           |
+| Old flag                         | Replacement           | Notes                                          |
 | -------------------------------- | --------------------- | ---------------------------------------------- |
 | `--brew-casks`                   | `--brew-mode greedy`  | Matches v0.x default (`--brew-greedy` enabled) |
 | `--no-brew-casks`                | `--brew-mode formula` |                                                |
