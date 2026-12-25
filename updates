@@ -5882,7 +5882,8 @@ run_selected_modules() {
 # no ps, but it has /proc.
 process_parents() {
 	if [ -r /proc/self/stat ]; then
-		cat /proc/[0-9]*/stat 2>/dev/null | sed -nE 's/^([0-9]+) .*\) [A-Za-z] ([0-9]+) .*$/\1 \2/p'
+		# A name cut to 15 bytes can end in half a character.
+		cat /proc/[0-9]*/stat 2>/dev/null | LC_ALL=C sed -nE 's/^([0-9]+) .*\) [A-Za-z] ([0-9]+) .*$/\1 \2/p'
 	else
 		ps -A -o pid= -o ppid= 2>/dev/null
 	fi

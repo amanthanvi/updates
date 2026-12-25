@@ -204,7 +204,7 @@ class ExecutionTests(unittest.TestCase):
             return False
         try:
             # Without an init process, an exited orphan stays as a zombie.
-            return Path(f'/proc/{pid}/stat').read_text().rpartition(')')[2].split()[0] != 'Z'
+            return Path(f'/proc/{pid}/stat').read_text(errors='replace').rpartition(')')[2].split()[0] != 'Z'
         except OSError:
             return Path('/proc/self').exists() is False
 
@@ -215,7 +215,7 @@ class ExecutionTests(unittest.TestCase):
             found = []
             for path in Path('/proc').glob('[0-9]*/stat'):
                 try:
-                    if path.read_text().rpartition(')')[2].split()[1] == str(process.pid):
+                    if path.read_text(errors='replace').rpartition(')')[2].split()[1] == str(process.pid):
                         found.append(int(path.parent.name))
                 except OSError:
                     pass
@@ -453,6 +453,22 @@ class ExecutionTests(unittest.TestCase):
                 self.assertEqual(process.wait(timeout=10), 143)
                 self.until(lambda: not self.alive(int(self.output('child.pid'))), timeout=1)
                 self.assertFalse((self.root / 'worker.finished').exists())
+
+    def test_sigterm_reaches_a_tool_whose_name_the_kernel_cut_short(self):
+        # Linux keeps 15 bytes of a name, here with half of the last character.
+        tool = self.root / 'aaaaaaaaaaaaaa\u00e9'
+        tool.write_text('#!/bin/sh\necho $$ >"$PROBE_DIR/child.pid"\ntouch "$PROBE_DIR/ready"\n/bin/sleep 15\n')
+        tool.chmod(0o755)
+        brew = self.bin / 'brew'
+        brew.unlink()
+        brew.write_text('#!/bin/sh\nexec "$PROBE_DIR/' + tool.name + '"\n')
+        brew.chmod(0o755)
+        self.env['LC_ALL'] = 'C.UTF-8'
+        process = self.start('cut-name', 'brew')
+        self.until(lambda: (self.root / 'ready').exists())
+        process.send_signal(signal.SIGTERM)
+        self.assertEqual(process.wait(timeout=5), 143)
+        self.assertFalse(self.alive(int(self.output('child.pid'))))
 
     def test_sigterm_waits_for_a_tool_it_cannot_signal(self):
         # For a command that sudo started, every kill fails.
