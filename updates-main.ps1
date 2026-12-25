@@ -971,10 +971,12 @@ function Invoke-LoggedProcess {
         [string[]]$ArgumentList = @(),
         [string]$WorkingDirectory = $script:InstallRoot,
         [switch]$Capture,
-        [switch]$NoInput
+        [switch]$NoInput,
+        [string]$Unlogged
     )
 
     $commandText = Format-Command (@($FilePath) + $ArgumentList)
+    if ($Unlogged) { $commandText = $commandText.Replace($Unlogged, '') }
     Write-DebugLine ("+ {0}" -f $commandText)
     if ($script:DryRun) {
         Write-LogLine ("DRY RUN: {0}" -f $commandText)
@@ -1148,6 +1150,26 @@ function Test-NpmAllowScriptsWarning {
     return (@($Output -split '\r?\n' | Where-Object { $_ -match 'npm warn (allow|install)-scripts ' -and $_ -notmatch ' ignor(ed|ing) ' }).Count -gt 0)
 }
 
+# The entries of the saved allow-scripts list, each after a comma. Other users can
+# see a command line, and npm logs it, so leave out all but names and exact
+# versions: a URL can contain a password, and cmd.exe acts on some characters.
+function Get-NpmSavedScripts {
+    param(
+        [Parameter(Mandatory = $true)]
+        [string]$Npm,
+        [AllowEmptyCollection()]
+        [string[]]$Options = @()
+    )
+
+    $saved = Invoke-CapturedProcess -FilePath $Npm -ArgumentList (@('config', 'get', '-g') + $Options + @('--', 'allow-scripts'))
+    $list = $saved.Stdout -replace '\r?\n\z', ''
+    if ($saved.ExitCode -ne 0 -or $list -eq 'undefined' -or $list -match '[\r\n]') { return '' }
+    $version = '[0-9][0-9A-Za-z.+-]*'
+    $package = "^(@[0-9A-Za-z._~-]+/)?[0-9A-Za-z._~-]+(@(\*|$version( *\|\| *$version)*))?\z"
+    # An argument with spaces is quoted, and cmd.exe would act on a bare ||.
+    return -join @($list -split ',' | ForEach-Object { $_.Trim(' ') } | Where-Object { $_ -match $package } | ForEach-Object { ',' + ($_ -replace ' *\|\| *', ' || ') })
+}
+
 function ConvertTo-CommandOutcome {
     param(
         [ValidateSet('ok', 'skip', 'retry', 'fail')]
@@ -1249,9 +1271,10 @@ function Invoke-NpmGlobalInstallOne {
 
     $peerRetried = $false
     $scriptsRetried = $false
+    $savedScripts = ''
     while ($true) {
         $installArgs = New-NpmInstallArguments -Options $options -Packages @($Package)
-        $result = Invoke-LoggedProcess -FilePath $Npm -ArgumentList $installArgs -Capture
+        $result = Invoke-LoggedProcess -FilePath $Npm -ArgumentList $installArgs -Capture -Unlogged $savedScripts
         $outcome = Resolve-NpmInstallOutcome -Result $result
 
         if ($outcome.Status -eq 'ok') {
@@ -1282,15 +1305,9 @@ function Invoke-NpmGlobalInstallOne {
             }
             Write-WarnLine ("node: npm install scripts need approval for {0}; retrying once with npm-provided allow-scripts list" -f $Package)
             # On the command line, the list replaces the saved one, and npm would
-            # block scripts that the user already approved. With spaces around it,
-            # || is quoted; cmd.exe would act on a bare one.
-            $retryArgument = $outcome.RetryArgument
-            $saved = Invoke-CapturedProcess -FilePath $Npm -ArgumentList (@('config', 'get', '-g') + $options + @('--', 'allow-scripts'))
-            $savedScripts = $saved.Stdout.Trim() -replace '\s*\|\|\s*', ' || '
-            if ($saved.ExitCode -eq 0 -and $savedScripts -and $savedScripts -ne 'undefined' -and $savedScripts -notmatch '[\r\n&<>^%"]') {
-                $retryArgument += ",$savedScripts"
-            }
-            $options = @($retryArgument) + @($options)
+            # block scripts that the user already approved.
+            $savedScripts = Get-NpmSavedScripts -Npm $Npm -Options $options
+            $options = @($outcome.RetryArgument + $savedScripts) + @($options)
             $scriptsRetried = $true
             continue
         }

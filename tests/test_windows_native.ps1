@@ -54,7 +54,9 @@ function Invoke-WithFakeNpm {
     $script:LogLevelNum = 0
     $script:NpmCalls = [System.Collections.Generic.List[string]]::new()
     $script:NpmMessages = [System.Collections.Generic.List[string]]::new()
+    $script:NpmDebugLines = [System.Collections.Generic.List[string]]::new()
     $script:NpmReply = $Npm
+    function Write-DebugLine { param([string]$Message) $script:NpmDebugLines.Add($Message) }
     function Write-WarnLine { param([string]$Message) $script:NpmMessages.Add($Message) }
     function Write-ErrorLine { param([string]$Message) $script:NpmMessages.Add($Message) }
     function Invoke-CapturedProcess {
@@ -1061,16 +1063,20 @@ if (Should-RunTest 'native node keeps the saved allow-scripts list when it retri
             $script:NodeNpmInstallFlags = '--legacy-peer-deps'
             foreach ($case in @(
                     @(@(0, "esbuild,sharp@1.0.0`n"), 'koffi,esbuild,sharp@1.0.0'),
-                    @(@(0, "sharp@1.0.0||1.1.0`n"), 'koffi,sharp@1.0.0 || 1.1.0'),
+                    @(@(0, " @a/b , canvas@*,sharp@1.0.0||1.1.0-rc.1`n"), 'koffi,@a/b,canvas@*,sharp@1.0.0 || 1.1.0-rc.1'),
+                    @(@(0, "a|b,a&b,a%b,c@1|2,git+https://user:FAKETOKEN@example.invalid/x.git,github:a/b,..\c,d@^1,e@latest,esbuild`n"), 'koffi,esbuild'),
                     @(@(0, "`n"), 'koffi'),
                     @(@(0, "undefined`n"), 'koffi'),
                     @(@(1, "esbuild`n"), 'koffi'),
-                    @(@(0, "a=1`nb=2`n"), 'koffi')
+                    @(@(0, "a`nb`n"), 'koffi'),
+                    @(@(0, "a@1.0.0`n||`n1.1.0`n"), 'koffi')
                 )) {
                 $script:NpmSaved = $case[0]
                 $script:NpmCalls.Clear()
                 Assert-Equal -Expected 0 -Actual (Invoke-NpmGlobalInstall -Npm 'npm' -Packages @('opencode-ai@1.17.8')) -Message 'the retry should succeed'
                 Assert-Equal -Expected "install -g --allow-scripts=$($case[1]) --legacy-peer-deps -- opencode-ai@1.17.8" -Actual $script:NpmCalls[-1] -Message 'the retry should name the saved packages too'
+                Assert-NotMatch -Text (($script:NpmMessages + $script:NpmDebugLines) -join '|') -Pattern 'FAKETOKEN|esbuild|sharp|canvas|@a/b' -Message 'the saved list should stay out of every message'
+                Assert-Match -Text ($script:NpmDebugLines[-1]) -Pattern 'install -g "?--allow-scripts=koffi"? --legacy-peer-deps -- opencode-ai@1\.17\.8$' -Message 'the retry should be logged'
             }
         }
     }

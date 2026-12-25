@@ -1196,6 +1196,9 @@ run_npm_global_install_logged() {
 	shift
 
 	debug "+ npm install -g $*"
+	# The saved names join npm's own --allow-scripts here, after the last message
+	# that shows the command.
+	[ -z "$NPM_SAVED_SCRIPTS" ] || set -- "${1}${NPM_SAVED_SCRIPTS}" "${@:2}"
 	local COMMAND_PROGRESS_STYLE='command' status=0
 	if [ "$JSON" -eq 1 ]; then
 		command_logged "node: installing ${*: -1}" "$npm_err_log" stderr npm install -g "$@" 1>&2 || status=$?
@@ -1216,6 +1219,25 @@ npm_allow_scripts_arg_from_log() {
 npm_allow_scripts_warning_in_log() {
 	local npm_err_log="$1"
 	awk '/npm warn (allow|install)-scripts / && !/ ignor(ed|ing) / { found = 1 } END { exit !found }' "$npm_err_log"
+}
+
+# Set NPM_SAVED_SCRIPTS to the entries of the saved allow-scripts list, each after
+# a comma. Other users can see a command line, and npm logs it, so leave out all
+# but names and exact versions: a URL can contain a password.
+npm_read_saved_scripts() {
+	local saved="" entry version='[0-9][0-9A-Za-z.+-]*'
+	local package="^ *(@[0-9A-Za-z._~-]+/)?[0-9A-Za-z._~-]+(@([*]|${version}( *[|][|] *${version})*))? *\$"
+	local -a entries=()
+	NPM_SAVED_SCRIPTS=""
+	command_capture saved "node: reading the saved allow-scripts list" npm config get -g "$@" -- allow-scripts 2>/dev/null || return 0
+	case "$saved" in
+	undefined | *$'\n'*) return 0 ;;
+	esac
+	IFS=, read -r -a entries <<<"$saved"
+	for entry in "${entries[@]}"; do
+		[[ "$entry" =~ $package ]] && NPM_SAVED_SCRIPTS="${NPM_SAVED_SCRIPTS},${entry}"
+	done
+	return 0
 }
 
 npm_classify_install_outcome() {
@@ -1308,6 +1330,7 @@ run_npm_global_install_one() {
 
 	local peer_retried=0
 	local scripts_retried=0
+	local NPM_SAVED_SCRIPTS=""
 
 	while :; do
 		local npm_log_dir="" npm_err_log=""
@@ -1361,12 +1384,8 @@ run_npm_global_install_one() {
 			command_remove_temp "$npm_log_dir"
 			# On the command line, the list replaces the saved one, and npm would
 			# block scripts that the user already approved.
-			local saved_scripts=""
-			command_capture saved_scripts "node: reading the saved allow-scripts list" npm config get -g "${install_options[@]}" -- allow-scripts 2>/dev/null || saved_scripts=""
-			case "$saved_scripts" in
-			undefined | *$'\n'*) saved_scripts="" ;;
-			esac
-			install_options=("${COMMAND_OUTCOME_RETRY_ARG}${saved_scripts:+,${saved_scripts}}" "${install_options[@]}")
+			npm_read_saved_scripts "${install_options[@]}"
+			install_options=("$COMMAND_OUTCOME_RETRY_ARG" "${install_options[@]}")
 			scripts_retried=1
 			;;
 		fail:incompatible-engine)

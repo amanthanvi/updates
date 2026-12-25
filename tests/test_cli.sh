@@ -3045,16 +3045,50 @@ esac
 # On the command line, the list replaces the saved one: npm would block scripts
 # that the user already approved. An unclear answer adds nothing.
 while IFS="|" read -r saved config_rc expected; do
+	# A semicolon stands for the || between versions.
+	saved="${saved//;/||}" expected="${expected//;/||}"
 	: >"$CALL_LOG"
 	NPM_SAVED="$saved" NPM_CONFIG_RC="$config_rc" HOME="$config_home_saved_scripts" "$SCRIPT" --only node --no-emoji --no-color >/dev/null 2>&1 </dev/null
 	grep -Fxq -- "npm install -g --allow-scripts=${expected} --legacy-peer-deps -- opencode-ai@1.17.8" "$CALL_LOG"
 done <<'EOF'
 esbuild,sharp@1.0.0|0|koffi,esbuild,sharp@1.0.0
+ @a/b , canvas@*,sharp@1.0.0;1.1.0-rc.1|0|koffi, @a/b , canvas@*,sharp@1.0.0;1.1.0-rc.1
+a&b,git+https://user:FAKETOKEN@example.invalid/x.git,github:a/b,../c,d@^1,e@latest,esbuild|0|koffi,esbuild
 |0|koffi
 undefined|0|koffi
 esbuild|1|koffi
-a=1\nb=2|0|koffi
+a\nb|0|koffi
+a@1.0.0\n;\nb|0|koffi
 EOF
+
+# The saved list stays out of every message, also when the retry fails.
+# shellcheck disable=SC2016
+write_stub npm '
+echo "npm $*" >>"$CALL_LOG"
+case " $* " in
+*" config get "*) echo "esbuild,git+https://user:FAKETOKEN@example.invalid/x.git" ;;
+*" --dry-run "*) ;;
+*" --allow-scripts="*) echo "npm error code E500" >&2; exit "$NPM_RETRY_RC" ;;
+*) echo "npm warn install-scripts Run \`npm install -g --allow-scripts=koffi\` to allow these scripts once" >&2 ;;
+esac
+'
+for retry_rc in 0 1; do
+	: >"$CALL_LOG"
+	for format in --json --no-emoji; do
+		NPM_RETRY_RC="$retry_rc" HOME="$config_home_saved_scripts" "$SCRIPT" "$format" --log-level debug --log-file "${tmp_dir}/saved-scripts.log" --only node --no-color >"${tmp_dir}/saved-scripts.out" 2>"${tmp_dir}/saved-scripts.err" || [ "$retry_rc" -eq 1 ]
+		grep -Fq -- 'npm install -g --allow-scripts=koffi --legacy-peer-deps -- opencode-ai@1.17.8' "${tmp_dir}/saved-scripts.out"
+		if grep -n 'FAKETOKEN\|esbuild' "${tmp_dir}"/saved-scripts.{out,err,log}; then
+			echo "Expected no saved allow-scripts entry in any output (${format}, retry exits ${retry_rc})" >&2
+			exit 1
+		fi
+	done
+	# Other users can see a command line, and npm keeps it in its own log.
+	grep -Fxq -- 'npm install -g --allow-scripts=koffi,esbuild --legacy-peer-deps -- opencode-ai@1.17.8' "$CALL_LOG"
+	if grep -q FAKETOKEN "$CALL_LOG"; then
+		echo "Expected no saved URL on the command line" >&2
+		exit 1
+	fi
+done
 
 UPDATES_TEST_CASE
 
