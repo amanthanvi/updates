@@ -229,6 +229,12 @@ class ExecutionTests(unittest.TestCase):
         self.fail('Timed out waiting for stub condition; stdout=' + self.output('stdout') +
                   '; stderr=' + self.output('stderr'))
 
+    def until_ready(self):
+        # How soon a stub starts depends on how busy the machine is, and is not
+        # what any test here checks. This only ends a test that hangs. Limits on
+        # what updates does after that belong to the tests, and stay short.
+        self.until(lambda: (self.root / 'ready').exists(), timeout=60)
+
     def output(self, name):
         path = self.root / name
         return path.read_text() if path.exists() else ''
@@ -276,7 +282,7 @@ class ExecutionTests(unittest.TestCase):
                     for name in ('ready', 'release', 'child.pid', 'calls', 'timer.pids'):
                         (self.root / name).unlink(missing_ok=True)
                     process = self.start(mode, module)
-                    self.until(lambda: (self.root / 'ready').exists())
+                    self.until_ready()
                     pid = int((self.root / 'child.pid').read_text())
                     calls = self.module_calls()
                     process.send_signal(sig)
@@ -294,7 +300,7 @@ class ExecutionTests(unittest.TestCase):
             process = self.start('pty', 'brew', tty=slave)
             os.close(slave)
             slave = None
-            self.until(lambda: (self.root / 'ready').exists())
+            self.until_ready()
             os.write(master, b'confirmed\n')
             self.assertEqual(self.wait_reading(process, master, 5), 0)
             self.assertTrue((self.root / 'answered').exists())
@@ -343,7 +349,7 @@ class ExecutionTests(unittest.TestCase):
 
     def test_terminal_group_interrupt_stops_runner(self):
         process = self.start('brew', 'brew,node')
-        self.until(lambda: (self.root / 'ready').exists())
+        self.until_ready()
         pid = int((self.root / 'child.pid').read_text())
         # The fixture owns this newly created session and its process group.
         os.killpg(process.pid, signal.SIGINT)
@@ -373,7 +379,7 @@ class ExecutionTests(unittest.TestCase):
         process = self.start(mode, module, extra, tty=slave, controlling=True)
         os.close(slave)
         try:
-            self.until(lambda: (self.root / 'ready').exists())
+            self.until_ready()
             started = time.monotonic()
             os.write(master, key)
             # Drain the terminal: an unread pseudo-terminal can block its writer.
@@ -411,7 +417,7 @@ class ExecutionTests(unittest.TestCase):
             stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True,
             preexec_fn=lambda: signal.signal(signal.SIGINT, signal.SIG_IGN))
         self.processes.append(process)
-        self.until(lambda: (self.root / 'ready').exists())
+        self.until_ready()
         os.killpg(process.pid, signal.SIGINT)
         time.sleep(.3)
         self.assertIsNone(process.poll())
@@ -428,7 +434,7 @@ class ExecutionTests(unittest.TestCase):
                 for name in ('ready', 'worker.ready', 'child.pid'):
                     (self.root / name).unlink(missing_ok=True)
                 process = self.start(mode, 'brew')
-                self.until(lambda: (self.root / 'ready').exists())
+                self.until_ready()
                 process.send_signal(signal.SIGTERM)
                 self.assertEqual(process.wait(timeout=10), 143)
                 self.until(lambda: not self.alive(int(self.output('child.pid'))), timeout=1)
@@ -446,14 +452,14 @@ class ExecutionTests(unittest.TestCase):
                 for name in ('ready', 'release'):
                     (self.root / name).unlink(missing_ok=True)
                 process = self.start('brew', 'brew', extra)
-                self.until(lambda: (self.root / 'ready').exists())
+                self.until_ready()
                 self.assertEqual(self.output('brew-no-ask'), expected)
                 (self.root / 'release').touch()
                 self.assertEqual(process.wait(timeout=5), 0)
 
     def test_heartbeat_is_live_and_quiet_mode_has_no_helper(self):
         process = self.start('brew', 'brew')
-        self.until(lambda: (self.root / 'ready').exists())
+        self.until_ready()
         self.until(lambda: 'still running (' in self.output('stdout'), timeout=35)
         self.assertIsNone(process.poll(), 'Heartbeat only appeared after completion')
         self.assertIn('Ctrl+C to cancel', self.output('stdout'))
@@ -467,7 +473,7 @@ class ExecutionTests(unittest.TestCase):
         for name in ('ready', 'release'):
             (self.root / name).unlink(missing_ok=True)
         quiet = self.start('brew', 'brew', ('--log-level', 'warn'))
-        self.until(lambda: (self.root / 'ready').exists())
+        self.until_ready()
         time.sleep(.15)
         self.assertEqual(self.children(quiet), [int(self.output('child.pid'))],
                          'Quiet command started a heartbeat helper')
@@ -499,7 +505,7 @@ class ExecutionTests(unittest.TestCase):
     def test_live_npm_stderr_and_json_log_file(self):
         logfile = self.root / 'updates.log'
         process = self.start('npm-fail', 'node', ('--json', '--log-file', str(logfile)))
-        self.until(lambda: (self.root / 'ready').exists())
+        self.until_ready()
         self.until(lambda: 'stub diagnostic before completion' in self.output('stderr'))
         self.assertIsNone(process.poll(), 'Diagnostic only became visible after completion')
         (self.root / 'release').touch()
@@ -516,7 +522,7 @@ class ExecutionTests(unittest.TestCase):
 
     def test_inherited_npm_stderr_does_not_block_completion(self):
         process = self.start('npm-descendant', 'node')
-        self.until(lambda: (self.root / 'ready').exists())
+        self.until_ready()
         descendant = int((self.root / 'descendant.pid').read_text())
         self.assertEqual(process.wait(timeout=5), 0, self.output('stderr'))
         self.assertTrue(self.alive(descendant), 'Fixture descendant did not retain its descriptor')
@@ -551,7 +557,7 @@ class ExecutionTests(unittest.TestCase):
 
     def test_parallel_pip_reuses_finished_worker_before_first_completes(self):
         process = self.start('pip-scheduler', 'python', ('--parallel', '2'))
-        self.until(lambda: (self.root / 'ready').exists())
+        self.until_ready()
         first_pid = int((self.root / 'child.pid').read_text())
         self.until(lambda: (self.root / 'second.started').exists())
         self.until(lambda: 'scheduler second complete' in self.output('stdout'))
@@ -570,7 +576,7 @@ class ExecutionTests(unittest.TestCase):
                 for name in ('ready', 'release', 'calls'):
                     (self.root / name).unlink(missing_ok=True)
                 process = self.start('pip', 'python', extra)
-                self.until(lambda: (self.root / 'ready').exists())
+                self.until_ready()
                 calls = [json.loads(line) for line in self.output('calls').splitlines()]
                 installs = [call for call in calls if 'install' in call]
                 self.assertTrue(installs)

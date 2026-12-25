@@ -43,7 +43,9 @@ try {
             throw ("bootstrap exited before {0} readiness with code {1}" -f $SignalType, $process.ExitCode)
         }
         Test-Path -LiteralPath $ReadyPath
-    } -FailureMessage ("bootstrap never became ready for {0}" -f $SignalType)
+        # Only ends a hang: how soon it starts is not what these cases check. The
+        # limits on how soon it exits, below, are.
+    } -TimeoutMs 60000 -FailureMessage ("bootstrap never became ready for {0}" -f $SignalType)
 
     if ($SignalType -eq 'CtrlBreak') {
         Send-CtrlBreak -ProcessGroupId $nativeProcess.ProcessId

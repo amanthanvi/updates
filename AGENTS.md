@@ -24,7 +24,7 @@ Source-of-truth docs:
 - Bash compatibility: assume macOS system Bash (3.2). Avoid Bash 4+ features.
 - `--json` contract: stdout must be JSONL-only; route human output to stderr.
 - `--doctor` must remain local-only and read-only; warnings exit `0`, failed checks exit `1`.
-- Test cases run side by side, each with its own temp folder and `HOME`. Set up what a case needs inside it; nothing carries over from another case. Use `--jobs 1` (`-Jobs 1` on Windows) to debug.
+- Test cases run side by side, each with its own temp folder and `HOME`. Set up what a case needs inside it; nothing carries over from another case. Give a wait for a stub to start a long limit that only ends a hang, and keep short limits for what the case checks. Use `--jobs 1` (`-Jobs 1` on Windows) to debug.
 
 ## Releases / versioning
 

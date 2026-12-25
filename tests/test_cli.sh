@@ -73,6 +73,16 @@ SELF_UPDATE_CURRENT_TEST_VERSION="$(sed -n 's/^UPDATES_VERSION="\(.*\)"$/\1/p' "
 # shellcheck disable=SC2034
 SELF_UPDATE_NEXT_TEST_VERSION="${SELF_UPDATE_CURRENT_TEST_VERSION%.*}.$((${SELF_UPDATE_CURRENT_TEST_VERSION##*.} + 1))"
 
+# grep -q stops reading at the first match. Whatever is still writing to it then
+# dies of SIGPIPE, and pipefail turns a match into a failure: rarely, but more
+# often on a busy machine. So this one always reads its input to the end.
+grep() {
+	local status=0
+	command grep "$@" || status=$?
+	[ ! -p /dev/stdin ] || cat >/dev/null
+	return "$status"
+}
+
 write_stub_to_dir() {
 	local dir="$1"
 	local name="$2"
@@ -508,10 +518,12 @@ run_signal_tests() {
 #!/usr/bin/env bash
 set -euo pipefail
 if [ "\${1:-}" = "-c" ]; then
-	if printf '%s' "\${2:-}" | grep -q 'EXTERNALLY-MANAGED'; then
+	case "\${2:-}" in
+	*EXTERNALLY-MANAGED*)
 		echo 0
 		exit 0
-	fi
+		;;
+	esac
 	exec "$SYSTEM_PYTHON3" "\$@"
 fi
 if [ "\${1:-}" = "-m" ] && [ "\${2:-}" = "pip" ]; then
@@ -556,7 +568,8 @@ with open(output, "wb") as stream:
         stdout=stream,
         stderr=subprocess.STDOUT,
     )
-    for _ in range(200):
+    # Only ends a hang: how soon the child starts is not what this checks.
+    for _ in range(6000):
         if os.path.exists(ready):
             break
         if process.poll() is not None:
@@ -586,6 +599,9 @@ PY
 run_doctor_tests
 run_signal_tests
 
+# Each case runs in a process of its own, in any order and beside other cases. Its
+# body must set up all it needs, or call a function that does: nothing carries
+# over from another case, and one that relies on that fails every time.
 run_test() {
 	local name="$1"
 	local body=""
