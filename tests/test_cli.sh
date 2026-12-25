@@ -4167,6 +4167,22 @@ grep -q '^WARN  self_update_path     git checkout detected' <<<"$out"
 
 UPDATES_TEST_CASE
 
+run_test "an unusable self-update cache neither stops nor clutters a run" <<'UPDATES_TEST_CASE'
+setup_self_update_case bad-cache
+cache_file="${su_dir}/xdg/updates/self-update-amanthanvi_updates.cache"
+mkdir "${su_dir}/xdg/updates"
+# A cache directory that another user owns, open or closed to others.
+for mode in u-w u-rwx; do
+	cp "$SCRIPT" "$su_script"
+	chmod "$mode" "${su_dir}/xdg/updates"
+	out="$("${su_env[@]}" "$su_script" --only brew --log-level error --no-color 2>&1)"
+	chmod u+rwx "${su_dir}/xdg/updates"
+	[ "$("$su_script" --version)" = "$SELF_UPDATE_NEXT_TEST_VERSION" ]
+	[ -z "$out" ]
+done
+
+UPDATES_TEST_CASE
+
 run_test "a self-updated run keeps and releases its lock" <<'UPDATES_TEST_CASE'
 setup_self_update_case lock
 # shellcheck disable=SC2016

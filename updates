@@ -2030,7 +2030,7 @@ self_update_cache_write() {
 	local tmp=""
 
 	dir="$(dirname "$path")"
-	if ! mkdir -p "$dir"; then
+	if ! mkdir -p "$dir" 2>/dev/null; then
 		debug "self-update: failed to create cache dir: $dir"
 		return 1
 	fi
@@ -2042,13 +2042,13 @@ self_update_cache_write() {
 			printf 'checked_at=%s\n' "$checked_at"
 			printf 'latest_tag=%s\n' "$latest_tag"
 		} >"$tmp"
-	); then
+	) 2>/dev/null; then
 		debug "self-update: failed to write cache temp file: $tmp"
-		rm -f "$tmp"
+		rm -f "$tmp" 2>/dev/null
 		return 1
 	fi
 
-	if ! mv "$tmp" "$path"; then
+	if ! mv -f "$tmp" "$path" 2>/dev/null; then
 		debug "self-update: failed to move cache file into place: $path"
 		rm -f "$tmp"
 		return 1
