@@ -499,7 +499,7 @@ Purpose: update common shell customization tooling (Oh My Zsh) and its git-backe
   - Plugin/theme repos detected in `<custom>/plugins/*` and `<custom>/themes/*` (directories with `.git`).
 - Git preflight runs one `git status --porcelain=v2 --branch --untracked-files=no` per repo and skips with a warning when it is on a detached HEAD, has no upstream (or the upstream branch is gone), or has uncommitted tracked changes.
 - A clean repo whose local and upstream histories have diverged fails the module without merging, rebasing, resetting, or changing branches.
-- Non-dry-run: `git -C <dir> pull --ff-only` for each detected repo. With Git 2.31 or later, the pull waits for Git's automatic maintenance (`gc.autoDetach` and `maintenance.autoDetach` are off for it), so none is left running.
+- Non-dry-run: `git -C <dir> pull --ff-only` for each eligible repo, in order. When there are two or more, they are first fetched in the background, at most four at a time, as in `--check` (§3.9). The pull is then left out for a repo whose `HEAD`, upstream, and one fetched branch to merge are the same commit, unless it has submodules. A repo whose background fetch failed gets the usual pull, which can ask for a password. After a pull that brought something, or a post-pull script, the later repos are inspected again. With Git 2.31 or later, the pull waits for Git's automatic maintenance (`gc.autoDetach` and `maintenance.autoDetach` are off for it), so none is left running.
 - With `-n`: pulls run with `GIT_TERMINAL_PROMPT=0`, an empty `GIT_ASKPASS` (which also overrides `core.askPass` and `SSH_ASKPASS`), `SSH_ASKPASS_REQUIRE=never`, and `GCM_INTERACTIVE=never`, so no password dialog opens. Stored credentials and SSH agents still work; a password that only `GIT_ASKPASS` supplies does not. The caller's environment does not change.
 - Result aggregation: any hard failure means `FAIL`; at least one successful eligible repo means `OK`; all detected repos skipped by preflight means `SKIP`.
 - Side effects: updates repos in-place.
@@ -514,8 +514,8 @@ Purpose: update development git repos under a base directory.
   - Expands each `REPOS_PATTERNS` glob (default `aman-*-setup`) under it and keeps directories containing `.git`.
   - Skips non-existent or non-git directories silently.
 - Uses the same Git preflight and result aggregation as `shell`: detached HEAD, missing upstream, and dirty worktrees warn and skip; diverged histories fail without mutating history.
-- Non-dry-run: `git -C <dir> pull --ff-only` for each detected repo.
-  - If `./scripts/update.sh` exists and is executable in the repo, runs it after a successful pull. With `REPOS_PATTERNS` set, this needs `REPOS_RUN_SCRIPTS=1`; without it, `REPOS_RUN_SCRIPTS=0` turns it off.
+- Non-dry-run: fetches and pulls as `shell` does.
+  - If `./scripts/update.sh` exists and is executable in the repo, runs it after a successful pull, also when there was nothing to pull. No Git command of `updates` is running then. With `REPOS_PATTERNS` set, this needs `REPOS_RUN_SCRIPTS=1`; without it, `REPOS_RUN_SCRIPTS=0` turns it off.
   - Post-pull script failure is a hard repo failure, but remaining repos are still processed.
   - The post-pull script's stdout and stderr stream live to stderr; on failure, the error and closing recap name its exit status and last non-blank output line (terminal escape sequences and control characters stripped, at most 200 bytes, never splitting a UTF-8 character).
 - With `-n`: pulls ask for nothing, as in `shell`, and post-pull actions run with `GIT_TERMINAL_PROMPT=0`. The caller's environment does not change.

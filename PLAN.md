@@ -2,6 +2,7 @@
 
 - [x] `--check` looks at every repo, fetches those that can be pulled in the background, and reports them in order. A fetch that fails in the background runs again on its own in the foreground, so prompts, lock collisions between worktrees, and error text stay as they were.
 - [x] Background fetches cannot ask for anything: no terminal prompt, password dialog, or SSH question. `--check` and `-n` open no password dialog either.
+- [x] `shell` and `repos` use the same fetch, then go through the repos in order and run a real `git pull --ff-only` for every repo that is not plainly up to date. A test compares 15 repo setups with what `git pull` does.
 - [x] Git's automatic maintenance ends with the fetch or pull that starts it.
 
 ---
