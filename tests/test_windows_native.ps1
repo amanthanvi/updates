@@ -473,6 +473,20 @@ exit 27
     }
 }
 
+if (Should-RunTest 'updates.cmd finds its bootstrap when its name is quoted') {
+    Invoke-TestCase 'updates.cmd finds its bootstrap when its name is quoted' {
+        Invoke-WithTempInstall {
+            param($installRoot)
+            Copy-RepoWindowsCmd -RepoRoot $repoRoot -InstallRoot $installRoot
+            Write-Utf8NoBom -Path (Join-Path $installRoot 'updates.ps1') -Content 'exit 27'
+            $folder = Join-Path $installRoot 'elsewhere'
+            Write-Utf8NoBom -Path (Join-Path $folder 'run.cmd') -Content "@`"updates`"`r`n"
+            $result = Invoke-CmdScript -ScriptPath (Join-Path $folder 'run.cmd') -WorkingDirectory $folder -Environment @{ PATH = '{0};{1}' -f $installRoot, $env:PATH }
+            Assert-Equal -Expected 27 -Actual $result.ExitCode -Message "a quoted name found on PATH should start the sibling bootstrap`n$($result.Output)"
+        }
+    }
+}
+
 if (Should-RunTest 'updates.ps1 launches the current payload from current.txt') {
     Invoke-TestCase 'updates.ps1 launches the current payload from current.txt' {
         Invoke-WithTempInstall {
