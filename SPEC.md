@@ -210,7 +210,7 @@ When `--json` is active, `--log-level` controls the verbosity of human output on
 
 ### 3.6 --pip-force details
 
-Replaces `--python-break-system-packages`. In PEP 668 externally-managed environments, this bypasses the guarded user-site fallback and passes `--break-system-packages` to system-scope `pip install` calls. This is dangerous and should only be used when the user explicitly wants to override system Python protections.
+Replaces `--python-break-system-packages`. In PEP 668 externally-managed environments, this bypasses the guarded user-site fallback and passes `--break-system-packages` to system-scope `pip install` calls. This is dangerous and should only be used when the user explicitly wants to override system Python protections. On Unix, the option is left out when pip does not have it (before 23.0.1).
 
 ### 3.7 Module lists (--only, --skip)
 

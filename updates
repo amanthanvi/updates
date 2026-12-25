@@ -4084,7 +4084,11 @@ module_python() {
 		pip_install_args+=(--user)
 	fi
 	if [ "$break_system" -eq 1 ]; then
-		pip_install_args+=(--break-system-packages)
+		# pip before 23.0.1 has no such option, and fails when it is given.
+		local pip_help=""
+		if ! python_capture pip_help "python: checking pip capabilities" -m pip install --help 2>/dev/null || [[ "$pip_help" = *--break-system-packages* ]]; then
+			pip_install_args+=(--break-system-packages)
+		fi
 	fi
 
 	local -a pip_guard_install_args=()

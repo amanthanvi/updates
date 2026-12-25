@@ -1449,6 +1449,14 @@ grep -q '^python -m pip install -U --break-system-packages --no-input unicorn$' 
 
 UPDATES_TEST_CASE
 
+run_test "python --pip-force omits the break-system flag when pip lacks it" <<'UPDATES_TEST_CASE'
+setup_python_guard_fixture
+: >"$CALL_LOG"
+PYTHON_GUARD_NO_BREAK_HELP=1 "$SCRIPT" --only python --pip-force --no-emoji >/dev/null
+grep -q '^python -m pip install -U --no-input idna$' "$CALL_LOG"
+
+UPDATES_TEST_CASE
+
 run_test "python fails when pip cannot read its package index" <<'UPDATES_TEST_CASE'
 index_bin="${tmp_dir}/python-index-bin"
 mkdir -p "$index_bin"
