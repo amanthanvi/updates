@@ -4938,19 +4938,18 @@ check_uv() {
 	ensure_cmd_or_skip uv uv || return $?
 	local raw=""
 	if ! query raw uv tool list --outdated; then
-		[[ "$COMMAND_STDERR" != *'unexpected argument'* ]] || {
-			CHECK_NOTE="this uv has no uv tool list --outdated"
-			return 3
-		}
-		check_failed || return 1
+		[[ "$COMMAND_STDERR" = *'unexpected argument'* ]] || check_failed || return 1
+		CHECK_NOTE="this uv has no uv tool list --outdated"
 	fi
 	# "specify-cli v1.5.0 [latest: 1.5.1]"
 	check_add "$(awk '/\[latest: / { sub(/^v/, "", $2); sub(/\]$/, "", $NF); print $1 "\t" $2 "\t" $NF }' <<<"$raw")"
 	if query raw uv self update --dry-run; then
-		check_add "$(sed -n 's/^Would update uv from v\([^ ]*\) to v\([^ ]*\).*/uv	\1	\2/p' <<<"${raw}"$'\n'"${COMMAND_STDERR}")"
-	elif ! uv_refused_self_update; then
+		# "Would update uv from v0.13.0 to v0.14.0", or "to the latest version"
+		check_add "$(sed -n 's/^Would update uv from v\([^ ]*\) to \(the \)*v*\([^ ]*\).*/uv	\1	\3/p' <<<"${raw}"$'\n'"${COMMAND_STDERR}")"
+	elif ! uv_refused_self_update && [[ "$COMMAND_STDERR" != *'unexpected argument'* ]]; then
 		check_failed || return 1
 	fi
+	[ -z "$CHECK_NOTE" ] || [ "${#CHECK_ROWS[@]}" -gt 0 ] || return 3
 }
 
 check_mas() {

@@ -3801,6 +3801,18 @@ grep -q '^  uv        failed (error: no network)$' <<<"$out"
 grep -q '^              ruff 0.1.0 -> 0.2.0$' <<<"$out"
 grep -q '^==> CHECK packages=1 outdated=0 current=0 unknown=0 skip=0 fail=1$' <<<"$out"
 
+# Older versions of uv do not name the new version, or cannot list tools.
+check_stub uv '"tool list --outdated") echo "error: unexpected argument '"'--outdated'"' found" >&2; exit 2 ;;
+"self update --dry-run") echo "Would update uv from v0.10.8 to the latest version" >&2 ;;'
+rc=0
+out="$(run_check_cli --only uv 2>&1)" || rc=$?
+[ "$rc" -eq 3 ]
+grep -q '^  uv        1 outdated (this uv has no uv tool list --outdated)$' <<<"$out"
+grep -q '^              uv 0.10.8 -> latest$' <<<"$out"
+check_stub uv '*) echo "error: unexpected argument found" >&2; exit 2 ;;'
+out="$(run_check_cli --only uv 2>&1)"
+grep -q "^  uv        can't tell (this uv has no uv tool list --outdated)$" <<<"$out"
+
 # mise: a package manager updates its own copy, and a failed lookup is no answer.
 for case in '\"2026.12.16\"|no|up to date' '\"2026.11.0\"|yes|up to date' "null|yes|can't tell (could not find the newest version of mise)"; do
 	IFS='|' read -r latest available expected <<<"$case"
