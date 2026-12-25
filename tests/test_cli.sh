@@ -1238,6 +1238,13 @@ grep -q '^python -m pip install -U --user --break-system-packages --only-binary=
 echo 'raise SystemExit("imported from the current directory")' >"${checkout}/json.py"
 run_in_checkout python
 run_in_checkout node
+# PATH can name the project's own Python with a relative folder.
+mkdir -p "${checkout}/bin"
+printf '#!/usr/bin/env bash\necho project-python >>"$CALL_LOG"\nexec "%s" "$@"\n' "${stub_bin}/python" >"${checkout}/bin/python"
+chmod +x "${checkout}/bin/python"
+: >"$CALL_LOG"
+PATH="bin:$PATH" run_in_checkout python
+grep -q '^project-python$' "$CALL_LOG"
 
 UPDATES_TEST_CASE
 

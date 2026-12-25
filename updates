@@ -943,7 +943,12 @@ exec_interruptible() {
 	trap - EXIT INT TERM
 	# Python imports modules from the current directory, so a checkout could run
 	# its own code here.
-	case "$1" in py | python | python3) cd / || exit ;; esac
+	case "$1" in
+	py | python | python3)
+		set -- "$(python_path "$1")" "${@:2}"
+		cd / || exit
+		;;
+	esac
 	# Bash before 4.3 (macOS has 3.2) cannot reset a signal it was started
 	# ignoring, but the zsh that macOS ships can. PATH is passed along because
 	# /etc/zshenv may change it.
@@ -1368,13 +1373,24 @@ python_launcher_resolve() {
 	[ -n "$PYTHON_CMD" ]
 }
 
+# Print the full path of a Python command. PATH can hold relative folders, which
+# mean something else once we have left the current directory.
+python_path() {
+	local path=""
+	path="$(type -P "$1")"
+	[ "${path#/}" != "$path" ] || path="${PWD}/${path}"
+	stdout_print "$path"
+}
+
 python_run_cmd() {
+	local python=""
 	if ! python_launcher_resolve; then
 		return 1
 	fi
 
 	# From /, for the same reason as in exec_interruptible.
-	(cd / && "$PYTHON_CMD" ${PYTHON_CMD_ARG:+"$PYTHON_CMD_ARG"} "$@")
+	python="$(python_path "$PYTHON_CMD")"
+	(cd / && "$python" ${PYTHON_CMD_ARG:+"$PYTHON_CMD_ARG"} "$@")
 }
 
 python_capture() {
