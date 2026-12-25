@@ -941,11 +941,11 @@ command_wait() {
 # Ctrl+C would stop updates while a tool's own workers kept going.
 exec_interruptible() {
 	trap - EXIT INT TERM
-	# Python imports modules from the current directory, so a checkout could run
-	# its own code here.
+	# Python imports modules from the current directory, and npx prefers a
+	# project's own copy of a package, so a checkout could run its own code here.
 	case "$1" in
-	py | python | python3)
-		set -- "$(python_path "$1")" "${@:2}"
+	py | python | python3 | ncu | npx)
+		set -- "$(command_path "$1")" "${@:2}"
 		cd / || exit
 		;;
 	esac
@@ -1373,9 +1373,9 @@ python_launcher_resolve() {
 	[ -n "$PYTHON_CMD" ]
 }
 
-# Print the full path of a Python command. PATH can hold relative folders, which
-# mean something else once we have left the current directory.
-python_path() {
+# Print the full path of a command. PATH can hold relative folders, which mean
+# something else once we have left the current directory.
+command_path() {
 	local path=""
 	path="$(type -P "$1")"
 	[ "${path#/}" != "$path" ] || path="${PWD}/${path}"
@@ -1389,7 +1389,7 @@ python_run_cmd() {
 	fi
 
 	# From /, for the same reason as in exec_interruptible.
-	python="$(python_path "$PYTHON_CMD")"
+	python="$(command_path "$PYTHON_CMD")"
 	(cd / && "$python" ${PYTHON_CMD_ARG:+"$PYTHON_CMD_ARG"} "$@")
 }
 
@@ -4533,6 +4533,9 @@ module_skills() {
 		log "DRY RUN: ${argv[*]}"
 		return 0
 	fi
+
+	# Called by its path, npx stays in the current directory, where the project is.
+	[ "$SKILLS_PROJECT" -eq 0 ] || argv[0]="$(command_path "${argv[0]}")"
 
 	if [ "$NON_INTERACTIVE" -eq 1 ]; then
 		# Not --yes: that also installs updates with critical security findings.

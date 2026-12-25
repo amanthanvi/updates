@@ -2353,7 +2353,13 @@ write_stub npx 'echo "npx $*" >>"$CALL_LOG"; pwd -P >>"$CALL_LOG"'
 out="$(cd "$skills_project" && env HOME="$skills_npx_home" "$SCRIPT" -n --only skills --no-emoji --no-color)"
 echo "$out" | grep -q '^==> skills END (OK)'
 grep -q '^npx --yes skills update --global$' "$CALL_LOG"
+grep -qx / "$CALL_LOG"
+: >"$CALL_LOG"
+echo 'SKILLS_PROJECT=1' >>"${skills_npx_home}/.updatesrc"
+(cd "$skills_project" && env HOME="$skills_npx_home" "$SCRIPT" -n --only skills --no-emoji --no-color >/dev/null)
+grep -q '^npx --yes skills update --project --global$' "$CALL_LOG"
 grep -Fxq "$(cd "$skills_project" && pwd -P)" "$CALL_LOG"
+echo 'SKILLS_NPX=1' >"${skills_npx_home}/.updatesrc"
 : >"$CALL_LOG"
 out="$(env HOME="$skills_npx_home" "$SCRIPT" --dry-run --only skills --no-emoji --no-color)"
 echo "$out" | grep -q '^DRY RUN: npx --yes skills update --global$'
@@ -2531,6 +2537,7 @@ exit 1
 # shellcheck disable=SC2016
 write_stub npx '
 echo "npx $*" >>"$CALL_LOG"
+echo "npx runs in $PWD" >>"$CALL_LOG"
 echo "{\"example-cli\":\"2.0.0\"}"
 '
 # shellcheck disable=SC2016
@@ -2545,6 +2552,11 @@ fi
 out="$("$SCRIPT" --only node --no-emoji --no-color)"
 echo "$out" | grep -q '^==> node END (OK)'
 grep -q '^npx --yes npm-check-updates -g --enginesNode --jsonUpgraded --packageManager npm$' "$CALL_LOG"
+# npx would run a copy that the current project brings along.
+grep -qx 'npx runs in /' "$CALL_LOG"
+: >"$CALL_LOG"
+"$SCRIPT" --check --only node --no-emoji --no-color >/dev/null 2>&1 || true
+grep -qx 'npx runs in /' "$CALL_LOG"
 
 UPDATES_TEST_CASE
 
