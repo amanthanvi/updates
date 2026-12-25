@@ -3844,6 +3844,32 @@ grep -q '^              bash 5.2.15-2+b2 -> 5.2.15-2+b13$' <<<"$out"
 
 UPDATES_TEST_CASE
 
+run_test "--check lists what dnf, yum, and zypper report" <<'UPDATES_TEST_CASE'
+ensure_linux_pm_path
+pm_bin="${tmp_dir}/pm-bin"
+mkdir -p "$pm_bin"
+write_stub_to_dir "$pm_bin" uname 'echo Linux'
+# check_pm <expected exit status>: compare the lines on stdin with the output.
+check_pm() {
+	local rc=0
+	PATH="${pm_bin}:${LINUX_PM_PATH#*:}" "$SCRIPT" --only linux --check --no-color >"${pm_bin}.out" 2>&1 || rc=$?
+	[ "$rc" -eq "$1" ]
+	diff - <(grep -v -e '^Checking' -e '^==>' "${pm_bin}.out")
+}
+# zypper refreshes only as root.
+# shellcheck disable=SC2016
+write_stub_to_dir "$pm_bin" zypper '[ -z "${ZYPPER_ROW:-}" ] || echo "v | Main | curl | 8.0-1 | 8.1-1 | x86_64"
+[ "$ZYPPER_RC" -eq 0 ] || echo "Some of the repositories have not been refreshed because of an error." >&2
+exit "$ZYPPER_RC"'
+ZYPPER_RC=0 check_pm 0 <<<'  linux     up to date (as of the last zypper refresh)'
+ZYPPER_RC=0 ZYPPER_ROW=1 check_pm 3 <<'EXPECTED'
+  linux     1 outdated (as of the last zypper refresh)
+              curl 8.0-1 -> 8.1-1
+EXPECTED
+ZYPPER_RC=4 check_pm 1 <<<'  linux     failed (Some of the repositories have not been refreshed because of an error.)'
+
+UPDATES_TEST_CASE
+
 run_test "--check fetches repos and counts what a pull would bring" <<'UPDATES_TEST_CASE'
 check_repo_root="${tmp_dir}/check-repos"
 check_repo_home="${tmp_dir}/home-check-repos"

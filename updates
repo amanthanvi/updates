@@ -4859,6 +4859,7 @@ check_linux() {
 		query raw env LC_ALL=C zypper --non-interactive --quiet list-updates || check_failed || return 1
 		# "v | Repository | Name | Current Version | Available Version | Arch"
 		check_add "$(awk -F ' *[|] *' '$1 == "v" { print $3 "\t" $4 "\t" $5 }' <<<"$raw")"
+		CHECK_NOTE="as of the last zypper refresh"
 		;;
 	apk)
 		query raw env LC_ALL=C apk version -l '<' || check_failed || return 1
