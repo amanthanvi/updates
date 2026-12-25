@@ -737,7 +737,7 @@ Purpose: update AI coding CLIs that a package manager does not own.
   - `${XDG_CACHE_HOME}/updates` when `XDG_CACHE_HOME` is set
   - `${HOME}/Library/Caches/updates` on macOS otherwise
   - `${HOME}/.cache/updates` on Linux/WSL otherwise
-  - `%LOCALAPPDATA%\\updates` on native Windows
+  - `%LOCALAPPDATA%\updates` on native Windows
 - The cache stores only release-check metadata (`checked_at`, `latest_tag`) and is ignored if missing or invalid. Cache contents are untrusted scheduling hints: a cached tag never bypasses live release metadata, immutability, digest, checksum, or manifest verification before an update is applied.
 - Passing `--self-update` forces a live metadata refresh even when the cache is fresh.
 - On Unix, when the installed script's directory is not writable, only an explicit `--self-update` replaces it, after a warning that `sudo` may ask for a password. Any other run warns that a new version is available and how to install it, and downloads nothing.
@@ -761,7 +761,7 @@ Purpose: update AI coding CLIs that a package manager does not own.
   - if another run installed the same or a newer version meanwhile, keep that one
   - copy the download next to the installed script and rename it into place, in one `sudo` command (`sudo -n` with `-n`) when that directory is not writable; if either step fails, the copy is removed and the installed script stays
   - re-exec once, guarded by `UPDATES_SELF_UPDATED=1`
-- Native Windows self-update is supported only for official standalone installs rooted at `%LOCALAPPDATA%\\Programs\\updates`.
+- Native Windows self-update is supported only for official standalone installs rooted at `%LOCALAPPDATA%\Programs\updates`.
 - `install-windows.ps1` creates the official native Windows standalone layout from the authenticated published `updates-windows.zip` release asset, or from a local `-SourceZip`/repository `-SourceRoot` for verification. `-SourceZipSha256` authenticates a local ZIP; v2.1 permits omission with a prominent trust warning as a compatibility bridge.
 - Native Windows standalone layout:
   - `updates.cmd`
