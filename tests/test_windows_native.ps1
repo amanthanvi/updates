@@ -2777,6 +2777,44 @@ if (Should-RunTest 'native payload upgrades an active virtual environment only w
     }
 }
 
+if (Should-RunTest 'native payload skips the slow lookup for tools missing from PATH') {
+    Invoke-TestCase 'native payload skips the slow lookup for tools missing from PATH' {
+        $savedPath = $env:PATH
+        $root = New-TestRoot -Prefix 'updates-native-lookup'
+        try {
+            & {
+                . (Resolve-RepoWindowsPayloadSource -RepoRoot $repoRoot)
+                $quoted = Join-Path $root 'with space'
+                $null = New-Item -ItemType Directory -Path $quoted, (Join-Path $root 'folder-tool')
+                Write-Utf8NoBom -Path (Join-Path $root 'script-tool.ps1') -Content 'exit 0'
+                Write-Utf8NoBom -Path (Join-Path $quoted 'quoted-tool.ps1') -Content 'exit 0'
+                $env:PATH = @((Join-Path $root 'gone'), '', $root, ('"{0}"' -f $quoted)) -join [System.IO.Path]::PathSeparator
+                $asked = New-Object System.Collections.Generic.List[string]
+                function Get-Command {
+                    param([string]$Name, $ErrorAction)
+                    $asked.Add($Name)
+                    Microsoft.PowerShell.Core\Get-Command $Name -ErrorAction $ErrorAction
+                }
+                Assert-Equal -Expected (Join-Path $root 'script-tool.ps1') -Actual (Resolve-ApplicationCommand @('missing.exe', 'script-tool')) -Message 'a tool on PATH should resolve'
+                Assert-True -Condition ($null -eq (Resolve-ApplicationCommand @('missing.exe', 'missing', 'folder-tool', 'script'))) -Message 'a missing tool should not resolve'
+                $null = Resolve-ApplicationCommand @('quoted-tool')
+                Assert-Equal -Expected 'script-tool,quoted-tool' -Actual ($asked -join ',') -Message 'only names with a file on PATH should reach Get-Command'
+                $env:PATH = ''
+                Assert-True -Condition ($null -eq (Resolve-ApplicationCommand @('script-tool'))) -Message 'an empty PATH has no tools'
+                foreach ($entry in @('~', '.')) {
+                    $asked.Clear()
+                    $env:PATH = $entry
+                    $null = Resolve-ApplicationCommand @('missing.exe')
+                    Assert-Equal -Expected 'missing.exe' -Actual ($asked -join ',') -Message "Get-Command should decide for the PATH entry $entry"
+                }
+            }
+        } finally {
+            $env:PATH = $savedPath
+            Remove-TestRoot -Path $root
+        }
+    }
+}
+
 if (Should-RunTest 'native modules continue after one part fails') {
     Invoke-TestCase 'native modules continue after one part fails' {
         & {
