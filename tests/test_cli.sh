@@ -4011,7 +4011,11 @@ EXPECTED
 # shellcheck disable=SC2016
 write_stub_to_dir "$changes_bin" rustup 'if [ -e "$CHANGES_STATE" ]; then new=1; else new=0; fi
 case "$*" in
-"toolchain list") printf "stable-x (active, default)\n1.95-x\n1.94.0-x\n" ;;
+"toolchain list")
+	# A rust-toolchain.toml here names a toolchain, which rustup would install.
+	[ "${RUSTUP_AUTO_INSTALL:-1}" = 0 ] || exit 64
+	printf "stable-x (active, default)\n1.95-x\n1.94.0-x\n"
+	;;
 "run stable-x rustc --version") echo "rustc 1.96.$new (aaa 2026-01-01)" ;;
 "run 1.95-x rustc --version") echo "rustc 1.95.$new (bbb 2026-01-01)" ;;
 "run 1.94.0-x rustc --version") echo "rustc 1.94.0 (ddd 2026-01-01)" ;;

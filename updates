@@ -5301,6 +5301,8 @@ inventory_pipx() {
 }
 
 inventory_rustup() {
+	# Else rustup installs the toolchain that a project here asks for.
+	local -x RUSTUP_AUTO_INSTALL=0
 	local toolchains="" toolchain="" version=""
 	query toolchains rustup toolchain list || return 1
 	while read -r toolchain _; do
