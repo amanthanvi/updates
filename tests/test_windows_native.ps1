@@ -3235,6 +3235,13 @@ if (Should-RunTest 'native check reads what each tool prints') {
                 Assert-Equal -Expected $case.Rows -Actual (@($script:CheckRows | ForEach-Object { $_.Package }) -join '|') -Message ('winget rows with {0}' -f $case.Name)
             }
 
+            $cut = @('Long', "Some.Long.Na$([char]0x2026)", '1.0', '1.1', 'winget')
+            $script:Replies['winget upgrade --accept-source-agreements'] = @(0, (Format-WingetTable @($header, $git, $cut) '2 upgrades available.'), '')
+            $script:CheckRows.Clear()
+            Assert-Equal -Expected 0 -Actual (Invoke-ModuleCheck -ModuleName 'winget') -Message 'a cut ID is still an update'
+            Assert-Equal -Expected 2 -Actual $script:CheckRows.Count -Message 'rows with a cut ID'
+            Assert-Match -Text $script:CheckNote -Pattern '^winget cut off what ends in an ellipsis' -Message 'a cut ID should be explained'
+
             # npm lists every package before it exits 1 for a problem in one.
             $script:Replies['npm ls -g --depth=0 --parseable --long'] = @(1, "C:\npm:`r`nC:\npm\node_modules\@scope\tool:@scope/tool@1.0.0:C:\src\tool`r`nC:\npm\node_modules\plain:plain@1.0.0:INVALID`r`n", "npm error code ELSPROBLEMS`n")
             Assert-Equal -Expected '@scope/tool 1.0.0|plain 1.0.0' -Actual (@((Get-InventoryNode).GetEnumerator() | ForEach-Object { '{0} {1}' -f $_.Key, $_.Value }) -join '|') -Message 'linked and invalid npm packages are listed'
