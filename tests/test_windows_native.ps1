@@ -977,6 +977,27 @@ if (Should-RunTest 'native node engine check keeps --dry-run when a configured f
     }
 }
 
+if (Should-RunTest 'native node does not take an ignored npm setting for scripts that need approval') {
+    Invoke-TestCase 'native node does not take an ignored npm setting for scripts that need approval' {
+        # npm 11.17 tags these lines allow-scripts, and later versions install-scripts.
+        foreach ($script:NpmTag in @('allow-scripts', 'install-scripts')) {
+            Invoke-WithFakeNpm -Npm {
+                param($Arguments)
+                if ($Arguments -match '--dry-run|^config ') { return 0 }
+                if ($Arguments -match '--allow-scripts=opencode-ai') { return @(0, "npm warn $script:NpmTag .npmrc allow-scripts setting is being ignored because --allow-scripts was passed on the command line`n") }
+                return @(0, "npm warn $script:NpmTag Run ``npm install -g --allow-scripts=opencode-ai`` to allow these scripts once`n")
+            } -Body {
+                Assert-Equal -Expected 0 -Actual (Invoke-NpmGlobalInstall -Npm 'npm' -Packages @('opencode-ai@1.17.8')) -Message 'the retry should succeed'
+                Assert-Equal -Expected 'node: npm install scripts need approval for opencode-ai@1.17.8; retrying once with npm-provided allow-scripts list' -Actual ($script:NpmMessages -join '|') -Message 'a retry that worked needs no approval warning'
+            }
+        }
+        Invoke-WithFakeNpm -Npm { param($Arguments) if ($Arguments -match '--dry-run') { 0 } else { @(0, "npm warn install-scripts 1 package had install scripts blocked`n") } } -Body {
+            $null = Invoke-NpmGlobalInstall -Npm 'npm' -Packages @('opencode-ai@1.17.8')
+            Assert-Match -Text ($script:NpmMessages -join '|') -Pattern 'no allow-scripts list could be parsed' -Message 'blocked scripts should still be reported'
+        }
+    }
+}
+
 if (Should-RunTest 'NODE_NPM_INSTALL_FLAGS appears in node dry-run output') {
     Invoke-TestCase 'NODE_NPM_INSTALL_FLAGS appears in node dry-run output' {
         Invoke-WithTempInstall {

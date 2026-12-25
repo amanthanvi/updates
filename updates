@@ -1197,9 +1197,11 @@ npm_allow_scripts_arg_from_log() {
 	sed -n 's/.*\(--allow-scripts=[^`[:space:]]*\).*/\1/p' "$npm_err_log" | head -n 1
 }
 
+# npm 11.17 tags these lines allow-scripts, and later versions install-scripts.
+# With the same tag it says that it ignores a setting, which blocks no script.
 npm_allow_scripts_warning_in_log() {
 	local npm_err_log="$1"
-	grep -q 'npm warn allow-scripts' "$npm_err_log"
+	awk '/npm warn (allow|install)-scripts / && !/ ignor(ed|ing) / { found = 1 } END { exit !found }' "$npm_err_log"
 }
 
 npm_classify_install_outcome() {

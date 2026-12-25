@@ -1143,7 +1143,9 @@ function Test-NpmAllowScriptsWarning {
         [string]$Output
     )
 
-    return ($Output -match 'npm warn allow-scripts')
+    # npm 11.17 tags these lines allow-scripts, and later versions install-scripts.
+    # With the same tag it says that it ignores a setting, which blocks no script.
+    return (@($Output -split '\r?\n' | Where-Object { $_ -match 'npm warn (allow|install)-scripts ' -and $_ -notmatch ' ignor(ed|ing) ' }).Count -gt 0)
 }
 
 function ConvertTo-CommandOutcome {

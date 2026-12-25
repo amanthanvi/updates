@@ -2867,6 +2867,41 @@ grep -q 'npm warn allow-scripts install scripts need approval' "$npm_allow_scrip
 
 UPDATES_TEST_CASE
 
+run_test "node does not take an ignored npm setting for scripts that need approval" <<'UPDATES_TEST_CASE'
+write_ncu_stub '{"opencode-ai":"1.17.8"}'
+# npm 11.17 tags these lines allow-scripts, and later versions install-scripts.
+# shellcheck disable=SC2016
+write_stub npm '
+echo "npm $*" >>"$CALL_LOG"
+case " $* " in
+*" --dry-run "* | *" config "*) ;;
+*" --allow-scripts=opencode-ai"*) echo "npm warn ${NPM_TAG} .npmrc allow-scripts setting is being ignored because --allow-scripts was passed on the command line" >&2 ;;
+*) echo "npm warn ${NPM_TAG} Run \`npm install -g --allow-scripts=opencode-ai\` to allow these scripts once" >&2 ;;
+esac
+'
+npm_ignored_setting_stderr="${tmp_dir}/npm-ignored-setting-stderr.log"
+for tag in allow-scripts install-scripts; do
+	: >"$CALL_LOG"
+	NPM_TAG="$tag" "$SCRIPT" --only node --no-emoji --no-color >/dev/null 2>"$npm_ignored_setting_stderr"
+	grep -q '^npm install -g --allow-scripts=opencode-ai -- opencode-ai@1.17.8$' "$CALL_LOG"
+	grep -q 'setting is being ignored' "$npm_ignored_setting_stderr"
+	if grep -q 'needing approval' "$npm_ignored_setting_stderr"; then
+		echo "Expected no approval warning after a retry that worked (${tag})" >&2
+		exit 1
+	fi
+done
+# shellcheck disable=SC2016
+write_stub npm '
+case " $* " in
+*" --dry-run "*) ;;
+*) echo "npm warn install-scripts 1 package had install scripts blocked" >&2 ;;
+esac
+'
+"$SCRIPT" --only node --no-emoji --no-color >/dev/null 2>"$npm_ignored_setting_stderr"
+grep -q 'no allow-scripts list could be parsed' "$npm_ignored_setting_stderr"
+
+UPDATES_TEST_CASE
+
 run_test "NODE_NPM_INSTALL_FLAGS appears in node dry-run output" <<'UPDATES_TEST_CASE'
 write_ncu_stub '{"npm":"11.7.0"}'
 # shellcheck disable=SC2016
