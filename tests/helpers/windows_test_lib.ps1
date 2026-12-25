@@ -910,7 +910,8 @@ function Invoke-WindowsSignalCase {
         [Parameter(Mandatory = $true)]
         [string]$ReadyPath,
         [string]$BootstrapArguments = '--no-emoji',
-        [int]$TimeoutMs = 20000
+        # Only ends a helper that hangs. It has limits of its own.
+        [int]$TimeoutMs = 120000
     )
 
     $helperPath = Join-Path $script:WindowsTestHelpersRoot 'run_windows_signal_case.ps1'
@@ -961,7 +962,12 @@ function Invoke-WindowsSignalCase {
 # workers may take. Its body asks Select-CasePart for the steps of its part. It
 # is still one case, and it passes only if every part passes.
 function Register-TestCase {
-    param([string]$Name, [int]$Parts = 1)
+    param(
+        [string]$Name,
+        # A case without parts would never run.
+        [ValidateRange(1, 100)]
+        [int]$Parts = 1
+    )
 
     $script:RegisteredCases.Add([pscustomobject]@{ Name = $Name; Parts = $Parts })
 }
@@ -1089,11 +1095,12 @@ function Invoke-RegisteredCases {
     $runRoot = Join-Path ([System.IO.Path]::GetTempPath()) ('ut-' + [guid]::NewGuid().ToString('N').Substring(0, 8))
     $null = New-Item -ItemType Directory -Path $runRoot
     $stopwatch = [System.Diagnostics.Stopwatch]::StartNew()
-    $workers = @()
+    # Each worker is added as it starts, so that the cleanup below knows it.
+    $workers = [System.Collections.Generic.List[object]]::new()
     try {
         $units = @(foreach ($case in $cases) {
             for ($part = 0; $part -lt $case.Parts; $part++) {
-                [pscustomobject]@{ Name = $case.Name; Part = $part; Parts = $case.Parts; Root = ''; Ended = $false; Seconds = 0.0; Problem = '' }
+                [pscustomobject]@{ Name = $case.Name; Part = $part; Parts = $case.Parts; Root = ''; Worker = $null; Ended = $false; Seconds = 0.0; Problem = '' }
             }
         })
         # A stable order: the long ones first, the rest as registered.
@@ -1103,7 +1110,9 @@ function Invoke-RegisteredCases {
             $null = New-Item -ItemType Directory -Path $units[$index].Root
         }
         Write-JsonFile -Path (Join-Path $runRoot 'cases.json') -Data @($units | Select-Object Name, Part, Parts)
-        $workers = @(for ($count = [Math]::Min($Jobs, $units.Count); $count -gt 0; $count--) { Start-TestWorker -ScriptPath $ScriptPath -RunRoot $runRoot -KeepTemp:$KeepTemp })
+        for ($count = [Math]::Min($Jobs, $units.Count); $count -gt 0; $count--) {
+            $workers.Add((Start-TestWorker -ScriptPath $ScriptPath -RunRoot $runRoot -KeepTemp:$KeepTemp))
+        }
 
         $waiting = [System.Collections.Generic.List[object]]::new()
         for ($number = 1; $number -le $cases.Count; $number++) {
@@ -1111,6 +1120,8 @@ function Invoke-RegisteredCases {
         }
         $failed = @()
         $ran = 0
+        # The time since a worker last took a case or ended one.
+        $quiet = [System.Diagnostics.Stopwatch]::StartNew()
         do {
             Start-Sleep -Milliseconds 250
             # Look at the workers first: what they wrote before they ended counts.
@@ -1121,22 +1132,42 @@ function Invoke-RegisteredCases {
                 $claimPath = Join-Path $unit.Root 'claimed'
                 if ([System.IO.File]::Exists($endedPath)) {
                     $unit.Ended = $true
+                    $quiet.Restart()
                     $unit.Seconds = [double]::Parse([System.IO.File]::ReadAllText($endedPath), [cultureinfo]::InvariantCulture)
                     $donePath = Join-Path $unit.Root 'done'
                     if (-not [System.IO.File]::Exists($donePath) -or [System.IO.File]::ReadAllText($donePath) -cne $unit.Name) {
                         $unit.Problem = 'failed'
                     }
                 } elseif ([System.IO.File]::Exists($claimPath)) {
-                    $age = ([DateTime]::UtcNow - [System.IO.File]::GetCreationTimeUtc($claimPath)).TotalSeconds
-                    if ($unit.Problem) {
+                    if (-not $unit.Worker) {
+                        # Windows refuses this while the worker still writes it.
+                        try { $holder = [System.IO.File]::ReadAllText($claimPath) } catch [System.IO.IOException] { $holder = '' }
+                        $unit.Worker = $workers | Where-Object { [string]$_.Process.Id -eq $holder } | Select-Object -First 1
+                        $quiet.Restart()
+                        # Look again before the end, now that its worker is known.
+                        $isOver = $false
                         continue
-                    } elseif ($isOver) {
-                        $unit.Problem = 'its worker ended before the case did'
-                    } elseif ($age -gt $CaseLimitSeconds) {
-                        $unit.Problem = 'still running after {0} seconds' -f $CaseLimitSeconds
-                        $holder = [System.IO.File]::ReadAllText($claimPath)
-                        $workers | Where-Object { [string]$_.Process.Id -eq $holder } | ForEach-Object { $_.Process.Kill($true) }
                     }
+                    $hasCrashed = $unit.Worker.Process.HasExited
+                    $age = ([DateTime]::UtcNow - [System.IO.File]::GetCreationTimeUtc($claimPath)).TotalSeconds
+                    if (-not $hasCrashed -and $age -le $CaseLimitSeconds) { continue }
+                    # Whoever creates this file ends the case. If that is the worker,
+                    # it may have another case by now and must be left alone.
+                    $isOver = $false
+                    try { [System.IO.FileStream]::new($endedPath, 'CreateNew', 'Write').Dispose() } catch [System.IO.IOException] { continue }
+                    $unit.Ended = $true
+                    $unit.Seconds = $age
+                    $quiet.Restart()
+                    if ($hasCrashed) {
+                        $unit.Problem = 'its worker ended before the case did'
+                    } else {
+                        $unit.Problem = 'still running after {0} seconds' -f $CaseLimitSeconds
+                        $unit.Worker.Process.Kill($true)
+                        # Until it is gone, Windows keeps the output of the case locked.
+                        $null = $unit.Worker.Process.WaitForExit(10000)
+                    }
+                    # Another worker takes over the cases that are left.
+                    $workers.Add((Start-TestWorker -ScriptPath $ScriptPath -RunRoot $runRoot -KeepTemp:$KeepTemp))
                 } elseif ($isOver) {
                     $unit.Problem = 'never started'
                 }
@@ -1149,6 +1180,12 @@ function Invoke-RegisteredCases {
                 $problem = @($entry.Units | ForEach-Object Problem | Where-Object { $_ } | Select-Object -Unique) -join '; '
                 Write-CaseReport -Number $entry.Number -Case $entry.Case -Units $entry.Units -Problem $problem
                 if ($problem) { $failed += '{0} ({1})' -f $entry.Case.Name, $problem }
+            }
+            # Every case in progress ends within its limit. A worker that is still
+            # there after more than that hangs without having taken a case.
+            if (-not $isOver -and $quiet.Elapsed.TotalSeconds -gt $CaseLimitSeconds + 30) {
+                Write-Host 'Stopping the workers: they do not take the cases that are left.'
+                $workers | Where-Object { -not $_.Process.HasExited } | ForEach-Object { $_.Process.Kill($true) }
             }
         } until ($isOver)
 

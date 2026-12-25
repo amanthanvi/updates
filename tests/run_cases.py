@@ -19,11 +19,17 @@ import time
 
 
 ROOT = Path(__file__).resolve().parents[1]
+ON_WINDOWS = os.name == 'nt'
+# Looked up in PATH here, because Windows looks in its own folder first. That
+# would start the Bash of WSL instead of Git Bash.
+BASH = shutil.which('bash') or 'bash'
 SUITES = {
-    'cli': ['bash', str(ROOT / 'tests' / 'test_cli.sh')],
-    'execution': [sys.executable, str(ROOT / 'tests' / 'test_execution.py')],
-    'release': ['bash', str(ROOT / 'tests' / 'test_release.sh')],
+    'cli': [BASH, 'tests/test_cli.sh'],
+    'execution': [sys.executable, 'tests/test_execution.py'],
+    'release': [BASH, 'tests/test_release.sh'],
 }
+# The exit status when no case matches the filter, as unittest and pytest use.
+NO_MATCH = 5
 # This one waits 30 seconds for the default progress interval and does almost no
 # work, so it runs beside the other cases instead of taking the place of one.
 MOSTLY_WAITS = 'test_heartbeat_is_live_and_quiet_mode_has_no_helper'
@@ -61,7 +67,7 @@ class Case:
         self.started = time.monotonic()
         with (folder / 'output').open('wb') as output:
             self.process = subprocess.Popen(
-                SUITES[self.suite] + ['--case', self.name, str(folder / 'done')], cwd=ROOT, env=env,
+                SUITES[self.suite] + ['--case', self.name, (folder / 'done').as_posix()], cwd=ROOT, env=env,
                 stdin=subprocess.DEVNULL, stdout=output, stderr=subprocess.STDOUT, start_new_session=True)
 
     def finished(self):
@@ -83,6 +89,13 @@ class Case:
         return True
 
     def stop(self):
+        if ON_WINDOWS:
+            # Windows has neither process groups nor these signals.
+            subprocess.run(['taskkill', '/F', '/T', '/PID', str(self.process.pid)],
+                           stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            self.process.kill()
+            self.process.wait()
+            return
         # A case ends what it started before it ends itself.
         for sig in (signal.SIGTERM, signal.SIGKILL):
             try:
@@ -92,7 +105,7 @@ class Case:
                 pass
 
     def report(self):
-        output = (self.folder / 'output').read_text(errors='replace').rstrip('\n')
+        output = (self.folder / 'output').read_text(encoding='utf-8', errors='replace').rstrip('\n')
         print(f'{"FAIL" if self.problem else "ok":4} {self.seconds:6.2f}s  {self.suite}: {self.name}' +
               (f' ({self.problem})' if self.problem else ''))
         for line in output.splitlines():
@@ -163,11 +176,17 @@ def main():
     else:
         cpus = os.cpu_count() or 1
     jobs = options.jobs or cpus
+    # A case may print what this output cannot show, and that must not end the run.
+    sys.stdout.reconfigure(errors='replace')
 
-    cases = [case for case in registered(options.suite or SUITES) if options.filter in case.name]
+    suites = options.suite or list(SUITES)
+    if ON_WINDOWS and 'execution' in suites:
+        print('SKIP: the execution suite needs Unix terminals, so its cases do not run on Windows.', file=sys.stderr)
+        suites = [suite for suite in suites if suite != 'execution']
+    cases = [case for case in registered(suites) if options.filter in case.name]
     if not cases:
-        print(f'No case matched: {options.filter}', file=sys.stderr)
-        return 2
+        print(f'No Unix case matched: {options.filter}', file=sys.stderr)
+        return NO_MATCH
     if options.list:
         for case in cases:
             print(f'{case.suite}: {case.name}')

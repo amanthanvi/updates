@@ -29,7 +29,10 @@ while [ "$#" -gt 0 ]; do
 	shift
 done
 
-python3 ./tests/run_cases.py "$filter"
+# The Windows cases run even if Unix ones fail. The result covers both.
+unix_status=0
+python3 ./tests/run_cases.py "$filter" || unix_status=$?
+no_match=5
 
 if command -v pwsh >/dev/null 2>&1; then
 	# shellcheck disable=SC2016
@@ -38,9 +41,17 @@ if command -v pwsh >/dev/null 2>&1; then
 		# shellcheck disable=SC2016
 		pattern="$(printf '%s' "$filter" | sed 's/[][\.*^$+?(){}|]/\\&/g')"
 		native_suite=(pwsh -NoLogo -NoProfile -File ./tests/test_windows_native.ps1 -Filter "${pattern:-.*}")
-		# The filter may name only cases that ran above.
-		if [ -z "$filter" ] || [ -n "$("${native_suite[@]}" -List)" ]; then
-			"${native_suite[@]}"
+		# The filter may match cases of only one of the two.
+		native_cases="$("${native_suite[@]}" -List)"
+		if [ -n "$native_cases" ]; then
+			[ "$unix_status" -ne "$no_match" ] || unix_status=0
+			native_status=0
+			"${native_suite[@]}" || native_status=$?
+			if [ "$unix_status" -ne 0 ]; then
+				echo "scripts/test.sh: the Unix cases above failed (exit ${unix_status})" >&2
+			fi
+			[ "$native_status" -eq 0 ] || exit "$native_status"
 		fi
 	fi
 fi
+exit "$unix_status"
