@@ -3642,6 +3642,16 @@ echo "$logfile_out" | grep -q 'brew START'
 
 UPDATES_TEST_CASE
 
+run_test "--log-file is complete on return" <<'UPDATES_TEST_CASE'
+log_dir="${tmp_dir}/log-complete"
+mkdir -p "${log_dir}/bin"
+write_stub_to_dir "${log_dir}/bin" tee "sleep 1; exec $(command -v tee) \"\$@\""
+PATH="${log_dir}/bin:${PATH}" "$SCRIPT" --only bun --log-file "${log_dir}/log" --no-color >"${log_dir}/out"
+grep -q '^==> SUMMARY ' "${log_dir}/log"
+grep -q '^==> SUMMARY ' "${log_dir}/out"
+
+UPDATES_TEST_CASE
+
 run_test "--log-file + --json interaction" <<'UPDATES_TEST_CASE'
 log_file_json="${tmp_dir}/test-log-file-json.log"
 json_log_stderr="${tmp_dir}/json-log-stderr.log"
