@@ -1067,7 +1067,8 @@ if (Should-RunTest 'native node keeps the saved allow-scripts list when it retri
             $script:NodeNpmInstallFlags = '--legacy-peer-deps'
             foreach ($case in @(
                     @(@(0, "esbuild,sharp@1.0.0`n"), 'koffi,esbuild,sharp@1.0.0'),
-                    @(@(0, " @a/b , canvas@*,sharp@1.0.0||1.1.0-rc.1`n"), 'koffi,@a/b,canvas@*,sharp@1.0.0 || 1.1.0-rc.1'),
+                    @(@(0, " @a/b , c.js,sharp@1.0.0||1.1.0-rc.1`n"), 'koffi,@a/b,c.js,sharp@1.0.0 || 1.1.0-rc.1'),
+                    @(@(0, ".,..,.a,@.a/b,a.tgz,@a/b.tar,a.tar.gz,A.TGZ,a@1,a@1.x,a@1xSECRET,a@1.0.0+SECRET,a@1.0.0||2,a@*,esbuild`n"), 'koffi,esbuild'),
                     @(@(0, "a|b,a&b,a%b,c@1|2,git+https://user:FAKETOKEN@example.invalid/x.git,github:a/b,..\c,d@^1,e@latest,esbuild`n"), 'koffi,esbuild'),
                     @(@(0, "`n"), 'koffi'),
                     @(@(0, "undefined`n"), 'koffi'),
@@ -1079,7 +1080,7 @@ if (Should-RunTest 'native node keeps the saved allow-scripts list when it retri
                 $script:NpmCalls.Clear()
                 Assert-Equal -Expected 0 -Actual (Invoke-NpmGlobalInstall -Npm 'npm' -Packages @('opencode-ai@1.17.8')) -Message 'the retry should succeed'
                 Assert-Equal -Expected "install -g --allow-scripts=$($case[1]) --legacy-peer-deps -- opencode-ai@1.17.8" -Actual $script:NpmCalls[-1] -Message 'the retry should name the saved packages too'
-                Assert-NotMatch -Text (($script:NpmMessages + $script:NpmDebugLines) -join '|') -Pattern 'FAKETOKEN|esbuild|sharp|canvas|@a/b' -Message 'the saved list should stay out of every message'
+                Assert-NotMatch -Text (($script:NpmMessages + $script:NpmDebugLines) -join '|') -Pattern 'FAKETOKEN|SECRET|esbuild|sharp|c\.js|@a/b' -Message 'the saved list should stay out of every message'
                 Assert-Match -Text ($script:NpmDebugLines[-1]) -Pattern 'install -g "?--allow-scripts=koffi"? --legacy-peer-deps -- opencode-ai@1\.17\.8$' -Message 'the retry should be logged'
             }
         }

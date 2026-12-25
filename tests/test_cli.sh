@@ -3058,8 +3058,9 @@ while IFS="|" read -r saved config_rc expected; do
 	grep -Fxq -- "npm install -g --allow-scripts=${expected} --legacy-peer-deps -- opencode-ai@1.17.8" "$CALL_LOG"
 done <<'EOF'
 esbuild,sharp@1.0.0|0|koffi,esbuild,sharp@1.0.0
- @a/b , canvas@*,sharp@1.0.0;1.1.0-rc.1|0|koffi, @a/b , canvas@*,sharp@1.0.0;1.1.0-rc.1
+ @a/b , c.js,sharp@1.0.0;1.1.0-rc.1|0|koffi, @a/b , c.js,sharp@1.0.0;1.1.0-rc.1
 a&b,git+https://user:FAKETOKEN@example.invalid/x.git,github:a/b,../c,d@^1,e@latest,esbuild|0|koffi,esbuild
+.,..,.a,@.a/b,a.tgz,@a/b.tar,a.tar.gz,A.TGZ,a@1,a@1.x,a@1xSECRET,a@1.0.0+SECRET,a@1.0.0;2,a@*,esbuild|0|koffi,esbuild
 |0|koffi
 undefined|0|koffi
 esbuild|1|koffi

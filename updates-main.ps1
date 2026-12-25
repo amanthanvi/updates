@@ -1154,8 +1154,9 @@ function Test-NpmAllowScriptsWarning {
 }
 
 # The entries of the saved allow-scripts list, each after a comma. Other users can
-# see a command line, and npm logs it, so leave out all but names and exact
-# versions: a URL can contain a password, and cmd.exe acts on some characters.
+# see a command line, and npm logs it, so leave out all but package names and exact
+# versions: a URL can contain a password, and cmd.exe acts on some characters. npm
+# takes a name that ends like an archive for a file.
 function Get-NpmSavedScripts {
     param(
         [Parameter(Mandatory = $true)]
@@ -1167,8 +1168,9 @@ function Get-NpmSavedScripts {
     $saved = Invoke-CapturedProcess -FilePath $Npm -ArgumentList (@('config', 'get', '-g') + $Options + @('--', 'allow-scripts'))
     $list = $saved.Stdout -replace '\r?\n\z', ''
     if ($saved.ExitCode -ne 0 -or $list -eq 'undefined' -or $list -match '[\r\n]') { return '' }
-    $version = '[0-9][0-9A-Za-z.+-]*'
-    $package = "^(@[0-9A-Za-z._~-]+/)?[0-9A-Za-z._~-]+(@(\*|$version( *\|\| *$version)*))?\z"
+    $name = '[0-9A-Za-z][0-9A-Za-z._~-]*'
+    $version = '[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?'
+    $package = "^(?!.*\.(tgz|tar|tar\.gz)(@|\z))(@$name/)?$name(@$version( *\|\| *$version)*)?\z"
     # An argument with spaces is quoted, and cmd.exe would act on a bare ||.
     return -join @($list -split ',' | ForEach-Object { $_.Trim(' ') } | Where-Object { $_ -match $package } | ForEach-Object { ',' + ($_ -replace ' *\|\| *', ' || ') })
 }

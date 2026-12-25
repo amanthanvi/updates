@@ -1226,10 +1226,12 @@ npm_allow_scripts_warning_in_log() {
 
 # Set NPM_SAVED_SCRIPTS to the entries of the saved allow-scripts list, each after
 # a comma. Other users can see a command line, and npm logs it, so leave out all
-# but names and exact versions: a URL can contain a password.
+# but package names and exact versions: a URL can contain a password. npm takes a
+# name that ends like an archive for a file.
 npm_read_saved_scripts() {
-	local saved="" entry version='[0-9][0-9A-Za-z.+-]*'
-	local package="^ *(@[0-9A-Za-z._~-]+/)?[0-9A-Za-z._~-]+(@([*]|${version}( *[|][|] *${version})*))? *\$"
+	local saved="" entry name='[0-9A-Za-z][0-9A-Za-z._~-]*' version='[0-9]+[.][0-9]+[.][0-9]+(-[0-9A-Za-z.-]+)?'
+	local package="^ *(@${name}/)?${name}(@${version}( *[|][|] *${version})*)? *\$"
+	local archive='[.]([Tt][Gg][Zz]|[Tt][Aa][Rr]([.][Gg][Zz])?) *(@|$)'
 	local -a entries=()
 	NPM_SAVED_SCRIPTS=""
 	command_capture saved "node: reading the saved allow-scripts list" npm config get -g "$@" -- allow-scripts 2>/dev/null || return 0
@@ -1238,7 +1240,7 @@ npm_read_saved_scripts() {
 	esac
 	IFS=, read -r -a entries <<<"$saved"
 	for entry in "${entries[@]}"; do
-		[[ "$entry" =~ $package ]] && NPM_SAVED_SCRIPTS="${NPM_SAVED_SCRIPTS},${entry}"
+		[[ "$entry" =~ $package && ! "$entry" =~ $archive ]] && NPM_SAVED_SCRIPTS="${NPM_SAVED_SCRIPTS},${entry}"
 	done
 	return 0
 }
