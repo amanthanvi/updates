@@ -2906,7 +2906,8 @@ if (Should-RunTest 'native go module detects and updates installed binaries') {
                         (New-GoInfo 'C:\go\bin\ahead.exe' 'example.com/ahead' 'example.com/ahead' 'v3.0.0' 'h1:x=') +
                         (New-GoInfo 'C:\go\bin\major.exe' 'example.com/major/v2' 'example.com/major/v2' 'v2.0.0' 'h1:x=')
                     }
-                    'list' { $script:Latest }
+                    # After a failed lookup, go list -e puts the query into .Version.
+                    'list' { if ($ArgumentList -contains '{{.Path}} {{if not .Error}}{{.Version}}{{end}}') { $script:Latest } else { $script:Latest -replace ' (?=\r)', ' latest' } }
                 }
                 return [pscustomobject]@{ ExitCode = 0; Stdout = [string]$stdout; Stderr = ''; Output = '' }
             }
@@ -2929,8 +2930,11 @@ if (Should-RunTest 'native go module detects and updates installed binaries') {
             Assert-Equal -Expected 'old current tagged ahead major' -Actual ((Get-ModuleInventory -ModuleName 'go').Keys -join ' ') -Message 'binaries are listed by file name'
             $script:LogLevelNum = 0
 
-            $script:Latest = $script:Latest.Replace('example.com/ahead v2.9.0', 'example.com/ahead ')
+            $script:Latest = $script:Latest.Replace('example.com/ahead v2.9.0', 'example.com/ahead ').Replace('example.com/major/v2 v2.0.0', 'example.com/major/v2 v2.1.0')
             Assert-Equal -Expected 1 -Actual (Invoke-ModuleGo) -Message 'an unknown newest version should be an error'
+            Assert-Equal -Expected 1 -Actual (Invoke-ModuleCheck -ModuleName 'go') -Message 'an unknown newest version should fail the check'
+            Assert-Equal -Expected 'old tagged major' -Actual (($script:CheckRows | ForEach-Object { $_.Package }) -join ' ') -Message 'updates of the other binaries should still be listed'
+            Assert-Equal -Expected 'could not find the newest version of ahead' -Actual $script:CheckNote -Message 'the check should name the binary'
         }
     }
 }

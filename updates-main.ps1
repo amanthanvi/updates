@@ -1818,11 +1818,12 @@ function Get-GoLatestVersions {
     param([string]$Go, [string[]]$Modules)
 
     $queries = @($Modules | Select-Object -Unique | ForEach-Object { '{0}@latest' -f $_ })
-    # A workspace the user works in must not affect the answer.
+    # A workspace the user works in must not affect the answer. For a failed
+    # lookup, .Version is the word "latest".
     $workspace = $env:GOWORK
     try {
         $env:GOWORK = 'off'
-        $result = Invoke-CapturedProcess -FilePath $Go -ArgumentList (@('list', '-m', '-e', '-f', '{{.Path}} {{.Version}}') + $queries)
+        $result = Invoke-CapturedProcess -FilePath $Go -ArgumentList (@('list', '-m', '-e', '-f', '{{.Path}} {{if not .Error}}{{.Version}}{{end}}') + $queries)
     } finally {
         $env:GOWORK = $workspace
     }
@@ -2294,16 +2295,17 @@ function Get-CheckGo {
     }
     if ($binaries.Count -eq 0) { return (Resolve-MissingDependency -ModuleName 'go' -Detail 'no binaries installed with go install found.') }
     $latest = Get-GoLatestVersions -Go $go -Modules @($binaries | ForEach-Object { $_.Module })
+    $missing = @()
     foreach ($binary in $binaries) {
         if (-not $latest.ContainsKey($binary.Module)) {
-            $script:CheckNote = 'could not find the newest version of {0}' -f $binary.Module
-            return 1
-        }
-        if (Test-GoVersionNewer -Installed $binary.Version -Latest $latest[$binary.Module]) {
+            $missing += $binary.Name
+        } elseif (Test-GoVersionNewer -Installed $binary.Version -Latest $latest[$binary.Module]) {
             Add-CheckRow -Package $binary.Name -From $binary.Version -To $latest[$binary.Module]
         }
     }
-    return 0
+    if ($missing.Count -eq 0) { return 0 }
+    $script:CheckNote = 'could not find the newest version of {0}' -f ($missing -join ', ')
+    return 1
 }
 
 function Get-CheckSkills {
