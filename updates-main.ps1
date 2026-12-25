@@ -613,6 +613,9 @@ function Ensure-LogFileReady {
     if (-not $script:LogFile) {
         return
     }
+    # .NET resolves a relative path against the folder this process started in,
+    # not against PowerShell's current location.
+    $script:LogFile = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($script:LogFile)
     $parent = Split-Path -Parent $script:LogFile
     if ($parent) {
         $null = New-Item -ItemType Directory -Path $parent -Force
