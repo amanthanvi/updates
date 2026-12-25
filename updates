@@ -1050,7 +1050,12 @@ command_logged() {
 	else
 		command_execute "$label" "$@" >"$log_path" 2>&1 || status=$?
 	fi
-	: >"$stream_dir/done"
+	# The tool can have deleted the directory, or the disk can be full. Give the
+	# reader time for the last lines, then stop it.
+	{ : >"$stream_dir/done"; } 2>/dev/null || {
+		sleep 0.3
+		kill "$reader" 2>/dev/null
+	}
 	wait "$reader" || { [ "$status" -ne 0 ] || status=1; }
 	command_forget_pid "$reader"
 	command_remove_temp "$stream_dir"
