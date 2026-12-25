@@ -2495,24 +2495,29 @@ PY
 UPDATES_TEST_CASE
 
 run_test "node engine preflight preserves resolution flags but ignores force" <<'UPDATES_TEST_CASE'
-write_ncu_stub '{"example-cli":"2.0.0"}'
+write_ncu_stub '{"bad-cli":"2.0.0","example-cli":"2.0.0"}'
 config_home_node_engine_flags="${tmp_dir}/home-node-engine-flags"
 mkdir -p "$config_home_node_engine_flags"
 cat >"${config_home_node_engine_flags}/.updatesrc" <<EOF
 NODE_NPM_INSTALL_FLAGS=--registry=https://registry.example.invalid --force false -f=true -fg --silent
 EOF
+# Like npm, refuse a package only when nothing overrides the engine check. A
+# check that merely failed would be inconclusive, and hide a missing protection.
 # shellcheck disable=SC2016
 write_stub npm '
 echo "npm $*" >>"$CALL_LOG"
 case " $* " in
-*" --dry-run "*)
-	[ "${NPM_CONFIG_FORCE:-}" = "false" ]
-	[ "${NPM_CONFIG_ENGINE_STRICT:-}" = "true" ]
-	[ "${NPM_CONFIG_LOGLEVEL:-}" = "error" ]
-	[ "${npm_config_force:-}" = "false" ]
-	[ "${npm_config_engine_strict:-}" = "true" ]
-	[ "${npm_config_loglevel:-}" = "error" ]
+*" --dry-run "*" bad-cli@2.0.0 "*)
+	[ "${NPM_CONFIG_FORCE:-}" = "false" ] || exit 0
+	[ "${NPM_CONFIG_ENGINE_STRICT:-}" = "true" ] || exit 0
+	[ "${NPM_CONFIG_LOGLEVEL:-}" = "error" ] || exit 0
+	[ "${npm_config_force:-}" = "false" ] || exit 0
+	[ "${npm_config_engine_strict:-}" = "true" ] || exit 0
+	[ "${npm_config_loglevel:-}" = "error" ] || exit 0
+	echo "npm error code EBADENGINE" >&2
+	exit 1
 	;;
+*" --dry-run "*) ;;
 *)
 	[ -z "${NPM_CONFIG_FORCE+x}" ]
 	[ -z "${NPM_CONFIG_ENGINE_STRICT+x}" ]
@@ -2528,6 +2533,10 @@ out="$(npm_config_force=true npm_config_loglevel=silent HOME="$config_home_node_
 echo "$out" | grep -q '^==> node END (OK)'
 grep -q '^npm install -g --registry=https://registry.example.invalid --dry-run --ignore-scripts --engine-strict --loglevel=error -- example-cli@2.0.0$' "$CALL_LOG"
 grep -q '^npm install -g --registry=https://registry.example.invalid --force false -f=true -fg --silent -- example-cli@2.0.0$' "$CALL_LOG"
+if grep 'bad-cli@2.0.0$' "$CALL_LOG" | grep -qv -- '--dry-run'; then
+	echo "Expected the engine check to skip bad-cli whatever the configuration says" >&2
+	exit 1
+fi
 if grep -- '--dry-run' "$CALL_LOG" | grep -q -- '--force'; then
 	echo "Expected engine preflight to ignore --force" >&2
 	exit 1
