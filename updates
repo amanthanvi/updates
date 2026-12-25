@@ -1209,9 +1209,11 @@ run_npm_global_install_logged() {
 	return "$status"
 }
 
+# npm prints its suggestion last, below the commands of the blocked scripts, which
+# can contain anything.
 npm_allow_scripts_arg_from_log() {
 	local npm_err_log="$1"
-	sed -n 's/.*\(--allow-scripts=[^`[:space:]]*\).*/\1/p' "$npm_err_log" | head -n 1
+	sed -n 's/.*\(--allow-scripts=[^`[:space:]]*\).*/\1/p' "$npm_err_log" | tail -n 1
 }
 
 # npm 11.17 tags these lines allow-scripts, and later versions install-scripts.

@@ -1132,8 +1132,10 @@ function Get-NpmAllowScriptsArgument {
         [string]$Output
     )
 
-    $match = [regex]::Match($Output, '--allow-scripts=[^`\s]+')
-    if ($match.Success) {
+    # npm prints its suggestion last, below the commands of the blocked scripts,
+    # which can contain anything.
+    $match = @([regex]::Matches($Output, '--allow-scripts=[^`\s]+')) | Select-Object -Last 1
+    if ($match) {
         return $match.Value
     }
     return ''

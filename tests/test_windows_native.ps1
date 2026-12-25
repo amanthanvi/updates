@@ -1059,7 +1059,8 @@ if (Should-RunTest 'native node keeps the saved allow-scripts list when it retri
             param($Arguments)
             if ($Arguments -eq 'config get -g --legacy-peer-deps -- allow-scripts') { return $script:NpmSaved }
             if ($Arguments -match '--dry-run|--allow-scripts=') { return 0 }
-            return @(0, "npm warn install-scripts Run ``npm install -g --allow-scripts=koffi`` to allow these scripts once`n")
+            # A blocked script is not npm, whatever its command says.
+            return @(0, "npm warn install-scripts   koffi@2.0.0 (postinstall: npm install -g --allow-scripts=other)`nnpm warn install-scripts Run ``npm install -g --allow-scripts=koffi`` to allow these scripts once`n")
         } -Body {
             # On the command line, the list replaces the saved one: npm would block
             # scripts that the user already approved. An unclear answer adds nothing.

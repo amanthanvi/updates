@@ -2948,6 +2948,8 @@ case " $* " in
 *" --allow-scripts=opencode-ai,koffi "*)
 	;;
 *)
+	# A blocked script is not npm, whatever its command says.
+	echo "npm warn allow-scripts   koffi@2.0.0 (postinstall: npm install -g --allow-scripts=other)" >&2
 	echo "npm warn allow-scripts Run npm install -g --allow-scripts=opencode-ai,koffi to allow these scripts once" >&2
 	;;
 esac
