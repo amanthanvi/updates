@@ -31,6 +31,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 - `node` keeps the `allow-scripts` list saved in `.npmrc` when it retries a package whose install scripts need approval. The list on the command line replaced it, so npm 12 blocked scripts that you had already approved. Only package names and exact versions are carried over, not URLs or paths.
 - `node` no longer warns that install scripts need approval when npm only says that it ignores the `allow-scripts` setting in `.npmrc`.
 - `node` approves only the install scripts that npm itself names when it retries. A blocked script whose command contained `--allow-scripts=` could name other packages instead.
+- `node` also warns about blocked install scripts when npm's output is colored.
 - On macOS and Linux, stopping a run at the moment it starts a tool no longer leaves that tool or a progress helper running. The helper could go on printing `still running` and keep a pipeline open.
 
 ## [2.5.0] - 2026-12-23

@@ -1100,7 +1100,7 @@ if (Should-RunTest 'native node does not take an ignored npm setting for scripts
                 Assert-Equal -Expected 'node: npm install scripts need approval for opencode-ai@1.17.8; retrying once with npm-provided allow-scripts list' -Actual ($script:NpmMessages -join '|') -Message 'a retry that worked needs no approval warning'
             }
         }
-        Invoke-WithFakeNpm -Npm { param($Arguments) if ($Arguments -match '--dry-run') { 0 } else { @(0, "npm warn install-scripts   ignored-cli@1.0.0 (postinstall: echo this is ignored now)`n") } } -Body {
+        Invoke-WithFakeNpm -Npm { param($Arguments) if ($Arguments -match '--dry-run') { 0 } else { @(0, "`e[1mnpm`e[22m `e[33mwarn`e[39m `e[94minstall-scripts`e[39m   ignored-cli@1.0.0 (postinstall: echo this is ignored now)`n") } } -Body {
             $null = Invoke-NpmGlobalInstall -Npm 'npm' -Packages @('opencode-ai@1.17.8')
             Assert-Match -Text ($script:NpmMessages -join '|') -Pattern 'no allow-scripts list could be parsed' -Message 'blocked scripts should still be reported'
         }

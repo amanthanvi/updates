@@ -1150,7 +1150,7 @@ function Test-NpmAllowScriptsWarning {
     # npm 11.17 tags these lines allow-scripts, and later versions install-scripts.
     # With the same tag it says that it ignores a setting or one of its entries,
     # which is no script to approve.
-    return (@($Output -split '\r?\n' | Where-Object { $_ -match 'npm warn (allow|install)-scripts (?!\.npmrc allow-scripts setting is being ignored |(CLI flag|\.npmrc): ignoring )' }).Count -gt 0)
+    return (@($Output -replace '\x1b\[[0-9;]*m', '' -split '\r?\n' | Where-Object { $_ -match 'npm warn (allow|install)-scripts (?!\.npmrc allow-scripts setting is being ignored |(CLI flag|\.npmrc): ignoring )' }).Count -gt 0)
 }
 
 # The entries of the saved allow-scripts list, each after a comma. Other users can

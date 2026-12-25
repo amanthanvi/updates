@@ -3125,7 +3125,7 @@ done
 write_stub npm '
 case " $* " in
 *" --dry-run "*) ;;
-*) echo "npm warn install-scripts   ignored-cli@1.0.0 (postinstall: echo this is ignored now)" >&2 ;;
+*) printf "\033[1mnpm\033[22m \033[33mwarn\033[39m \033[94minstall-scripts\033[39m   ignored-cli@1.0.0 (postinstall: echo this is ignored now)\n" >&2 ;;
 esac
 '
 "$SCRIPT" --only node --no-emoji --no-color >/dev/null 2>"$npm_ignored_setting_stderr"

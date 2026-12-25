@@ -1221,7 +1221,7 @@ npm_allow_scripts_arg_from_log() {
 # is no script to approve.
 npm_allow_scripts_warning_in_log() {
 	local npm_err_log="$1"
-	awk '/npm warn (allow|install)-scripts / && !/npm warn [a-z]*-scripts (\.npmrc allow-scripts setting is being ignored|(CLI flag|\.npmrc): ignoring) / { found = 1 } END { exit !found }' "$npm_err_log"
+	plain_output_lines "$npm_err_log" | awk '/npm warn (allow|install)-scripts / && !/npm warn [a-z]*-scripts (\.npmrc allow-scripts setting is being ignored|(CLI flag|\.npmrc): ignoring) / { found = 1 } END { exit !found }'
 }
 
 # Set NPM_SAVED_SCRIPTS to the entries of the saved allow-scripts list, each after
