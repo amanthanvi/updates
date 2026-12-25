@@ -2679,10 +2679,8 @@ function Get-PathEffectiveWriteAccess {
         $null = $principals.Add($identity.User.Value)
         foreach ($group in @($identity.Groups)) { $null = $principals.Add($group.Value) }
         $rules = (Get-Acl -LiteralPath $Path -ErrorAction Stop).GetAccessRules($true, $true, [System.Security.Principal.SecurityIdentifier])
-        $writeMask = [System.Security.AccessControl.FileSystemRights]::Write -bor
-            [System.Security.AccessControl.FileSystemRights]::Modify -bor
-            [System.Security.AccessControl.FileSystemRights]::FullControl -bor
-            [System.Security.AccessControl.FileSystemRights]::CreateFiles -bor
+        # Not Modify or FullControl: they contain the read rights, so a read-only entry would match.
+        $writeMask = [System.Security.AccessControl.FileSystemRights]::CreateFiles -bor
             [System.Security.AccessControl.FileSystemRights]::CreateDirectories
         $allowed = $false
         foreach ($rule in $rules) {
@@ -2705,28 +2703,27 @@ function Get-InstallReceipt {
 
     try {
         $receipt = (Get-Content -LiteralPath $receiptPath -Raw | ConvertFrom-Json -AsHashtable)
+        if ($receipt.kind -ne 'standalone') {
+            Write-WarnLine 'updates: self-update skipped because install-source.json kind is not standalone.'
+            return $null
+        }
+        if ($receipt.channel -ne $script:ReleaseChannel) {
+            Write-WarnLine 'updates: self-update skipped because install-source.json channel does not match github-release.'
+            return $null
+        }
+        if ($receipt.source_repo -ne $script:CanonicalRepo) {
+            Write-WarnLine 'updates: self-update skipped because the install receipt source_repo does not match the official repo.'
+            return $null
+        }
+        if ($receipt.scope -ne 'user') {
+            Write-WarnLine 'updates: self-update skipped because install-source.json scope is not user.'
+            return $null
+        }
+        return $receipt
     } catch {
         Write-WarnLine 'updates: self-update skipped because install-source.json is invalid.'
         return $null
     }
-
-    if ($receipt.kind -ne 'standalone') {
-        Write-WarnLine 'updates: self-update skipped because install-source.json kind is not standalone.'
-        return $null
-    }
-    if ($receipt.channel -ne $script:ReleaseChannel) {
-        Write-WarnLine 'updates: self-update skipped because install-source.json channel does not match github-release.'
-        return $null
-    }
-    if ($receipt.source_repo -ne $script:CanonicalRepo) {
-        Write-WarnLine 'updates: self-update skipped because the install receipt source_repo does not match the official repo.'
-        return $null
-    }
-    if ($receipt.scope -ne 'user') {
-        Write-WarnLine 'updates: self-update skipped because install-source.json scope is not user.'
-        return $null
-    }
-    return $receipt
 }
 
 function Test-GitCheckout {
@@ -2735,7 +2732,8 @@ function Test-GitCheckout {
         return $false
     }
     try {
-        $result = Invoke-CapturedProcess -FilePath $git -ArgumentList @('-C', $script:InstallRoot, 'rev-parse', '--is-inside-work-tree')
+        # The install may be below a home folder that is itself a repository.
+        $result = Invoke-CapturedProcess -FilePath $git -ArgumentList @('-C', $script:InstallRoot, 'ls-files', '--error-unmatch', 'updates.ps1')
     } catch {
         return $false
     }
@@ -2820,27 +2818,22 @@ function Test-VersionedPayloadManifest {
             if ($item.PSIsContainer -or ($item.Attributes -band [System.IO.FileAttributes]::ReparsePoint) -ne 0) { return $false }
         }
         $manifest = (Get-Content -LiteralPath $manifestPath -Raw | ConvertFrom-Json -AsHashtable)
-    } catch {
-        return $false
-    }
+        if ($manifest.version -ne $ExpectedVersion) {
+            return $false
+        }
 
-    if ($manifest.version -ne $ExpectedVersion) {
-        return $false
-    }
+        if ([string]$manifest.bootstrap_min -notmatch '^\d+$') {
+            return $false
+        }
 
-    if ([string]$manifest.bootstrap_min -notmatch '^\d+$') {
-        return $false
-    }
+        if ([int]$manifest.bootstrap_min -gt 1) {
+            return $false
+        }
 
-    if ([int]$manifest.bootstrap_min -gt 1) {
-        return $false
-    }
+        if ($manifest.entry_script -ne 'updates-main.ps1') {
+            return $false
+        }
 
-    if ($manifest.entry_script -ne 'updates-main.ps1') {
-        return $false
-    }
-
-    try {
         $payloadText = [System.IO.File]::ReadAllText($payloadPath)
         $assignments = [regex]::Matches($payloadText, '(?m)^\s*\$script:UpdatesVersion\s*=.*$')
         $canonical = [regex]::Matches($payloadText, '(?m)^\$script:UpdatesVersion = ''(\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?)''$')
@@ -2855,7 +2848,7 @@ function Test-VersionedPayloadManifest {
 function Test-PayloadRuns {
     param([string]$VersionRoot, [string]$ExpectedVersion)
 
-    $entry = (Join-Path $VersionRoot 'updates-main.ps1').Replace("'", "''")
+    $entry = [System.Management.Automation.Language.CodeGeneration]::EscapeSingleQuotedStringContent((Join-Path $VersionRoot 'updates-main.ps1'))
     try {
         $result = Invoke-CapturedProcess -FilePath (Get-Process -Id $PID).Path -ArgumentList @(
             '-NoLogo', '-NoProfile', '-ExecutionPolicy', 'Bypass', '-Command', "& '$entry' -CliArgs '--version'; exit `$LASTEXITCODE"
@@ -3174,7 +3167,11 @@ function Invoke-WindowsSelfUpdate {
         try {
             $release = Get-LatestReleaseMetadata
         } catch {
-            Write-WarnLine 'updates: self-update metadata fetch failed; continuing.'
+            Write-DebugLine ('self-update: metadata fetch failed: {0}' -f $_.Exception.Message)
+            # Being offline is normal, so only a check that was asked for warns.
+            if ($script:ForceSelfUpdate) {
+                Write-WarnLine 'updates: self-update metadata fetch failed; continuing.'
+            }
             return
         }
 
@@ -3346,7 +3343,7 @@ function Invoke-WindowsSelfUpdate {
             # Preserve the original self-update result; never follow or broaden cleanup past the owned staging root.
         }
         if (Test-Path -LiteralPath $tempRoot) {
-            Remove-Item -LiteralPath $tempRoot -Recurse -Force
+            Remove-Item -LiteralPath $tempRoot -Recurse -Force -ErrorAction SilentlyContinue
         }
     }
 }
@@ -3777,7 +3774,13 @@ function Invoke-UpdatesMain {
         if (-not $script:DryRun -and -not (Enter-RunLock)) {
             return 1
         }
-        $selfUpdateResult = Invoke-WindowsSelfUpdate -OriginalArgs $script:EffectiveCliArgs
+        $selfUpdateResult = $null
+        try {
+            $selfUpdateResult = Invoke-WindowsSelfUpdate -OriginalArgs $script:EffectiveCliArgs
+        } catch {
+            Write-DebugLine ('self-update: {0}' -f $_.Exception.Message)
+            Write-WarnLine 'updates: self-update failed; continuing.'
+        }
         if ($selfUpdateResult -and $selfUpdateResult.Relaunched) {
             return [int]$selfUpdateResult.ExitCode
         }

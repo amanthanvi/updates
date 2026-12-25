@@ -10,7 +10,6 @@ Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
 
 $script:BootstrapSchemaVersion = 1
-$script:CanonicalRepo = 'amanthanvi/updates'
 $script:SupportedEntryScript = 'updates-main.ps1'
 $script:CancelExitCode = 130
 $script:CloseExitCode = 143
@@ -337,10 +336,6 @@ function Get-SelectedPayload {
 
 if (-not $IsWindows) {
     Fail-Bootstrap -Code 2 -Message 'updates: native Windows bootstrap requires Windows + PowerShell 7.'
-}
-
-if (-not [string]::IsNullOrWhiteSpace($env:UPDATES_SELF_UPDATE_REPO)) {
-    Fail-Bootstrap -Code 2 -Message ("updates: UPDATES_SELF_UPDATE_REPO is no longer supported on Windows; official self-update repo is '{0}'." -f $script:CanonicalRepo)
 }
 
 # Typing "updates" in PowerShell starts this script inside that session. Use a
