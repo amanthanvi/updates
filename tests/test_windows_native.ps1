@@ -1942,6 +1942,7 @@ if (Should-RunTest 'native payload self-update refuses a new version that cannot
                 }
 
                 Assert-Equal -Expected $previousReleaseVersion -Actual ((Get-Content -LiteralPath (Join-Path $installRoot 'current.txt') -Raw).Trim()) -Message ("current pointer must remain old after {0} failure" -f $failureStep)
+                Assert-True -Condition (-not (Test-Path -LiteralPath (Join-Path $installRoot (Join-Path 'versions' $currentReleaseVersion)))) -Message 'a version that cannot start must not be installed'
                 Assert-True -Condition (-not (Test-Path Env:UPDATES_SELF_UPDATED)) -Message 'the restart guard should be cleared'
                 Assert-Equal -Expected 'foreign-staging-must-survive' -Actual ([System.IO.File]::ReadAllText($foreignSentinel)) -Message ("self-update must preserve foreign staging after {0} failure" -f $failureStep)
                 $ownedLeftovers = @(Get-ChildItem -LiteralPath (Join-Path $installRoot 'versions') -Directory -Filter ("{0}.*.staging" -f $currentReleaseVersion) -ErrorAction SilentlyContinue | Where-Object { $_.FullName -ne $foreignStagingRoot })
