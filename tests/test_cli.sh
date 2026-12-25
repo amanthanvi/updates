@@ -3837,6 +3837,17 @@ done
 
 UPDATES_TEST_CASE
 
+run_test "tools see the values the user exported" <<'UPDATES_TEST_CASE'
+exported_bin="${tmp_dir}/exported-bin"
+mkdir -p "$exported_bin"
+# shellcheck disable=SC2016
+write_stub_to_dir "$exported_bin" bun 'echo "bun saw [$DRY_RUN] [$LOG_LEVEL]" >>"$CALL_LOG"'
+: >"$CALL_LOG"
+DRY_RUN=1 LOG_LEVEL='my trace' PATH="${exported_bin}:${PATH}" "$SCRIPT" --only bun --no-color >/dev/null
+grep -Fxq 'bun saw [1] [my trace]' "$CALL_LOG"
+
+UPDATES_TEST_CASE
+
 run_test "a tool's background process does not hold our output open" <<'UPDATES_TEST_CASE'
 daemon_bin="${tmp_dir}/daemon-bin"
 mkdir -p "$daemon_bin"

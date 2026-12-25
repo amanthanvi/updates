@@ -11,6 +11,14 @@ unset CDPATH
 
 UPDATES_VERSION="2.6.0"
 
+# Names below that a user may export for other programs. Assigning them changes
+# what our children see, so every tool gets the user's values back.
+USER_ENV=()
+for USER_ENV_NAME in CHECK DOCTOR DRY_RUN GO_BINARIES IS_LINUX IS_MACOS IS_WSL JSON LOG_FILE LOG_LEVEL NON_INTERACTIVE \
+	NO_CONFIG NO_EMOJI OS_NAME PARALLEL PYTHON_CMD REPOS_DIR SCRIPT_NAME STRICT; do
+	[ -z "${!USER_ENV_NAME+set}" ] || USER_ENV+=("${USER_ENV_NAME}=${!USER_ENV_NAME}")
+done
+
 SCRIPT_NAME="$(basename "$0")"
 
 DRY_RUN=0
@@ -958,6 +966,7 @@ command_wait() {
 # with SIGINT ignored, and every process that command starts inherits this, so
 # Ctrl+C would stop updates while a tool's own workers kept going.
 exec_interruptible() {
+	[ "${#USER_ENV[@]}" -eq 0 ] || export "${USER_ENV[@]}"
 	trap - EXIT INT TERM
 	# Python imports modules from the current directory, and npx prefers a
 	# project's own copy of a package, so a checkout could run its own code here.
@@ -2464,6 +2473,7 @@ maybe_self_update() {
 }
 
 self_update_restart() {
+	[ "${#USER_ENV[@]}" -eq 0 ] || export "${USER_ENV[@]}"
 	export UPDATES_SELF_UPDATED=1 UPDATES_LOG_REDIRECTED="$LOG_TEES"
 	exec "$1" "${ORIGINAL_ARGS[@]}"
 }
