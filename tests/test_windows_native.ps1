@@ -256,6 +256,22 @@ if (Should-RunTest 'install-windows.ps1 same-version reinstall preserves valid r
     }
 }
 
+if (Should-RunTest 'install-windows.ps1 follows the current folder of a PowerShell session') {
+    Invoke-TestCase 'install-windows.ps1 follows the current folder of a PowerShell session' {
+        Invoke-WithTempInstall {
+            param($testRoot)
+            $folder = Join-Path $testRoot 'session folder'
+            $null = New-Item -ItemType Directory -Path $folder
+            $fixture = New-SelfUpdateFixture -Root $testRoot -Version $currentReleaseVersion
+            Copy-Item -LiteralPath $fixture.ZipPath -Destination (Join-Path $folder 'updates-windows.zip')
+            $command = "Set-Location -LiteralPath {0}; & {1} -SourceZip ./updates-windows.zip -InstallRoot ./here" -f (Quote-PowerShellLiteral -Value $folder), (Quote-PowerShellLiteral -Value (Join-Path $repoRoot 'install-windows.ps1'))
+            $result = Invoke-ProcessCapture -FilePath (Get-PwshPath) -ArgumentList @('-NoLogo', '-NoProfile', '-ExecutionPolicy', 'Bypass', '-Command', $command) -WorkingDirectory $testRoot
+            Assert-Equal -Expected 0 -Actual $result.ExitCode -Message "relative paths should install`n$($result.Output)"
+            Assert-FileExists -Path (Join-Path $folder 'here/current.txt') -Message 'the install should be below the current folder'
+        }
+    }
+}
+
 if (Should-RunTest 'install-windows.ps1 succeeds when its temp folder cannot be deleted') {
     Invoke-TestCase 'install-windows.ps1 succeeds when its temp folder cannot be deleted' {
         Invoke-WithTempInstall {

@@ -42,7 +42,8 @@ function Test-SemVerString {
 function Get-CanonicalPath {
     param([string]$Path)
 
-    return [System.IO.Path]::GetFullPath($Path)
+    # .NET keeps the folder in which an open PowerShell session started.
+    return [System.IO.Path]::GetFullPath($Path, (Get-Location -PSProvider FileSystem).ProviderPath)
 }
 
 function Test-PathWithin {
