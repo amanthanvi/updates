@@ -58,8 +58,9 @@ elif name == 'brew':
                 sys.exit(7)
             (root / 'answered').touch()
         elif mode in ('nested', 'nested-stubborn', 'cleans-up'):
-            start_worker(stubborn=mode == 'nested-stubborn')
+            # Ctrl+C can arrive as soon as start_worker says it is ready.
             try:
+                start_worker(stubborn=mode == 'nested-stubborn')
                 time.sleep(30)
             except KeyboardInterrupt:
                 if mode == 'cleans-up':
