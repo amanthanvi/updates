@@ -5304,8 +5304,6 @@ inventory_rustup() {
 	local toolchains="" toolchain="" version=""
 	query toolchains rustup toolchain list || return 1
 	while read -r toolchain _; do
-		# A toolchain named after a version never changes.
-		case "$toolchain" in '' | [0-9]*) continue ;; esac
 		query version rustup run "$toolchain" rustc --version || continue
 		INVENTORY="${INVENTORY}${toolchain}"$'\t'"${version#rustc }"$'\n'
 	done <<<"$toolchains"
