@@ -1582,9 +1582,10 @@ case "$*" in
 upgrade-all) [ -z "${PIPX_STUB_UPGRADES:-}" ] || touch "$HOME/upgraded" ;;
 esac'
 write_stub_to_dir "$fold_bin" softwareupdate 'echo "* Label: macOS 27.3"'
-run_fold() { env HOME="$fold_home" PATH="${fold_bin}:${BASE_PATH}" "$SCRIPT" --skip brew,shell,repos,node,python,go --macos-updates --no-color "$@" 2>&1; }
+# GitHub's Ubuntu image has gh in /usr/bin.
+run_fold() { env HOME="$fold_home" PATH="${fold_bin}:${BASE_PATH}" "$SCRIPT" --skip brew,shell,repos,node,python,go,gh --macos-updates --no-color "$@" 2>&1; }
 out="$(run_fold)"
-grep -q '^  – not installed: bun, uv, rustup, gh, claude, codex, opencode, cursor, pi, skills, mise$' <<<"$out"
+grep -q '^  – not installed: bun, uv, rustup, claude, codex, opencode, cursor, pi, skills, mise$' <<<"$out"
 grep -Eq '^  ✓ pipx +[0-9]+s  no changes$' <<<"$out"
 # Listing an update is not installing it.
 grep -Eq '^  ✓ macos +[0-9]+s  listed only; install them in System Settings > General > Software Update$' <<<"$out"
@@ -3569,7 +3570,8 @@ for step in 'exec_interruptible "$@" <&0' 'COMMAND_PIDS+=("$child")' 'COMMAND_TO
 	GAP_WORKER="${gap_dir}/worker" PATH="${gap_dir}/bin:${BASE_PATH}" "$SYSTEM_BASH" "${gap_dir}/updates" --only skills --no-color >"${gap_dir}/out" 2>&1 || rc=$?
 	[ "$rc" -eq 143 ]
 	worker="$(cat "${gap_dir}/worker")"
-	if kill -0 "$worker" 2>/dev/null || ps -A -o args= | grep -F "${gap_dir}/updates" | grep -Fv grep; then
+	# On Linux the worker can stay in the list as a zombie until it is reaped.
+	if ps -o stat= -p "$worker" | grep -qv '^Z' || ps -A -o args= | grep -F "${gap_dir}/updates" | grep -Fv grep; then
 		kill "$worker" 2>/dev/null || true
 		echo "Expected nothing to survive a signal after: ${step}" >&2
 		exit 1
