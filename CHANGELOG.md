@@ -7,9 +7,64 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Changed
+
+- On Linux and WSL, Homebrew casks are no longer upgraded unless you ask for it with `--brew-mode casks`, `--brew-mode greedy`, `--full`, or `BREW_MODE` in `~/.updatesrc`. The documentation said so and macOS already did this, but runs on Linux used `brew upgrade --greedy`.
+
 ### Fixed
 
 - On macOS and Linux, a run could keep printing `still running` until Ctrl+C after its command had finished, if the command ended just as one of these messages was due.
+- `updates` read from standard input, as in `ssh host 'bash -s' < updates` or `curl ... | bash`, no longer replaces the `bash` program with a new release. Self-update is skipped there.
+- On macOS and Linux, `updates` no longer runs a `json.py` or similar file from the folder you start it in. That happened even with `--dry-run`, and could make `node`, `python`, and self-update fail. An `.egg-info` folder there no longer blocks upgrades. The same goes for a copy of npm-check-updates or `skills` in that folder's `node_modules`, which `npx` ran, also with `--check`; `SKILLS_PROJECT=1` still uses the project's copy. With pyenv, asdf, or mise shims, a Python or Node version pinned in the current project no longer decides which one is upgraded.
+- Self-update leaves a git checkout alone also when `git` is missing or refuses to read it, for example a clone that another user owns. It used to replace the script, including uncommitted edits.
+- A self-update cache that cannot be written, for example after a run with `sudo`, no longer stops a run with an `mv: replace ...?` question or prints `Permission denied` on every run.
+- A damaged check time in the self-update cache no longer ends every run before the first module, or switches release checks off for good. The cache is replaced, and `--doctor` reports it.
+- `--self-update` warns when it cannot check for a new release, for example without a network connection. It used to say nothing, so the installed version looked current.
+- `--doctor` no longer tells you to update a symlinked or read-only copy through a package manager, because `updates` is not in any.
+- `--doctor` prints `FAIL`, not `FAiL`, in a Turkish locale.
+- On Linux, a run without root and without `sudo`, as in many containers, skips the system packages and says why. Every run failed there, even a dry run. `--only linux` and `--require linux` still fail.
+- When Codex, OpenCode, or Cursor is installed as a Homebrew cask, runs and `--check` say that casks need `--brew-mode casks` or `--full`. They claimed that Homebrew updates the tool, but a default run upgrades only formulae, so nothing updated it.
+- On systems with dnf or yum, `--check` lists packages with long names and packages that replace others. It left them out, and could say `up to date` when they were the only updates. If the list cannot be read, the check now fails.
+- On openSUSE, `--check` lists the available updates when zypper had to skip a repository, and says so. It used to fail and drop the list. It also says that its answer dates from the last `zypper refresh`.
+- When git cannot inspect a repo, for example because its files belong to another user, `shell`, `repos`, and `--check` show git's reason.
+- Oh My Zsh is listed by name in `--check` and in the list of what changed when `$ZSH` ends in a slash. The name was empty.
+- On macOS and Linux, `go` fails, also under `--check`, when it cannot look up the newest version of a binary, for example offline or when its module is private or gone. It used to call that binary up to date.
+- On macOS and Linux, `--check` lists a newer version of mise itself, and says "can't tell" for a Bun that updates itself, because Bun has no command that only checks. Both used to be up to date as soon as their packages were.
+- On macOS and Linux, `bun` also upgrades a Bun that its installer put into the folder named by `BUN_INSTALL`. It used to look only in `~/.bun`, and said that such a Bun is not a standalone install.
+- On macOS and Linux, `go` finds your binaries also when you run `updates` in a project that asks for a newer Go. It used to download that Go first, even under `--dry-run` and `--check`, and offline it said that no binaries are installed.
+- On macOS and Linux, `go` shows Go's own error when Go cannot run, for example because of a stale `GOROOT`. It used to say that no binaries are installed.
+- On macOS and Linux, `--check` lists an update of uv itself also with uv 0.10.12 and older.
+- On macOS and Linux, `--check` still lists the `pipx` and `gh` updates it found when one app or extension cannot be checked. It used to show only the failure.
+- On macOS and Linux, `--check` lists the updates of all Go binaries also when the newest version of one cannot be found, and names each binary that it could not check. It used to stop at the first one.
+- On macOS and Linux, `--check` names the `GO_BINARIES` entries it cannot compare, such as ones that are not installed or pinned to another version. `go` used to be up to date as soon as one other entry was.
+- On macOS and Linux, `--check` and the `Changed` list show the plain name of a Go binary that was built with a Go experiment, such as `tool` instead of `tool:_go1.25.7_X:nodwarf5`.
+- On macOS and Linux, the `Changed` list includes updates of Rust toolchains named after a version, such as `1.95`.
+- On macOS and Linux, the `Changed` list includes an update of rustup itself.
+- On macOS and Linux, `updates` no longer makes rustup download a missing toolchain just to list versions, when you run it in a project whose `rust-toolchain.toml` asks for one.
+- `make install` creates the target folder when it does not exist.
+- Native Windows: `bun` works when Bun was installed with npm. `updates` picked npm's `bun.ps1`, which cannot be started as a program, so the module and `--check` failed on every run. For the same reason `node` now goes on to `npx` when an npm-check-updates installed with npm cannot be used.
+- Native Windows: `node` leaves global packages alone that `npm link` ties to a local folder. It replaced the link with the release of the same name from the registry.
+- Native Windows: `python` and its `--check` fail with pip's reason when pip cannot read its package index, for example offline or after a refused login. They said that everything was up to date. This needs pip 21.2 or later. When only one of several indexes cannot be read, both say so, because the list may be incomplete.
+- Native Windows: `go` and its `--check` fail and name the binary when its newest version cannot be looked up, for example offline or for a private module. They called it up to date.
+- Native Windows: `--check` no longer calls `bun` up to date when only its global packages were checked. For a Bun that updates itself it now says that Bun cannot check for its own update.
+- Native Windows: `python` can upgrade packages in the user site of a Python that another package manager controls, such as one from uv or MSYS2. pip 23 and later refused every upgrade there. Packages outside the user site stay at their version.
+- Native Windows: `python` shows pip's own error when it cannot list the installed packages.
+- Native Windows: `skills` works when you start `updates` in a network or WSL folder such as `\\server\share`. It failed there. It also no longer runs a copy of `skills` from the current folder's `node_modules` through `npx`, except with `SKILLS_PROJECT=1`.
+- Native Windows: `bun` also upgrades a Bun that its own installer put into the folder in `BUN_INSTALL`. It was skipped as not standalone.
+- Native Windows: the list of changes and the `--json` `upgrade` events include an update of rustup itself, not only its toolchains.
+- Native Windows: `--check` and the list of changes show the plain name of a Go binary that was built with a Go experiment, such as `tool` instead of `tool.exe: go1.25.7 X:nodwarf5`.
+- Native Windows: a problem during self-update, such as a company proxy's login page instead of GitHub's answer or a temporary folder that cannot be created or deleted, no longer ends the run before any module starts. The run prints one warning and goes on.
+- Native Windows: an empty or incomplete `install-source.json` no longer ends every run before any module starts. The run warns and goes on without self-update. An affected install cannot update itself to this version; run `install-windows.ps1` once, which also repairs the file.
+- Native Windows: self-update replaces a version folder whose `manifest.json` lacks a field. Such a folder used to make every self-update to that version fail, after downloading it again each time.
+- `install-windows.ps1` no longer reports a finished install as failed when something, such as a virus scanner, still uses its temporary folder.
+- Native Windows: self-update works when the install path contains a curly apostrophe, as in `C:\Users\O’Neil`. An affected install cannot update itself to this version; run `install-windows.ps1` once.
+- Native Windows: self-update works when the install is below a folder kept in Git, such as a home folder with dotfiles. It used to stop there without a word. An affected install cannot update itself to this version; run `install-windows.ps1` once.
+- Native Windows: `--doctor` no longer calls an install folder writable when you may only read it.
+- Native Windows: a run without network no longer warns about self-update every time, as on macOS and Linux. `--self-update` still warns.
+- Native Windows: `"updates"` typed in quotes in cmd.exe finds its own folder instead of looking for `updates.ps1` in the current one. Self-update does not replace `updates.cmd`, so existing installs get this by re-running `install-windows.ps1`.
+- `install-windows.ps1` resolves a relative `-SourceZip` or `-InstallRoot` from the current folder of the PowerShell session, not from the folder where the session started.
+- `install-windows.ps1` says what is wrong, and exits `2`, when the `-SourceZip` file is missing or its receipt or manifest is incomplete. It used to end with a raw PowerShell error and exit `1`.
+- Native Windows: the error about the removed `UPDATES_SELF_UPDATE_REPO` starts with `ERROR:` and, with `--json`, is also an `error` event. Self-update does not replace `updates.ps1`, so existing installs get this by re-running `install-windows.ps1`.
 
 ## [2.6.0] - 2026-12-25
 
