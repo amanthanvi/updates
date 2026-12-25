@@ -6020,12 +6020,22 @@ main() {
 	if [ -n "$LOG_FILE" ] && [ "${UPDATES_LOG_REDIRECTED:-0}" != "1" ]; then
 		mkdir -p -- "$(dirname -- "$LOG_FILE")" || die "Failed to create log dir"
 		export UPDATES_LOG_REDIRECTED=1
-		if [ "$JSON" -eq 1 ]; then
-			exec 2> >(tee_log >&2)
-		else
+		# A pipe to tee could otherwise take the number of a stream that the
+		# caller closed, and tee would then read its own output.
+		[ -e /dev/fd/1 ] || exec >/dev/null
+		[ -e /dev/fd/2 ] || exec 2>/dev/null
+		if [ "$JSON" -eq 0 ] && [ /dev/fd/1 -ef /dev/fd/2 ]; then
+			# One pipe keeps the lines of both streams in order.
 			exec > >(tee_log) 2>&1
+			LOG_TEES="$!"
+		else
+			exec 2> >(tee_log >&2)
+			LOG_TEES="$!"
+			if [ "$JSON" -eq 0 ]; then
+				exec > >(tee_log)
+				LOG_TEES="${LOG_TEES} $!"
+			fi
 		fi
-		LOG_TEES="$!"
 		# Bash 3.2 keeps its own end of the tee pipe open until it runs an
 		# external command, and that command inherits it. Spend that on one that
 		# exits at once, not on a tool whose background process would hold tee,

@@ -3490,6 +3490,39 @@ grep -q '^==> SUMMARY ' "${log_dir}/out"
 
 UPDATES_TEST_CASE
 
+run_test "--log-file keeps stdout and stderr apart" <<'UPDATES_TEST_CASE'
+log_dir="${tmp_dir}/log-streams"
+mkdir -p "$log_dir"
+rc=0
+BUN_STUB_UPDATE_ERROR="error: boom" "$SCRIPT" --only bun --log-file "${log_dir}/log" --no-color >"${log_dir}/out" 2>"${log_dir}/err" || rc=$?
+[ "$rc" -eq 1 ]
+for stream in out err; do
+	case "$stream" in
+	out) here='^==> SUMMARY ' elsewhere='^ERROR: Completed ' ;;
+	err) here='^ERROR: Completed ' elsewhere='^==> SUMMARY ' ;;
+	esac
+	grep -q "$here" "${log_dir}/${stream}"
+	[ "$(grep -c "$elsewhere" "${log_dir}/${stream}" || true)" -eq 0 ]
+	grep -q "$here" "${log_dir}/log"
+done
+
+UPDATES_TEST_CASE
+
+run_test "--log-file works when the caller closed the streams" <<'UPDATES_TEST_CASE'
+log_dir="${tmp_dir}/log-closed"
+mkdir -p "$log_dir"
+for args in '>&- 2>&-' '<&- >&- 2>&-' '--json >&- 2>&-'; do
+	rm -f "${log_dir}/log"
+	(
+		# If tee reads its own output, this keeps it from filling the disk.
+		ulimit -f 200
+		eval 'exec "$SCRIPT" --only bun --log-file "${log_dir}/log" --no-color '"$args"
+	)
+	[ "$(grep -c '^==> SUMMARY ' "${log_dir}/log")" -eq 1 ]
+done
+
+UPDATES_TEST_CASE
+
 run_test "--log-file + --json interaction" <<'UPDATES_TEST_CASE'
 log_file_json="${tmp_dir}/test-log-file-json.log"
 json_log_stderr="${tmp_dir}/json-log-stderr.log"
