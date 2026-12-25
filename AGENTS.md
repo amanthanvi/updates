@@ -12,7 +12,7 @@ Source-of-truth docs:
 
 - Validate: `./scripts/lint.sh` (runs `bash -n`, `shellcheck`, `shfmt -d`).
 - Test while you work: only the cases you affect, with `./tests/test_cli.sh "<part of a test name>"`, `python3 tests/test_execution.py -k <name>`, or `tests/test_windows_native.ps1 -Filter <regex>` on Windows. Check that the output names a test: a filter that matches nothing can still pass.
-- Test before you push: `./scripts/test.sh`, once per commit. A docs-only change needs no test run.
+- Test before you push: `./scripts/test.sh`, once per commit. On macOS and Linux it skips the Windows tests, so for a `.ps1` change, wait for the pull request's Windows CI job. A docs-only change needs no test run.
 - Handing work to a reviewer or another agent: name the commit and the checks that passed on it. The reviewer builds on that result and runs only the cases that test their own findings.
 - Prefer small, focused commits with Conventional Commits (e.g. `feat:`, `fix:`, `docs:`, `chore(ci):`).
 - Prefer using `committer "message" <paths...>` for clean, scoped commits.
