@@ -670,6 +670,21 @@ class ExecutionTests(unittest.TestCase):
                 os.kill(descendant, signal.SIGTERM)
                 marker.unlink()
 
+    def test_a_deleted_temporary_directory_does_not_stall_the_run(self):
+        npm = self.bin / 'npm'
+        npm.unlink()
+        npm.write_text('#!/bin/sh\n[ "$1" = install ] || exit 0\n'
+                       'case "$*" in *--dry-run*) exit 0 ;; esac\n'
+                       'echo "first words" >&2\n'
+                       'while [ ! -e "$PROBE_DIR/release" ]; do /bin/sleep 0.02; done\n'
+                       'rm -rf "$TMPDIR"/*\necho "last words" >&2\n')
+        npm.chmod(0o755)
+        process = self.start('deleted-tmp', 'node')
+        self.until(lambda: 'first words' in self.output('stderr'))
+        (self.root / 'release').touch()
+        self.assertEqual(process.wait(timeout=5), 0, self.output('stderr'))
+        self.assertIn('last words', self.output('stderr'))
+
     def test_parallel_pip_reuses_finished_worker_before_first_completes(self):
         process = self.start('pip-scheduler', 'python', ('--parallel', '2'))
         self.until(lambda: (self.root / 'ready').exists())
