@@ -84,6 +84,17 @@ validate_output() {
 expect_failure "output guard rejects repository root" validate_output . "$ROOT"
 expect_failure "output guard rejects parent traversal" validate_output ../dist "$ROOT/../dist"
 expect_failure "output guard rejects filesystem root" validate_output / /
+out="$TMP_ROOT/out"
+expect_success "output guard accepts a new folder" validate_output "$out" "$out"
+mkdir "$out"
+: >"$out/updates"
+: >"$out/SHA256SUMS"
+expect_success "output guard accepts an earlier build" validate_output "$out" "$out"
+: >"$out/.notes"
+expect_failure "output guard rejects a folder with other files" validate_output "$out" "$out"
+mkdir -p "$TMP_ROOT/parent/updates"
+expect_failure "output guard rejects the parent of a clone" validate_output "$TMP_ROOT/parent" "$TMP_ROOT/parent"
+expect_failure "output guard rejects a file" validate_output updates "$ROOT/updates"
 
 make_release_repo() {
 	local repo="$1" script=""

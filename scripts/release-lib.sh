@@ -163,6 +163,7 @@ release_validate_output_dir() {
 	local raw_normalized=""
 	local resolved_normalized=""
 	local repo_normalized=""
+	local other=""
 
 	[ -n "$raw_path" ] || release_fail "Output directory path must not be empty"
 
@@ -185,6 +186,14 @@ release_validate_output_dir() {
 	if [ "$resolved_normalized" = "$repo_normalized" ]; then
 		release_fail "Refusing to delete repository root as output directory: $resolved_path"
 	fi
+
+	[ -e "$resolved_normalized" ] || return 0
+	# The build replaces this directory, so it may hold only an earlier build.
+	other="$(find "$resolved_normalized/" -mindepth 1 -maxdepth 1 ! \( -type f \( \
+		-name "$RELEASE_ASSET_UPDATES" -o -name "$RELEASE_ASSET_WINDOWS_ZIP" -o \
+		-name "$RELEASE_ASSET_MANIFEST" -o -name "$RELEASE_ASSET_SUMS" \) \))" ||
+		release_fail "Cannot read output directory: $resolved_path"
+	[ -z "$other" ] || release_fail "Refusing to delete output directory with other files: ${other%%$'\n'*}"
 }
 
 release_sha256() {
