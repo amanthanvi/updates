@@ -4043,17 +4043,18 @@ python_warn_venv() {
 }
 
 # pip lists nothing as outdated, and exits 0, when it cannot read its package
-# index. Print that problem from the log of this pip run, unless pip did find a
-# release. An index answers 403 or 404 for a package that it does not have.
+# index. Print that problem from the log of this pip run. A release that it did
+# find came from another index. An index answers 403 or 404 for a package that it
+# does not have.
 pip_index_problem() {
 	awk '
-		/Found link/ { reason = ""; exit }
+		/Found link/ { found = 1 }
 		/Could not fetch URL/ && !/: 40[34] Client Error/ {
 			sub(/.*Could not fetch URL [^ ]*: /, "")
 			sub(/ - skipping$/, "")
 			reason = $0
 		}
-		END { if (reason != "") print "pip could not read its package index: " reason }
+		END { if (reason != "") print "pip could not read " (found ? "one of its package indexes: " : "its package index: ") reason }
 	' "$1" 2>/dev/null
 }
 
@@ -4149,10 +4150,18 @@ module_python() {
 
 	if [ "${#packages[@]}" -eq 0 ]; then
 		index_problem="$(pip_index_problem "${list_log_dir}/log")"
-		if [ -n "$index_problem" ]; then
+		case "$index_problem" in
+		'') ;;
+		*' one of '*)
+			# Not a failure: a private index may be reachable only at work.
+			warn "python: ${index_problem}"
+			return 0
+			;;
+		*)
 			err "python: ${index_problem}"
 			return 1
-		fi
+			;;
+		esac
 		if [ "$use_user" -eq 1 ]; then
 			log "All user-site Python packages are up-to-date. $(emoji "✅")"
 		else
@@ -5044,7 +5053,11 @@ for p in json.load(sys.stdin): print("%s\t%s\t%s" % (p["name"], p.get("version",
 	fi
 	if [ -z "$rows" ]; then
 		CHECK_NOTE="$(pip_index_problem "${log_dir}/log")"
-		[ -z "$CHECK_NOTE" ] || return 1
+		case "$CHECK_NOTE" in
+		'') ;;
+		*' one of '*) return 3 ;;
+		*) return 1 ;;
+		esac
 	fi
 	command_remove_temp "$log_dir"
 	check_add "$rows"
