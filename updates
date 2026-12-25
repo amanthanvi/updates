@@ -219,22 +219,25 @@ stdout_print() {
 	printf '%s\n' "$*"
 }
 
+# Read the registry without a here-string: before 5.1, Bash writes those to a
+# temporary file, and with a full disk no module would be found.
 module_lookup() {
-	local needle="$1"
-	local name handler platform opt_in description
+	local row rest="$MODULE_REGISTRY"$'\n'
 
-	while IFS='|' read -r -u3 name handler platform opt_in description; do
-		[ -n "$name" ] || continue
-		if [ "$name" != "$needle" ]; then
-			continue
-		fi
+	while [ -n "$rest" ]; do
+		row="${rest%%$'\n'*}"
+		rest="${rest#*$'\n'}"
+		[ "${row%%|*}" = "$1" ] || continue
 
-		MODULE_LOOKUP_HANDLER="$handler"
-		MODULE_LOOKUP_PLATFORM="$platform"
-		MODULE_LOOKUP_OPT_IN="$opt_in"
-		MODULE_LOOKUP_DESCRIPTION="$description"
+		row="${row#*|}"
+		MODULE_LOOKUP_HANDLER="${row%%|*}"
+		row="${row#*|}"
+		MODULE_LOOKUP_PLATFORM="${row%%|*}"
+		row="${row#*|}"
+		MODULE_LOOKUP_OPT_IN="${row%%|*}"
+		MODULE_LOOKUP_DESCRIPTION="${row#*|}"
 		return 0
-	done 3<<<"$MODULE_REGISTRY"
+	done
 
 	return 1
 }
@@ -2610,11 +2613,11 @@ module_description() {
 }
 
 list_modules() {
-	local name handler platform opt_in description
-	while IFS='|' read -r -u3 name handler platform opt_in description; do
+	local name description
+	while IFS='|' read -r -u3 name _ _ _ description; do
 		[ -n "$name" ] || continue
 		printf '%-8s %s\n' "$name" "$description"
-	done 3<<<"$MODULE_REGISTRY"
+	done 3< <(printf '%s\n' "$MODULE_REGISTRY")
 }
 
 usage() {
@@ -5262,11 +5265,11 @@ print_check_result() {
 
 # --check: say what a run would update. Returns 3 when something is outdated.
 run_check() {
-	local m handler platform opt_in description rc status note row rest from
+	local m rc status note row rest from
 	local total=0 outdated=0 current=0 unknown=0 skipped_modules=0 failed=0
 	COMMAND_QUIET=1
 	log "Checking for updates. Nothing will be installed."
-	while IFS='|' read -r -u3 m handler platform opt_in description; do
+	while IFS='|' read -r -u3 m _; do
 		module_selected "$m" || continue
 		CURRENT_MODULE="$m"
 		MODULE_SKIP_REASON=""
@@ -5321,7 +5324,7 @@ run_check() {
 		done
 		json_emit_check_result "$m" "$status" "${#CHECK_ROWS[@]}" "$note"
 		[ "$LOG_LEVEL_NUM" -lt 1 ] || print_check_result "$m" "${rest}${note:+ (${note})}"
-	done 3<<<"$MODULE_REGISTRY"
+	done 3< <(printf '%s\n' "$MODULE_REGISTRY")
 	CURRENT_MODULE="main"
 
 	if json_enabled; then
@@ -5556,7 +5559,7 @@ modules_after() {
 			after+=("$m")
 		fi
 		[ "$m" != "$1" ] || found=1
-	done 3<<<"$MODULE_REGISTRY"
+	done 3< <(printf '%s\n' "$MODULE_REGISTRY")
 	[ "${#after[@]}" -eq 0 ] || list_join "${after[@]}"
 }
 
@@ -5777,8 +5780,8 @@ run_selected_modules() {
 	skipped_count=0
 	failures_count=0
 
-	local m handler platform opt_in description
-	while IFS='|' read -r -u3 m handler platform opt_in description; do
+	local m
+	while IFS='|' read -r -u3 m _; do
 		[ -n "$m" ] || continue
 
 		if ! module_selected "$m"; then
@@ -5859,7 +5862,7 @@ run_selected_modules() {
 			STOPPED_AT="$m"
 			return 1
 		fi
-	done 3<<<"$MODULE_REGISTRY"
+	done 3< <(printf '%s\n' "$MODULE_REGISTRY")
 
 	if [ "$failures_count" -gt 0 ]; then
 		return 1
