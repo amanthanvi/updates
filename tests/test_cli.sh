@@ -1575,6 +1575,52 @@ grep -q 'bun END (FAIL)' "$bun_fail_out"
 
 UPDATES_TEST_CASE
 
+run_test "bun updates itself only where its own installer put it" <<'UPDATES_TEST_CASE'
+own_bun_home="${tmp_dir}/home-own-bun"
+mkdir -p "${own_bun_home}/.bun/bin"
+# shellcheck disable=SC2016
+write_stub_to_dir "${own_bun_home}/.bun/bin" bun 'echo "bun $*" >>"$CALL_LOG"
+[ "$*" != "outdated -g" ] || { echo "error: missing package.json, nothing outdated" >&2; exit 1; }'
+own_bun_dir="${own_bun_home}/.bun"
+run_own_bun() { PATH="${own_bun_dir}/bin:${PATH}" "$SCRIPT" --only bun --no-emoji --no-color "$@" 2>&1; }
+: >"$CALL_LOG"
+HOME="$own_bun_home" run_own_bun >/dev/null
+grep -q '^bun upgrade$' "$CALL_LOG"
+# The installer puts it into BUN_INSTALL when that is set.
+for case in "${own_bun_dir}|1" "${tmp_dir}/elsewhere|0" '|0'; do
+	: >"$CALL_LOG"
+	BUN_INSTALL="${case%|*}" run_own_bun >/dev/null
+	[ "$(grep -c '^bun upgrade$' "$CALL_LOG")" -eq "${case#*|}" ]
+done
+# Some set BUN_INSTALL to the folder of a Bun that a package manager installed.
+for dir in data Cellar mise npm/lib/node_modules; do
+	mkdir -p "${own_bun_home}/${dir}"
+	cp -R "${own_bun_home}/.bun" "${own_bun_home}/${dir}/bun"
+done
+mkdir "${own_bun_home}/opt" "${own_bun_home}/npm/bin" "${own_bun_home}/old-macos"
+ln -s ../Cellar/bun "${own_bun_home}/opt/bun"
+ln -s ../lib/node_modules/bun/bin/bun "${own_bun_home}/npm/bin/bun"
+# readlink has no -f before macOS 12.3.
+# shellcheck disable=SC2016
+write_stub_to_dir "${own_bun_home}/old-macos" readlink '[ "$1" != -f ] || { echo "readlink: illegal option -- f" >&2; exit 1; }
+exec /usr/bin/readlink "$@"'
+for old in '' "${own_bun_home}/old-macos:"; do
+	for case in 'data/bun|1' 'opt/bun|0' 'mise/bun|0' 'npm|0'; do
+		own_bun_dir="${own_bun_home}/${case%|*}"
+		: >"$CALL_LOG"
+		PATH="${old}${PATH}" BUN_INSTALL="$own_bun_dir" run_own_bun >/dev/null
+		[ "$(grep -c '^bun upgrade$' "$CALL_LOG")" -eq "${case#*|}" ]
+	done
+done
+own_bun_dir="${own_bun_home}/.bun"
+# Bun cannot say whether it would update itself, so a check does not either.
+out="$(HOME="$own_bun_home" run_own_bun --check)"
+grep -q "^  bun       can't tell (bun cannot check for its own update)$" <<<"$out"
+out="$(run_own_bun --check)"
+grep -q '^  bun       up to date$' <<<"$out"
+
+UPDATES_TEST_CASE
+
 run_test "closing recap explains failures and skips and suggests a retry" <<'UPDATES_TEST_CASE'
 recap_skip=(--skip "brew,shell,repos,linux,winget,node,python,uv,mas,pipx,rustup,gh,claude,codex,opencode,cursor,pi,skills,mise,macos")
 recap_out="${tmp_dir}/recap.log"
@@ -1757,11 +1803,14 @@ mkdir -p "$go_detect_bin" "${go_detect_path}/bin"
 touch "${go_detect_path}/bin/one"
 # shellcheck disable=SC2016
 write_stub_to_dir "$go_detect_bin" go 'echo "go $*" >>"$CALL_LOG"
+# A go.mod here asks for a newer Go, which go would download for these commands.
+case "$1" in env | version) [ "${GOTOOLCHAIN:-}" = local ] || exit 1 ;; esac
+[ -z "${GO_STUB_ERROR:-}" ] || { echo "$GO_STUB_ERROR" >&2; exit 2; }
 case "$1 $2" in
 "env GOBIN") ;;
 "env GOPATH") echo "${GO_STUB_PATH:+$GO_STUB_PATH:/second}" ;;
 "version -m")
-	bin() { printf "%s: go1.25.7\n\tpath\t%s\n\tmod\t%s\t%s\t%s\n\tbuild\t-compiler=gc\n%b" "$@"; }
+	bin() { printf "%s: go1.25.7 X:nodwarf5\n\tpath\t%s\n\tmod\t%s\t%s\t%s\n\tbuild\t-compiler=gc\n%b" "$@"; }
 	bin /b/old example.com/tools/old example.com/tools v1.9.0 h1:x= ""
 	bin /b/current example.com/current example.com/current v2.0.0 h1:x= ""
 	bin /b/tagged example.com/tagged example.com/tagged v0.1.0 h1:x= "\tbuild\t-tags=extended,fast\n"
@@ -1773,6 +1822,8 @@ case "$1 $2" in
 	;;
 "list -m")
 	[ "$PWD" = / ] || exit 9
+	# After a failed lookup, go list -e puts the query into .Version.
+	case "$*" in *"{{if not .Error}}{{.Version}}{{end}}"*) unknown="" ;; *) unknown=latest ;; esac
 	printf "example.com/tools v1.10.0\nexample.com/current v2.0.0\nexample.com/tagged v0.2.0\nexample.com/ahead v2.9.0\nexample.com/major/v2 v2.1.0\n"
 	;;
 esac'
@@ -1805,16 +1856,38 @@ if grep -q '^go version' "$CALL_LOG"; then
 	exit 1
 fi
 # A run would install these, which a check cannot foresee.
-echo 'GO_BINARIES=example.com/new,example.com/current@v1.0.0' >"${go_detect_home}/.updatesrc"
-out="$(go_detect --check)"
-grep -q "^  go        can't tell (what GO_BINARIES lists is pinned or not installed yet)$" <<<"$out"
+unchecked='(cannot compare example.com/new, example.com/current@v1.0.0)'
+for case in "example.com/new,example.com/current@v1.0.0|can't tell ${unchecked}|0" \
+	"example.com/new,example.com/current@v1.0.0,example.com/ahead|can't tell ${unchecked}|0" \
+	"example.com/new,example.com/current@v1.0.0,example.com/major/v2@latest|1 outdated ${unchecked}|3" \
+	"example.com/current@v2.0.0,example.com/ahead|up to date|0" "example.com/current@v2.0.0|up to date|0"; do
+	IFS='|' read -r binaries expected expected_rc <<<"$case"
+	echo "GO_BINARIES=${binaries}" >"${go_detect_home}/.updatesrc"
+	rc=0
+	out="$(go_detect --check)" || rc=$?
+	[ "$rc" -eq "$expected_rc" ]
+	grep -Fxq "  go        ${expected}" <<<"$out"
+done
 rm "${go_detect_home}/.updatesrc"
 # An unknown newest version is an error, not a silent skip.
-sed -i.bak 's/example.com\/ahead v2.9.0/example.com\/ahead /' "${go_detect_bin}/go"
+sed -i.bak 's/example.com\/ahead v2.9.0/example.com\/ahead $unknown/' "${go_detect_bin}/go"
 rc=0
 out="$(go_detect)" || rc=$?
 [ "$rc" -eq 1 ]
 grep -q '^ERROR: go: could not find the latest version of example.com/ahead$' <<<"$out"
+rc=0
+out="$(go_detect --check)" || rc=$?
+[ "$rc" -eq 1 ]
+grep -q '^  go        failed (could not find the newest version of ahead)$' <<<"$out"
+grep -q '^              major v2.0.0 -> v2.1.0$' <<<"$out"
+# A go that cannot run is not the same as having no binaries.
+for option in --dry-run --check; do
+	rc=0
+	out="$(GO_STUB_ERROR='go: cannot find GOROOT directory: /gone' go_detect "$option")" || rc=$?
+	[ "$rc" -eq 1 ]
+	grep -q '^go: cannot find GOROOT directory: /gone$' <<<"$out"
+	grep -q '^ERROR: go: go env failed$' <<<"$out"
+done
 
 UPDATES_TEST_CASE
 
@@ -3861,7 +3934,9 @@ check_stub rustup '"check") printf "stable-x - Update available : 1.99.0 (aaa 20
 check_stub mas '"outdated") printf " 497799835  Microsoft Outlook  (27.2     -> 27.3)\n" ;;'
 check_stub gh '"extension list") printf "gh stack\tgithub/gh-stack\tv0.1.1\n" ;;
 "extension upgrade --all --dry-run") echo "[     stack]: would have upgraded from v0.1.1 to v0.3.0" ;;'
-check_stub mise '"outdated --no-header") printf "jq  1  1.7  1.8.2 ~/.config/mise/config.toml\nnew  1  [MISSING]  2 x\n" ;;'
+check_stub mise '"outdated --no-header") printf "jq  1  1.7  1.8.2 ~/.config/mise/config.toml\nnew  1  [MISSING]  2 x\n" ;;
+"version --json") printf "{\n  \"version\": \"2026.11.0 linux-x64 (2026-11-03)\",\n  \"latest\": \"2026.12.16\"\n}\n" ;;
+doctor) echo "self_update_available: yes"; exit 1 ;;'
 check_stub claude '"never") ;;'
 check_stub softwareupdate '"-l") printf "* Label: macOS 27.3.1-26C91\n\tTitle: macOS 27.3.1, Version: 27.3.1, Size: 6277347KiB, Recommended: YES,\n" ;;'
 write_stub_to_dir "$check_bin" uname 'echo Darwin'
@@ -3893,11 +3968,12 @@ diff - <(grep -v '^Checking' <<<"$out") <<'EXPECTED'
   gh        1 outdated
               stack v0.1.1 -> v0.3.0
   claude    can't tell (claude has no command that only checks)
-  mise      1 outdated
+  mise      2 outdated
               jq 1.7 -> 1.8.2
+              mise 2026.11.0 -> 2026.12.16
   macos     1 outdated
               macOS 27.3.1 27.3.1
-==> CHECK packages=14 outdated=10 current=0 unknown=1 skip=0 fail=0
+==> CHECK packages=15 outdated=10 current=0 unknown=1 skip=0 fail=0
 EXPECTED
 
 # JSONL carries every package and one result per module.
@@ -3906,12 +3982,12 @@ run_check_cli --json --only "$check_modules" 2>/dev/null >"${tmp_dir}/check.json
 import json, sys
 events = [json.loads(line) for line in open(sys.argv[1])]
 outdated = [e for e in events if e["event"] == "outdated"]
-assert len(outdated) == 14, outdated
+assert len(outdated) == 15, outdated
 assert {k: outdated[1][k] for k in ("module", "package", "from", "to")} == {"module": "brew", "package": "python@3.13", "from": "3.13.2", "to": "3.13.3"}
 results = {e["module"]: (e["status"], e["count"]) for e in events if e["event"] == "check_result"}
 assert results["brew"] == ("outdated", 2) and results["claude"] == ("unknown", 0), results
 summary = events[-1]
-assert summary["event"] == "check_summary" and summary["packages"] == 14 and summary["unknown"] == 1, summary
+assert summary["event"] == "check_summary" and summary["packages"] == 15 and summary["unknown"] == 1, summary
 assert not any(e["event"].startswith("module_") for e in events)
 PYTHON
 
@@ -3944,6 +4020,41 @@ out="$(run_check_cli --only uv 2>&1)" || rc=$?
 grep -q '^  uv        failed (error: no network)$' <<<"$out"
 grep -q '^              ruff 0.1.0 -> 0.2.0$' <<<"$out"
 grep -q '^==> CHECK packages=1 outdated=0 current=0 unknown=0 skip=0 fail=1$' <<<"$out"
+
+# Older versions of uv do not name the new version, or cannot list tools.
+check_stub uv '"tool list --outdated") echo "error: unexpected argument '"'--outdated'"' found" >&2; exit 2 ;;
+"self update --dry-run") echo "Would update uv from v0.10.8 to the latest version" >&2 ;;'
+rc=0
+out="$(run_check_cli --only uv 2>&1)" || rc=$?
+[ "$rc" -eq 3 ]
+grep -q '^  uv        1 outdated (this uv has no uv tool list --outdated)$' <<<"$out"
+grep -q '^              uv 0.10.8 -> latest$' <<<"$out"
+check_stub uv '*) echo "error: unexpected argument found" >&2; exit 2 ;;'
+out="$(run_check_cli --only uv 2>&1)"
+grep -q "^  uv        can't tell (this uv has no uv tool list --outdated)$" <<<"$out"
+
+# pipx and gh list what they found before they fail for another package.
+check_stub pipx '"list --outdated") echo "pycowsay: 0.0.0.1 -> 0.0.0.2"; echo "black: no index" >&2; exit 1 ;;'
+check_stub gh '"extension list") printf "gh stack\tgithub/gh-stack\tv0.1.1\n" ;;
+"extension upgrade --all --dry-run") printf "[stack]: would have upgraded from v0.1.1 to v0.3.0\n[ dash]: HTTP 404\n"; echo "X Failed upgrading extensions" >&2; exit 1 ;;'
+rc=0
+out="$(run_check_cli --only pipx,gh 2>&1)" || rc=$?
+[ "$rc" -eq 1 ]
+grep -q '^  pipx      failed (black: no index)$' <<<"$out"
+grep -q '^              pycowsay 0.0.0.1 -> 0.0.0.2$' <<<"$out"
+grep -q '^  gh        failed (X Failed upgrading extensions)$' <<<"$out"
+grep -q '^              stack v0.1.1 -> v0.3.0$' <<<"$out"
+grep -q '^==> CHECK packages=2 outdated=0 current=0 unknown=0 skip=0 fail=2$' <<<"$out"
+
+# mise: a package manager updates its own copy, and a failed lookup is no answer.
+for case in '\"2026.12.16\"|no|up to date' '\"2026.11.0\"|yes|up to date' "null|yes|can't tell (could not find the newest version of mise)"; do
+	IFS='|' read -r latest available expected <<<"$case"
+	check_stub mise '"outdated --no-header") ;;
+"version --json") echo "{\"version\": \"2026.11.0 linux-x64\", \"latest\": '"$latest"'}" ;;
+doctor) echo "self_update_available: '"$available"'"; exit 1 ;;'
+	out="$(run_check_cli --only mise 2>&1)"
+	grep -Fxq "  mise      ${expected}" <<<"$out"
+done
 
 # npm-check-updates fails without a word when it finds VOLTA_HOME, and gh needs
 # a login. A run skips both, unless --only asks for them.
@@ -4169,6 +4280,30 @@ out="$(run_changes "$SCRIPT" --only mise --no-color 2>&1)"
 diff - <(sed -n '/^Changed/,/^$/p' <<<"$out") <<'EXPECTED'
 Changed (1)
   mise: node 20.18.0 -> 20.18.1
+
+EXPECTED
+# rustup also moves itself, and a toolchain named after a version without a patch.
+# shellcheck disable=SC2016
+write_stub_to_dir "$changes_bin" rustup 'if [ -e "$CHANGES_STATE" ]; then new=1; else new=0; fi
+case "$*" in
+"toolchain list")
+	# A rust-toolchain.toml here names a toolchain, which rustup would install.
+	[ "${RUSTUP_AUTO_INSTALL:-1}" = 0 ] || exit 64
+	printf "stable-x (active, default)\n1.95-x\n1.94.0-x\n"
+	;;
+"run stable-x rustc --version") echo "rustc 1.96.$new (aaa 2026-01-01)" ;;
+"run 1.95-x rustc --version") echo "rustc 1.95.$new (bbb 2026-01-01)" ;;
+"run 1.94.0-x rustc --version") echo "rustc 1.94.0 (ddd 2026-01-01)" ;;
+--help) printf "rustup 1.29.%s (ccc 2026-01-01)\n\nThe Rust toolchain installer\n" "$((new + 3))" ;;
+update) touch "$CHANGES_STATE" ;;
+*) echo "unexpected: $*" >&2; exit 64 ;;
+esac'
+out="$(run_changes "$SCRIPT" --only rustup --no-color 2>&1)"
+diff - <(sed -n '/^Changed/,/^$/p' <<<"$out") <<'EXPECTED'
+Changed (3)
+  rustup: stable-x 1.96.0 (aaa 2026-01-01) -> 1.96.1 (aaa 2026-01-01)
+  rustup: 1.95-x 1.95.0 (bbb 2026-01-01) -> 1.95.1 (bbb 2026-01-01)
+  rustup: rustup 1.29.3 -> 1.29.4
 
 EXPECTED
 out="$(run_changes "$SCRIPT" --only brew --dry-run --no-color 2>&1)"
