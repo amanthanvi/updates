@@ -1118,7 +1118,7 @@ JSON
 				;;
 			pyelftools)
 				cat >"$report" <<JSON
-{"install":[{"download_info":{"url":"https://example.invalid/pyelftools-0.32-py3-none-any.whl"},"metadata":{"name":"pyelftools","version":"0.32"}}]}
+{"install":[{"download_info":{"url":"https://example.invalid/pyelftools-0.32-py3-none-any.whl"},"metadata":{"name":"pyelftools","version":"0.32","requires_dist":["unicorn>=2"]}}]}
 JSON
 				exit 0
 				;;
@@ -1148,7 +1148,7 @@ JSON
 					exit 0
 				fi
 				cat >"$report" <<JSON
-{"install":[{"download_info":{"url":"https://example.invalid/idna-3.11-py3-none-any.whl"},"metadata":{"name":"idna","version":"3.11"}},{"download_info":{"url":"https://example.invalid/pyelftools-0.32-py3-none-any.whl"},"metadata":{"name":"pyelftools","version":"0.32"}}]}
+{"install":[{"download_info":{"url":"https://example.invalid/idna-3.11-py3-none-any.whl"},"metadata":{"name":"idna","version":"3.11"}},{"download_info":{"url":"https://example.invalid/pyelftools-0.32-py3-none-any.whl"},"metadata":{"name":"pyelftools","version":"0.32","requires_dist":["unicorn>=2"]}}]}
 JSON
 					exit 0
 					;;
@@ -1349,6 +1349,17 @@ PYTHONUSERBASE="$python_user_base" PYTHONPATH="${python_system_site}:${python_pa
 rm -r "${python_system_site}/pyelftools-0.20.dist-info"
 grep -q '^WARN: python: skipping idna: pyelftools requires idna<3\.11, planned idna==3\.11$' "$python_copies_stderr"
 grep -q '^python -m pip install -U --user --break-system-packages --only-binary=:all: pyelftools$' "$CALL_LOG"
+
+UPDATES_TEST_CASE
+
+run_test "python guard accepts an installed prerelease that meets a requirement" <<'UPDATES_TEST_CASE'
+setup_python_guard_fixture
+# The new pyelftools requires unicorn>=2. packaging before 26 refuses prereleases
+# here unless it is asked for them.
+printf 'Metadata-Version: 2.1\nName: unicorn\nVersion: 2.1.0rc1\n' >"${python_site}/unicorn-2.1.2.dist-info/METADATA"
+: >"$CALL_LOG"
+PYTHONUSERBASE="$python_user_base" PYTHONPATH="$python_path" "$SCRIPT" --only python --no-emoji >/dev/null 2>&1
+grep -q '^python -m pip install -U --user --break-system-packages --only-binary=:all: idna pyelftools$' "$CALL_LOG"
 
 UPDATES_TEST_CASE
 
