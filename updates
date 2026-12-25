@@ -5307,6 +5307,10 @@ inventory_rustup() {
 		query version rustup run "$toolchain" rustc --version || continue
 		INVENTORY="${INVENTORY}${toolchain}"$'\t'"${version#rustc }"$'\n'
 	done <<<"$toolchains"
+	# The help begins with "rustup 1.29.3 (edbc831ce 2026-11-02)". Unlike it,
+	# rustup --version can install the toolchain that a project asks for.
+	query version rustup --help || return 0
+	INVENTORY="${INVENTORY}$(awk 'NR == 1 { print "rustup\t" $2 }' <<<"$version")"
 }
 
 inventory_gh() {

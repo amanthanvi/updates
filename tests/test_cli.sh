@@ -4007,7 +4007,7 @@ Changed (1)
   mise: node 20.18.0 -> 20.18.1
 
 EXPECTED
-# rustup also moves a toolchain that is named after a version without a patch.
+# rustup also moves itself, and a toolchain named after a version without a patch.
 # shellcheck disable=SC2016
 write_stub_to_dir "$changes_bin" rustup 'if [ -e "$CHANGES_STATE" ]; then new=1; else new=0; fi
 case "$*" in
@@ -4015,14 +4015,16 @@ case "$*" in
 "run stable-x rustc --version") echo "rustc 1.96.$new (aaa 2026-01-01)" ;;
 "run 1.95-x rustc --version") echo "rustc 1.95.$new (bbb 2026-01-01)" ;;
 "run 1.94.0-x rustc --version") echo "rustc 1.94.0 (ddd 2026-01-01)" ;;
+--help) printf "rustup 1.29.%s (ccc 2026-01-01)\n\nThe Rust toolchain installer\n" "$((new + 3))" ;;
 update) touch "$CHANGES_STATE" ;;
 *) echo "unexpected: $*" >&2; exit 64 ;;
 esac'
 out="$(run_changes "$SCRIPT" --only rustup --no-color 2>&1)"
 diff - <(sed -n '/^Changed/,/^$/p' <<<"$out") <<'EXPECTED'
-Changed (2)
+Changed (3)
   rustup: stable-x 1.96.0 (aaa 2026-01-01) -> 1.96.1 (aaa 2026-01-01)
   rustup: 1.95-x 1.95.0 (bbb 2026-01-01) -> 1.95.1 (bbb 2026-01-01)
+  rustup: rustup 1.29.3 -> 1.29.4
 
 EXPECTED
 out="$(run_changes "$SCRIPT" --only brew --dry-run --no-color 2>&1)"
