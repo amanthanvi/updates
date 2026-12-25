@@ -26,7 +26,7 @@ if (-not $IsWindows) {
 Remove-Item Env:CI -ErrorAction SilentlyContinue
 
 $repoRoot = (Resolve-Path (Join-Path $PSScriptRoot '..')).Path
-$currentReleaseVersion = '2.5.0'
+$currentReleaseVersion = '2.6.0'
 $previousReleaseVersion = '2.4.0'
 
 if ($RunCase) {
