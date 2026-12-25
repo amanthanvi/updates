@@ -1612,6 +1612,7 @@ if (Should-RunTest 'native payload self-update applies a verified Windows releas
                 }
                 function Invoke-WebRequest {
                     param([string]$Uri, $Headers, [string]$OutFile, [int]$TimeoutSec)
+                    $script:LastDownload = $OutFile
                     switch ($Uri) {
                         'https://example.invalid/updates-windows.zip' { Copy-Item -LiteralPath $fixture.ZipPath -Destination $OutFile -Force }
                         'https://example.invalid/updates-release.json' { Copy-Item -LiteralPath $fixture.ReleaseManifest -Destination $OutFile -Force }
@@ -1622,11 +1623,21 @@ if (Should-RunTest 'native payload self-update applies a verified Windows releas
                 function Invoke-SelfUpdatedRelaunch {
                     param([string[]]$OriginalArgs)
                     [System.IO.File]::WriteAllText($relaunchArgsPath, ($OriginalArgs -join "`n"))
+                    # Something still reads a download when the temp folder is deleted.
+                    $script:HeldDownload = [System.IO.File]::Open($script:LastDownload, 'Open', 'Read', 'None')
                     return 17
                 }
 
                 Ensure-LogFileReady
-                $script:SelfUpdateResult = Invoke-WindowsSelfUpdate -OriginalArgs @('--self-update', '--no-color')
+                $script:HeldDownload = $null
+                try {
+                    $script:SelfUpdateResult = Invoke-WindowsSelfUpdate -OriginalArgs @('--self-update', '--no-color')
+                } finally {
+                    if ($script:HeldDownload) {
+                        $script:HeldDownload.Dispose()
+                        Remove-TestRoot -Path (Split-Path -Parent $script:LastDownload)
+                    }
+                }
             }
 
             Assert-Equal -Expected $currentReleaseVersion -Actual ((Get-Content -LiteralPath (Join-Path $installRoot 'current.txt') -Raw).Trim()) -Message 'current.txt should advance after a verified self-update'
@@ -2235,6 +2246,46 @@ if (Should-RunTest 'native payload force self-update bypasses fresh cache') {
 
             Assert-FileExists -Path $markerPath -Message '--self-update should bypass a fresh cache and fetch live metadata'
             Assert-Equal -Expected 'fetched' -Actual ((Get-Content -LiteralPath $markerPath -Raw).Trim()) -Message 'live metadata marker mismatch'
+        }
+    }
+}
+
+if (Should-RunTest 'native payload runs its modules when self-update goes wrong') {
+    Invoke-TestCase 'native payload runs its modules when self-update goes wrong' {
+        Invoke-WithTempInstall {
+            param($installRoot)
+            Install-RepoWindowsRuntime -RepoRoot $repoRoot -InstallRoot $installRoot -Version $currentReleaseVersion -WithReceipt
+            $savedEnvironment = @{ LOCALAPPDATA = $env:LOCALAPPDATA; TEMP = $env:TEMP; TMP = $env:TMP }
+            $newer = [pscustomobject]@{
+                tag_name   = 'v99.0.0'
+                draft      = $false
+                prerelease = $false
+                immutable  = $true
+                assets     = @('updates-windows.zip', 'updates-release.json', 'SHA256SUMS' | ForEach-Object { [pscustomobject]@{ name = $_; digest = 'sha256:0'; browser_download_url = 'https://example.invalid/' } })
+            }
+            try {
+                foreach ($case in @(
+                    @{ Name = 'a proxy page'; Fetch = { '<html>blocked</html>' }; Warning = 'updates: self-update failed; continuing.' },
+                    @{ Name = 'an empty answer'; Fetch = { }; Warning = 'updates: self-update failed; continuing.' },
+                    @{ Name = 'no temp drive'; Fetch = { $newer }; Temp = 'Q:\missing'; Warning = 'updates: self-update failed; continuing.' }
+                )) {
+                    & {
+                        . (Resolve-RepoWindowsPayloadSource -RepoRoot $repoRoot)
+                        $script:InstallRoot = $installRoot
+                        $script:EffectiveCliArgs = @('--no-config', '--no-color', '--no-emoji')
+                        $env:LOCALAPPDATA = Join-Path $installRoot $case.Name
+                        if ($case['Temp']) { $env:TEMP = $env:TMP = $case.Temp }
+                        function Test-GitCheckout { return $false }
+                        function Get-LatestReleaseMetadata { & $case.Fetch }
+                        function Invoke-SelectedModules { return 5 }
+                        Assert-Equal -Expected 5 -Actual (Invoke-UpdatesMain) -Message ('the modules should run after {0}' -f $case.Name)
+                        $warnings = @($script:RunWarnings | ForEach-Object Message | Where-Object { $_ -notmatch 'self-update available' })
+                        Assert-Equal -Expected $case.Warning -Actual ($warnings -join '|') -Message ('warnings after {0}' -f $case.Name)
+                    }
+                }
+            } finally {
+                foreach ($name in $savedEnvironment.Keys) { [Environment]::SetEnvironmentVariable($name, $savedEnvironment[$name]) }
+            }
         }
     }
 }

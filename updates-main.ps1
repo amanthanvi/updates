@@ -3242,7 +3242,7 @@ function Invoke-WindowsSelfUpdate {
             # Preserve the original self-update result; never follow or broaden cleanup past the owned staging root.
         }
         if (Test-Path -LiteralPath $tempRoot) {
-            Remove-Item -LiteralPath $tempRoot -Recurse -Force
+            Remove-Item -LiteralPath $tempRoot -Recurse -Force -ErrorAction SilentlyContinue
         }
     }
 }
@@ -3641,7 +3641,13 @@ function Invoke-UpdatesMain {
         if (-not $script:DryRun -and -not (Enter-RunLock)) {
             return 1
         }
-        $selfUpdateResult = Invoke-WindowsSelfUpdate -OriginalArgs $script:EffectiveCliArgs
+        $selfUpdateResult = $null
+        try {
+            $selfUpdateResult = Invoke-WindowsSelfUpdate -OriginalArgs $script:EffectiveCliArgs
+        } catch {
+            Write-DebugLine ('self-update: {0}' -f $_.Exception.Message)
+            Write-WarnLine 'updates: self-update failed; continuing.'
+        }
         if ($selfUpdateResult -and $selfUpdateResult.Relaunched) {
             return [int]$selfUpdateResult.ExitCode
         }
