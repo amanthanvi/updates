@@ -324,7 +324,7 @@ Output is intended to be stable and easy to grep.
 - Warnings and errors go to **stderr** and are prefixed:
   - `WARN: ...`
   - `ERROR: ...`
-- `--log-level warn` (and below) suppress normal output but **MUST NOT** suppress `WARN:`/`ERROR:` messages.
+- `--log-level warn` suppresses normal output but **MUST NOT** suppress `WARN:`/`ERROR:` messages. `--log-level error` also hides `WARN:` messages.
 - Emoji is enabled by default; `--no-emoji` removes emoji.
 - ANSI colors are enabled automatically when output is a TTY; set `NO_COLOR=1` or pass `--no-color` to disable. When `--log-file` is used, colors are disabled in the log file. Human progress and boundary lines are colored only when their own stream (stdout, or stderr under `--json`) is a TTY. On Unix, state-changing command lines are bold and internal check lines are dim.
 
