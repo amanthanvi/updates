@@ -5909,6 +5909,13 @@ exit_cleanup() {
 command_cleanup() {
 	local source="${1:-}" pid path
 	local -a tree=() helpers=() STOPPING=()
+	# The signal can come right after a process started, before its PID was kept.
+	for pid in $(jobs -p); do
+		contains_word "$pid" ${COMMAND_PIDS[@]+"${COMMAND_PIDS[@]}"} || {
+			COMMAND_PIDS+=("$pid")
+			COMMAND_TOOL_PIDS+=("$pid")
+		}
+	done
 	if [ "${#COMMAND_TOOL_PIDS[@]}" -gt 0 ]; then
 		# Look now: once a parent exits, its children no longer point to it.
 		while IFS= read -r pid; do
