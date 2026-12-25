@@ -3187,7 +3187,8 @@ def version_satisfies(version, specifier):
     if not specifier:
         return True
     try:
-        return Version(str(version)) in specifier
+        # The version is chosen already, so a prerelease counts, as in pip check.
+        return specifier.contains(Version(str(version)), prereleases=True)
     except InvalidVersion:
         return False
 
