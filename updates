@@ -986,7 +986,7 @@ command_capture() {
 # Follow a regular file so a detached install-script child cannot hold a
 # logging pipe open after the command we launched has finished.
 command_follow_log() {
-	local log_path="$1" done_path="$2" timer="" line="" finished=0
+	local log_path="$1" done_path="$2" timer="" line="" finished=0 checked="$SECONDS"
 	trap - EXIT
 	trap '[ -z "$timer" ] || { kill "$timer" 2>/dev/null; wait "$timer" 2>/dev/null; }; exit 0' TERM INT
 	exec 7<"$log_path" || return 1
@@ -997,6 +997,11 @@ command_follow_log() {
 		while IFS= read -r -u7 line; do
 			printf '%s\n' "$line" >&2
 			line=""
+			# A tool can print faster than this loop reads, so it may never end.
+			[ "$SECONDS" -eq "$checked" ] || {
+				checked="$SECONDS"
+				process_running "$$" || return 0
+			}
 		done
 		# EOF can occur halfway through a prompt without a trailing newline.
 		[ -z "$line" ] || printf '%s' "$line" >&2
