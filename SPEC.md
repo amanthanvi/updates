@@ -551,7 +551,7 @@ Purpose: upgrade installed Windows packages and applications via Windows Package
 
 Purpose: upgrade global npm packages using `npm-check-updates`.
 
-- Requires: `npm` plus an npm-check-updates adapter that supports `--enginesNode`.
+- Requires: `npm` plus an npm-check-updates adapter that supports `--enginesNode`. In WSL, an npm that belongs to Windows (`npm root -g` prints a Windows path) does not count: the module skips, or fails under `--only`.
 - On macOS/Linux, initializes fnm first when available from `PATH`, `$FNM_DIR`, or `~/.local/share/fnm`, then falls back to sourcing `$NVM_DIR/nvm.sh` or `~/.nvm/nvm.sh` before resolving `npm`, `ncu`, or `npx`.
 - Adapter resolution order is `ncu`, `ncu.cmd`, then `npx npm-check-updates` on Bash and `ncu.cmd`, `ncu`, then `npx npm-check-updates` on native Windows.
   - Direct `ncu` adapters must advertise `--enginesNode`; incapable direct adapters are bypassed in favor of the next candidate.
