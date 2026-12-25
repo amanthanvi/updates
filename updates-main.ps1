@@ -2508,6 +2508,9 @@ function Get-ModuleInventory {
                 $version = Invoke-Query -FilePath $rustup -ArgumentList @('run', $toolchain, 'rustc', '--version')
                 if ($version.ExitCode -eq 0) { $inventory[$toolchain] = $version.Stdout.Trim() -replace '^rustc ', '' }
             }
+            # The help begins with "rustup 1.29.3 (edbc831ce 2026-11-02)". Unlike it,
+            # rustup --version can install a missing toolchain.
+            if ((Invoke-Query -FilePath $rustup -ArgumentList @('--help')).Stdout -match '^rustup (\S+)') { $inventory['rustup'] = $Matches[1] }
             return $inventory
         }
         { $_ -in @('claude', 'codex', 'opencode', 'cursor', 'pi') } {

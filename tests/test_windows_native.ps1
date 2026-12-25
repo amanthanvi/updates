@@ -3190,6 +3190,13 @@ if (Should-RunTest 'native check reads what each tool prints') {
             $script:Replies['gh extension list'] = @(4, '', "To get started with GitHub CLI, please run:  gh auth login`n")
             Assert-Equal -Expected 2 -Actual (Invoke-ModuleCheck -ModuleName 'gh') -Message 'gh without a login is skipped'
 
+            $script:Replies['rustup toolchain list'] = @(0, "stable-x (active, default)`n", '')
+            $script:Replies['rustup run stable-x rustc --version'] = @(0, "rustc 1.99.0 (aaa 2026-01-01)`n", '')
+            $script:Replies['rustup --help'] = @(0, "rustup 1.29.3 (bbb 2026-01-01)`n`nThe Rust toolchain installer`n", '')
+            $script:LogLevelNum = 2
+            Assert-Equal -Expected 'stable-x 1.99.0 (aaa 2026-01-01)|rustup 1.29.3' -Actual (@((Get-ModuleInventory -ModuleName 'rustup').GetEnumerator() | ForEach-Object { '{0} {1}' -f $_.Key, $_.Value }) -join '|') -Message 'rustup should list itself, because rustup update updates it too'
+            $script:LogLevelNum = 0
+
             $script:Replies['pipx list --outdated'] = @(2, '', "usage: pipx`npipx: error: unrecognized arguments: --outdated`n")
             Assert-Equal -Expected 3 -Actual (Invoke-ModuleCheck -ModuleName 'pipx') -Message 'an old pipx cannot tell'
             $script:Replies['rustup check'] = @(1, '', "error: no network`n")
