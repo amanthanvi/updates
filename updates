@@ -40,9 +40,10 @@ LOG_LEVEL="info"
 LOG_LEVEL_NUM=2
 HUMAN_FD=1
 
-BREW_GREEDY=1
+BREW_GREEDY=0
 BREW_CLEANUP=0
-BREW_CASKS=1
+# Cask upgrades change apps, and macOS 26+ asks for permission first.
+BREW_CASKS=0
 BREW_CASKS_EXPLICIT=0
 
 MAS_UPGRADE=0
@@ -652,14 +653,6 @@ platform_list_contains() {
 	*",${needle},"*) return 0 ;;
 	esac
 	return 1
-}
-
-apply_platform_defaults() {
-	# macOS 26+ introduces App Management prompts for app bundle updates (/Applications).
-	# Default to formula upgrades only unless explicitly opted in.
-	if is_macos && [ "$BREW_CASKS_EXPLICIT" -eq 0 ]; then
-		BREW_CASKS=0
-	fi
 }
 
 set_brew_mode() {
@@ -3254,8 +3247,8 @@ module_brew() {
 	log "Homebrew $(emoji "🍺")"
 	ensure_cmd_or_skip brew brew || return $?
 
-	if is_macos && [ "$BREW_CASKS" -eq 0 ] && [ "$BREW_CASKS_EXPLICIT" -eq 0 ] && [ "$BREW_FORMULA_DEFAULT_HINT_EMITTED" -eq 0 ]; then
-		log "Defaulting to brew formula upgrades only on macOS. Enable casks with --brew-mode casks (or --full)."
+	if [ "$BREW_CASKS" -eq 0 ] && [ "$BREW_CASKS_EXPLICIT" -eq 0 ] && [ "$BREW_FORMULA_DEFAULT_HINT_EMITTED" -eq 0 ]; then
+		log "Defaulting to brew formula upgrades only. Enable casks with --brew-mode casks (or --full)."
 		BREW_FORMULA_DEFAULT_HINT_EMITTED=1
 	fi
 
@@ -5872,7 +5865,6 @@ main() {
 	exec 4>&"$HUMAN_FD" 5>&1 6>&2
 	init_platform_cache
 	init_colors
-	apply_platform_defaults
 
 	require_supported_platform
 	validate_only_modules_supported

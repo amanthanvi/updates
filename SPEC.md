@@ -146,7 +146,7 @@ Configuration:
 Brew:
 
 - `--brew-mode <mode>`: Homebrew upgrade scope. Modes:
-  - `formula` (default on macOS): upgrade formulae only.
+  - `formula` (default): upgrade formulae only.
   - `casks`: upgrade formulae + casks.
   - `greedy`: upgrade formulae + casks (greedy).
 - `--brew-cleanup` / `--no-brew-cleanup`: run `brew cleanup` after upgrade (default disabled, also with `--full`). Homebrew itself cleans up each formula it upgrades and everything every 30 days, unless `HOMEBREW_NO_INSTALL_CLEANUP` is set.
@@ -187,11 +187,9 @@ If you previously used `--brew-casks --no-brew-greedy`, the equivalent is `--bre
 
 | Mode      | `brew update` | `brew upgrade` args                     | Notes                                          |
 | --------- | :-----------: | --------------------------------------- | ---------------------------------------------- |
-| `formula` |      Yes      | `--formula`                             | Default on macOS. Safe; no app bundle changes. |
+| `formula` |      Yes      | `--formula`                             | Default. Safe; no app bundle changes.          |
 | `casks`   |      Yes      | _(no flag — upgrades formulae + casks)_ | Includes cask upgrades.                        |
 | `greedy`  |      Yes      | `--greedy`                              | Includes greedy cask upgrades.                 |
-
-On non-macOS platforms, the default is `formula` (casks are irrelevant on Linux).
 
 `--full` sets `--brew-mode greedy` (among other things).
 
@@ -398,7 +396,7 @@ If `UPDATES_SELF_UPDATE_REPO` is set, the CLI **MUST** print an error and exit `
 - Each module has a canonical public name; the Unix implementation uses Bash functions named `module_<name>()`, while the native Windows implementation uses PowerShell functions with the same public module names.
 - Modules are run sequentially in a fixed order.
 - Some modules are **opt-in** in default runs for safety (`mas`, `macos`).
-- On macOS, `--brew-mode` defaults to `formula` (safe).
+- `--brew-mode` defaults to `formula` (safe).
 - Modules are command-driven and auto-detected.
 - Unsupported modules auto-skip in default runs; `--only <module>` against an unsupported module **MUST** exit `2`.
 

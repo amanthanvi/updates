@@ -625,7 +625,7 @@ if echo "$out" | grep -q 'Homebrew'; then
 	echo "Expected module info logs to be suppressed at --log-level warn" >&2
 	exit 1
 fi
-if grep -q 'Defaulting to brew formula upgrades only on macOS' "$warn_stderr"; then
+if grep -q 'Defaulting to brew formula upgrades only' "$warn_stderr"; then
 	echo "Expected brew default reminder to be info-level, not warn-level" >&2
 	exit 1
 fi
@@ -736,8 +736,8 @@ if echo "$json_out" | grep -q '^==>'; then
 	exit 1
 fi
 grep -q '^==> brew START$' "$json_stderr"
-grep -q '^Defaulting to brew formula upgrades only on macOS\. Enable casks with --brew-mode casks (or --full)\.$' "$json_stderr"
-if grep -q '^WARN: Defaulting to brew formula upgrades only on macOS' "$json_stderr"; then
+grep -q '^Defaulting to brew formula upgrades only\. Enable casks with --brew-mode casks (or --full)\.$' "$json_stderr"
+if grep -q '^WARN: Defaulting to brew formula upgrades only' "$json_stderr"; then
 	echo "Expected brew default reminder to be logged without WARN prefix" >&2
 	exit 1
 fi
@@ -848,6 +848,25 @@ if echo "$out" | grep -q '^==> macos START$'; then
 	echo "Expected macos module to be disabled by default" >&2
 	exit 1
 fi
+
+UPDATES_TEST_CASE
+
+run_test "Linux upgrades Homebrew formulae only by default" <<'UPDATES_TEST_CASE'
+brew_linux_bin="${tmp_dir}/brew-linux-bin"
+mkdir -p "$brew_linux_bin"
+write_stub_to_dir "$brew_linux_bin" uname 'echo Linux'
+# shellcheck disable=SC2016
+write_stub_to_dir "$brew_linux_bin" brew 'echo "brew $*" >>"$CALL_LOG"'
+for args in '' '--brew-mode casks' '--check'; do
+	: >"$CALL_LOG"
+	# shellcheck disable=SC2086
+	PATH="${brew_linux_bin}:${BASE_PATH}" "$SCRIPT" --only brew $args --no-emoji --no-color >/dev/null 2>&1
+	case "$args" in
+	'') grep -q '^brew upgrade --formula$' "$CALL_LOG" ;;
+	--check) grep -q '^brew outdated --verbose --formula$' "$CALL_LOG" ;;
+	*) grep -q '^brew upgrade$' "$CALL_LOG" ;;
+	esac
+done
 
 UPDATES_TEST_CASE
 
