@@ -3902,6 +3902,23 @@ node_require_ncu() {
 	return 2
 }
 
+# npm link ties a global package to a checkout someone works in, and installing a
+# release would replace that link. Drop such packages from the
+# "<package>\t<version>" lines in the variable <list>.
+node_drop_linked() {
+	local list="$1" root="" name version unlinked=""
+	[ -n "${!list}" ] || return 0
+	command_capture root "node: locating global packages" npm root -g 2>/dev/null && [ -n "$root" ] || return 0
+	while IFS=$'\t' read -r name version; do
+		if [ -L "${root}/${name}" ]; then
+			[ "$CHECK" -eq 1 ] || log "node: leaving ${name} alone, because npm link ties it to a local folder."
+			continue
+		fi
+		unlinked="${unlinked}${name}"$'\t'"${version}"$'\n'
+	done <<<"${!list}"
+	printf -v "$list" '%s' "$unlinked"
+}
+
 module_node() {
 	log "npm globals $(emoji "📦")"
 	node_require_ncu || return $?
@@ -3930,6 +3947,7 @@ module_node() {
 		err "node: failed to parse ncu JSON output"
 		return 1
 	fi
+	node_drop_linked pairs
 
 	local -a packages=()
 	local name ver
@@ -5000,6 +5018,7 @@ check_node() {
 		CHECK_NOTE="could not parse the npm-check-updates output"
 		return 1
 	fi
+	node_drop_linked pairs
 	inventory_node || INVENTORY=""
 	check_add "$(awk -F '\t' '
 		NR == FNR { version[$1] = $2; next }

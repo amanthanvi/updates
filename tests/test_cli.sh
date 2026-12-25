@@ -2614,6 +2614,34 @@ grep -q '^ncu -g --enginesNode --jsonUpgraded --packageManager npm$' "$CALL_LOG"
 
 UPDATES_TEST_CASE
 
+run_test "node leaves packages alone that npm link ties to a checkout" <<'UPDATES_TEST_CASE'
+npm_link_root="${tmp_dir}/npm-link-root"
+mkdir -p "${npm_link_root}/@scope" "${npm_link_root}/plain" "${tmp_dir}/checkout"
+ln -s "${tmp_dir}/checkout" "${npm_link_root}/@scope/linked"
+write_ncu_stub '{"@scope/linked":"2.0.0","plain":"1.1.0"}'
+# shellcheck disable=SC2016
+write_stub npm '
+echo "npm $*" >>"$CALL_LOG"
+[ "$*" != "root -g" ] || echo "$NPM_LINK_ROOT"
+'
+export NPM_LINK_ROOT="$npm_link_root"
+: >"$CALL_LOG"
+out="$("$SCRIPT" --only node --no-emoji --no-color 2>/dev/null)"
+grep -q '^npm install -g -- plain@1.1.0$' "$CALL_LOG"
+if grep -q '^npm install .*linked' "$CALL_LOG"; then
+	echo "Expected the linked package not to be replaced" >&2
+	exit 1
+fi
+grep -q '^node: leaving @scope/linked alone, because npm link ties it to a local folder\.$' <<<"$out"
+rc=0
+out="$("$SCRIPT" --check --only node --no-color 2>/dev/null)" || rc=$?
+unset NPM_LINK_ROOT
+[ "$rc" -eq 3 ]
+grep -q '^  node      1 outdated$' <<<"$out"
+grep -q '^              plain 1.1.0$' <<<"$out"
+
+UPDATES_TEST_CASE
+
 run_test "node rejects an engine-incompatible candidate returned by ncu" <<'UPDATES_TEST_CASE'
 write_ncu_stub '{"npm":"12.0.1","example-cli":"2.0.0"}'
 # shellcheck disable=SC2016
@@ -2891,7 +2919,7 @@ EOF
 write_stub npm '
 echo "npm $*" >>"$CALL_LOG"
 case " $* " in
-*" --dry-run "* | *" ls "*) exit 0 ;;
+*" --dry-run "* | *" ls "* | *" root "*) exit 0 ;;
 esac
 count=0
 if [ -s "$NPM_RETRY_COUNT_FILE" ]; then
