@@ -2178,8 +2178,7 @@ function Get-CheckBun {
     $bun = Resolve-ApplicationCommand @('bun.exe', 'bun.cmd', 'bun')
     if (-not $bun) { return (Resolve-MissingDependency -ModuleName 'bun' -Detail 'bun not found.') }
     $result = Invoke-Query -FilePath $bun -ArgumentList @('outdated', '-g')
-    if ($result.ExitCode -ne 0) {
-        if ($result.Stderr -match 'missing package\.json|MissingPackageJSON') { return 0 }
+    if ($result.ExitCode -ne 0 -and $result.Stderr -notmatch 'missing package\.json|MissingPackageJSON') {
         return (Set-CheckFailure -Result $result)
     }
     # "| Package | Current | Update | Latest |"; bun update -g installs Update.
@@ -2188,6 +2187,10 @@ function Get-CheckBun {
         if ($cells.Count -ge 6 -and $cells[1] -and $cells[1] -ne 'Package' -and $cells[1] -notmatch '^-+$' -and $cells[2] -ne $cells[3]) {
             Add-CheckRow -Package ($cells[1] -split ' ')[0] -From $cells[2] -To $cells[3]
         }
+    }
+    if (Test-BunStandaloneInstall -BunPath $bun) {
+        $script:CheckNote = 'bun cannot check for its own update'
+        if ($script:CheckRows.Count -eq 0) { return 3 }
     }
     return 0
 }

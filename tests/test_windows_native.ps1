@@ -3048,6 +3048,15 @@ if (Should-RunTest 'native check reads what each tool prints') {
             }
             Assert-Equal -Expected 'pip could not read its package index: connection error: no route' -Actual $script:CheckNote -Message 'an unreachable index should be explained'
 
+            function Test-BunStandaloneInstall { return $true }
+            $script:CheckRows.Clear()
+            $script:CheckNote = ''
+            Assert-Equal -Expected 0 -Actual (Invoke-ModuleCheck -ModuleName 'bun') -Message 'outdated Bun packages should still be listed'
+            Assert-Equal -Expected 'bun cannot check for its own update' -Actual $script:CheckNote -Message 'the check should say that a run would also upgrade Bun itself'
+            $script:Replies['bun outdated -g'] = @(1, '', 'error: missing package.json, nothing outdated')
+            $script:CheckRows.Clear()
+            Assert-Equal -Expected 3 -Actual (Invoke-ModuleCheck -ModuleName 'bun') -Message 'a standalone Bun must not look up to date'
+
             $script:Replies['uv self update --dry-run'] = @(2, '', "error: uv was installed through an external package manager and cannot update itself.`n")
             Assert-Equal -Expected 0 -Actual (Invoke-ModuleCheck -ModuleName 'uv') -Message 'a uv that a package manager owns is not a failure'
             $script:Replies['uv self update --dry-run'] = @(2, '', "error: no network`n")
