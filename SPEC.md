@@ -1,4 +1,4 @@
-# updates — Specification (v2.5.0)
+# updates — Specification (v2.6.0)
 
 This document is the **source of truth** for how the `updates` CLI behaves: flags, output, exit codes, module contracts, configuration, and release invariants.
 
@@ -6,11 +6,11 @@ If anything here disagrees with other docs, update the other docs (or this spec)
 
 ## 0) Metadata
 
-- **Title:** updates v2.5.0 specification
+- **Title:** updates v2.6.0 specification
 - **Owner (DRI):** Aman Thanvi (@amanthanvi)
 - **Status:** Released
-- **Last updated:** 2026-12-23
-- **Release date:** 2026-12-23
+- **Last updated:** 2026-12-25
+- **Release date:** 2026-12-25
 - **Links:** [Repository](https://github.com/amanthanvi/updates)
 
 ## 1) Executive Summary
@@ -1007,8 +1007,8 @@ The Unix `updates` script exceeds the project's 500-line guideline. This is an i
 | 2026-12-23 | `claude` follows the user's channel; `CLAUDE_CHANNEL` overrides (v2.3.1) | Keep `claude install latest` | Respects a deliberate `stable` choice and package-manager installs | Reverses the v2.2.1 default; one config key restores it |
 | 2026-12-23 | `skills` updates global skills through an installed CLI only (v2.3.1) | Keep project scope and the `npx` fallback on | A machine-wide run should not edit the current project or download a tool nobody installed | `SKILLS_PROJECT=1` and `SKILLS_NPX=1` restore both |
 | 2026-12-23 | Self-update keeps using `sudo` for system-wide installs (v2.3.1) | Warn and ask for a manual update | The tool exists to remove manual update steps | The new copy is tested before it replaces the old one |
-| 2026-12-24 | Self-update uses `sudo` only with `--self-update` (reverses the v2.3.1 decision) | Keep using `sudo` on every run | An unexplained password prompt is alarming, and with cached credentials a root-owned file was replaced without asking | System-wide copies no longer update on ordinary runs; those say what to do |
-| 2026-12-24 | `--only python` upgrades the active virtual environment (narrows the v2.3.1 skip) | Skip under `--only` too | Naming the module is an explicit request, and the warning names the environment | Default runs still never touch a project |
+| 2026-12-24 | Self-update uses `sudo` only with `--self-update` (v2.6.0, reverses the v2.3.1 decision) | Keep using `sudo` on every run | An unexplained password prompt is alarming, and with cached credentials a root-owned file was replaced without asking | System-wide copies no longer update on ordinary runs; those say what to do |
+| 2026-12-24 | `--only python` upgrades the active virtual environment (v2.6.0, narrows the v2.3.1 skip) | Skip under `--only` too | Naming the module is an explicit request, and the warning names the environment | Default runs still never touch a project |
 | 2026-12-23 | `brew cleanup` is off by default (v2.5.0)                         | Keep it on                           | It took seconds on every run, and Homebrew already cleans up what it upgrades | Old downloads can stay until Homebrew's own 30-day cleanup; `BREW_CLEANUP=1` in `~/.updatesrc` restores it |
 
 ## 18) Assumptions, Open Questions, Risks
