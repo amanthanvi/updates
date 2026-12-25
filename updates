@@ -1576,14 +1576,13 @@ self_update_resolve_self_path() {
 }
 
 self_update_is_git_checkout() {
-	local self_path="$1"
-	if ! cmd_exists git; then
-		return 1
-	fi
-
 	local dir=""
-	dir="$(cd "$(dirname "$self_path")" && pwd)"
-	git -C "$dir" rev-parse --is-inside-work-tree >/dev/null 2>&1
+	dir="$(cd "$(dirname "$1")" && pwd -P)"
+	# Not with git: it can be missing, or refuse a checkout another user owns.
+	while [ ! -e "$dir/.git" ]; do
+		[ -n "$dir" ] || return 1
+		dir="${dir%/*}"
+	done
 }
 
 self_update_latest_release_json_github() {

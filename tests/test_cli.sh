@@ -4153,6 +4153,20 @@ grep -q '^brew update$' "$CALL_LOG"
 
 UPDATES_TEST_CASE
 
+run_test "Unix self-update leaves a git checkout alone when git cannot read it" <<'UPDATES_TEST_CASE'
+setup_self_update_case checkout
+"$SYSTEM_GIT" init -q "${su_dir}/install"
+# As when git is missing, or refuses a checkout that another user owns.
+write_stub_to_dir "${su_dir}/bin" git 'exit 128'
+# A linked folder, such as a ~/bin that points into a dotfiles checkout.
+ln -s "${su_dir}/install" "${su_dir}/link"
+"${su_env[@]}" "${su_dir}/link/updates" --only brew --no-color >/dev/null 2>&1
+[ "$("$su_script" --version)" = "$SELF_UPDATE_CURRENT_TEST_VERSION" ]
+out="$("${su_env[@]}" "${su_dir}/link/updates" --doctor --no-color)"
+grep -q '^WARN  self_update_path     git checkout detected' <<<"$out"
+
+UPDATES_TEST_CASE
+
 run_test "a self-updated run keeps and releases its lock" <<'UPDATES_TEST_CASE'
 setup_self_update_case lock
 # shellcheck disable=SC2016
