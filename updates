@@ -5068,7 +5068,7 @@ check_mise() {
 
 check_go() {
 	ensure_cmd_or_skip go go || return $?
-	local installed="" newest="" listed=""
+	local installed="" newest="" listed="" missing=""
 	listed=" $(normalize_module_list "$GO_BINARIES") "
 	if ! installed="$(go_installed_binaries)"; then
 		module_unavailable go "go env failed"
@@ -5096,12 +5096,13 @@ check_go() {
 	# shellcheck disable=SC2034 # tags only separates the last field
 	while read -r name package module version tags; do
 		latest="$(awk -v module="$module" '$1 == module { print $2; exit }' <<<"$newest")"
-		if [ -z "$latest" ]; then
-			CHECK_NOTE="could not find the newest version of ${module}"
-			return 1
-		fi
+		[ -n "$latest" ] || missing="${missing}${missing:+, }${name}"
 		! go_version_is_newer "$version" "$latest" || check_add "$name"$'\t'"$version"$'\t'"$latest"
 	done <<<"$installed"
+	[ -z "$missing" ] || {
+		CHECK_NOTE="could not find the newest version of ${missing}"
+		return 1
+	}
 }
 
 check_macos() {

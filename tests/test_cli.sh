@@ -1740,7 +1740,8 @@ grep -q '^ERROR: go: could not find the latest version of example.com/ahead$' <<
 rc=0
 out="$(go_detect --check)" || rc=$?
 [ "$rc" -eq 1 ]
-grep -q '^  go        failed (could not find the newest version of example.com/ahead)$' <<<"$out"
+grep -q '^  go        failed (could not find the newest version of ahead)$' <<<"$out"
+grep -q '^              major v2.0.0 -> v2.1.0$' <<<"$out"
 # A go that cannot run is not the same as having no binaries.
 for option in --dry-run --check; do
 	rc=0
