@@ -3509,7 +3509,10 @@ function Write-RetryHint {
         Write-HumanLine 'Stopped at the first failure (--strict).'
     }
     if ($script:Retryable.Count -gt 0) {
-        Write-HumanLine ('Retry just the failures: re-run the same command with --only {0}' -f ($script:Retryable -join ','))
+        # --require cannot name a module that --only leaves out.
+        $leftOut = @($script:RequiredModules | Where-Object { $script:Retryable -notcontains $_ })
+        $without = if ($leftOut.Count -gt 0) { ' and without --require' } else { '' }
+        Write-HumanLine ('Retry just the failures: re-run the same command with --only {0}{1}' -f ($script:Retryable -join ','), $without)
     }
 }
 

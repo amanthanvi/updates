@@ -5677,8 +5677,13 @@ print_retry_hint() {
 	[ "$LOG_LEVEL_NUM" -ge 1 ] || return 0
 	[ "$STRICT_STOPPED" -eq 0 ] || print "Stopped at the first failure (--strict)."
 	[ -n "$retry_csv" ] || return 0
+	# --require cannot name a module that --only leaves out.
+	local m without=""
+	for m in ${required_modules[@]+"${required_modules[@]}"}; do
+		contains_word "$m" "${retryable[@]}" || without=" and without --require"
+	done
 	# Plain instruction; exact replay of the invocation isn't reliable.
-	print "Retry just the failures: re-run the same command with --only ${retry_csv}"
+	print "Retry just the failures: re-run the same command with --only ${retry_csv}${without}"
 }
 
 run_selected_modules() {
