@@ -20,6 +20,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 - `python` leaves packages installed with `pip install -e` alone. Upgrading one, or another package that needs a newer version of it, replaced your checkout with the published release. This needs pip 10 or later.
 - `--non-interactive` no longer lets `skills` install updates with critical security findings. It passed `--yes`, which approves them; such an update now fails the module. The same applies to every run on native Windows, where the question would stay hidden.
 - `node` always looks at npm's own packages. When npm-check-updates was installed with Bun or pnpm, it listed that manager's packages, so `updates` installed them into npm and missed npm's own updates.
+- On macOS and Linux, a run that is killed outright, for example with `kill -9`, no longer leaves its helper processes behind. One kept printing `still running` messages and another kept reading a log file, both forever.
 
 ## [2.5.0] - 2026-12-23
 
