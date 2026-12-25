@@ -187,9 +187,10 @@ COMMAND_REASON=""
 COMMAND_QUIET=0
 GIT_REPOS=()
 # Filled by git_look_and_fetch for each of GIT_REPOS: ok, skip, fail, or fetched,
-# and why it cannot be pulled.
+# why it cannot be pulled, and what a successful fetch printed.
 GIT_STATES=()
 GIT_MESSAGES=()
+GIT_FETCH_OUTPUT=()
 PYTHON_USE_USER=0
 PYTHON_VENV=""
 # Filled by check_<module>: "<package>\t<installed>\t<newest>" rows, a remark.
@@ -3516,24 +3517,29 @@ run_git_pull() {
 # would have to ask for something, leaves the repo ok: fetch it again in the
 # foreground. A single repo is left to that at once.
 git_look_and_fetch() {
-	local limit=4 i next oldest ssh
+	local limit=4 i next oldest ssh log_dir=""
 	local -a fetch=() pids=()
 	GIT_STATES=()
 	GIT_MESSAGES=()
+	GIT_FETCH_OUTPUT=()
 	for i in "${!GIT_REPOS[@]}"; do
 		git_repo_preflight "${GIT_REPOS[$i]}"
 		GIT_STATES[i]="$COMMAND_OUTCOME_STATUS"
 		GIT_MESSAGES[i]="$COMMAND_OUTCOME_MESSAGE"
 		[ "$COMMAND_OUTCOME_STATUS" != ok ] || fetch+=("$i")
 	done
-	[ "${#fetch[@]}" -gt 1 ] || return 0
+	[ "$DRY_RUN" -eq 0 ] && [ "${#fetch[@]}" -gt 1 ] && command_temp_dir log_dir || return 0
+	[ "$COMMAND_QUIET" -eq 1 ] || command_progress "$CURRENT_MODULE: fetching ${#fetch[@]} repos"
 	for ((next = 0; next < ${#fetch[@]} + limit; next++)); do
 		# Bash 3.2 cannot wait for whichever ends first, so wait for the oldest.
 		# If it hangs, the "still running" message names it.
 		oldest=$((next - limit))
 		if [ "$oldest" -ge 0 ]; then
 			i="${fetch[$oldest]}"
-			! command_wait "${pids[$oldest]}" "$CURRENT_MODULE: git -C ${GIT_REPOS[$i]} fetch" || GIT_STATES[i]=fetched
+			if command_wait "${pids[$oldest]}" "$CURRENT_MODULE: git -C ${GIT_REPOS[$i]} fetch"; then
+				GIT_STATES[i]=fetched
+				GIT_FETCH_OUTPUT[i]="$(cat "$log_dir/$i")"
+			fi
 		fi
 		[ "$next" -lt "${#fetch[@]}" ] || continue
 		i="${fetch[$next]}"
@@ -3546,11 +3552,34 @@ git_look_and_fetch() {
 		*) ssh=false ;;
 		esac
 		GIT_SSH_COMMAND="$ssh" git_without_prompts git_with_maintenance exec_interruptible \
-			git -C "${GIT_REPOS[$i]}" fetch </dev/null >/dev/null 2>&1 3<&- 4>&- 5>&- 6>&- 8>&- &
+			git -C "${GIT_REPOS[$i]}" fetch </dev/null >"$log_dir/$i" 2>&1 3<&- 4>&- 5>&- 6>&- 8>&- &
 		pids+=("$!")
 		COMMAND_TOOL_PIDS+=("$!")
 		COMMAND_PIDS+=("$!")
 	done
+	command_remove_temp "$log_dir"
+}
+
+# Print the lines of the last fetch that are for a pull to merge:
+# "<commit>\t\tbranch 'main' of <remote>". The others say "not-for-merge".
+git_fetched_to_merge() {
+	(cd "$1" && grep $'\t\t' "$(git rev-parse --git-path FETCH_HEAD)") 2>/dev/null
+}
+
+# git_nothing_to_pull <repo> <changed>: whether the fetch left nothing for a pull
+# to do, because HEAD, the upstream, and the one branch to merge are the same
+# commit. The rest is for a real pull: it also reports several upstream branches,
+# or one that is gone from the remote, and it can update submodules.
+git_nothing_to_pull() {
+	local repo="$1" changed="$2" merge="" refs="" remote
+	[ ! -e "${repo}/.gitmodules" ] || return 1
+	merge="$(git_fetched_to_merge "$repo")"
+	# A remote that is one of these repos can have changed after the fetch.
+	remote="${merge##* of }"
+	[ "$changed" -eq 0 ] || ! contains_word "${remote%/}" "${GIT_REPOS[@]}" || return 1
+	merge="$(cut -f 1 <<<"$merge")"
+	refs="$(git -C "$repo" rev-parse HEAD '@{upstream}' 2>/dev/null)"
+	[ -n "$merge" ] && [ "$refs" = "${merge}"$'\n'"${merge}" ]
 }
 
 # Run the repo's post-pull script with live output. On failure, set
@@ -3585,14 +3614,22 @@ no_eligible_repos() {
 }
 
 git_sync_repositories() {
-	local run_post_pull="$1"
-	shift
-
-	local eligible=0
-	local failed=0
-	local repo
-	for repo in "$@"; do
-		git_repo_preflight "$repo"
+	local run_post_pull="$1" i repo before after eligible=0 failed=0
+	# 1 once something ran that can have changed a later repo.
+	local changed=0
+	git_look_and_fetch
+	for i in "${!GIT_REPOS[@]}"; do
+		repo="${GIT_REPOS[$i]}"
+		command_outcome_set "${GIT_STATES[$i]}" "" "${GIT_MESSAGES[$i]}"
+		if [ "$changed" -eq 1 ]; then
+			git_repo_preflight "$repo"
+			# What only the fetch brought to light is for the pull to report:
+			# diverged history, or an upstream that is gone from the remote.
+			case "${GIT_STATES[$i]} ${COMMAND_OUTCOME_REASON}" in
+			'fetched diverged') command_outcome_set ok ;;
+			'fetched missing-upstream') [ -n "$(git_fetched_to_merge "$repo")" ] || command_outcome_set ok ;;
+			esac
+		fi
 		case "$COMMAND_OUTCOME_STATUS" in
 		skip)
 			warn "$COMMAND_OUTCOME_MESSAGE"
@@ -3615,19 +3652,26 @@ git_sync_repositories() {
 		fi
 
 		log "Updating: ${repo}"
-		local before="" after=""
-		query before git -C "$repo" rev-parse --short HEAD || before=""
-		if ! run_git_pull "$repo"; then
-			command_outcome_set fail pull-failed "git: ${repo}: pull --ff-only failed${COMMAND_REASON:+: ${COMMAND_REASON}}"
-			err "$COMMAND_OUTCOME_MESSAGE"
-			failed=1
-			continue
+		[ -z "${GIT_FETCH_OUTPUT[$i]:-}" ] || printf '%s\n' "${GIT_FETCH_OUTPUT[$i]}" >&2
+		if [ "${GIT_STATES[$i]}" = fetched ] && git_nothing_to_pull "$repo" "$changed"; then
+			# What the pull would print, at every log level.
+			print "Already up to date."
+		else
+			query before git -C "$repo" rev-parse --short HEAD || before=""
+			if ! run_git_pull "$repo"; then
+				command_outcome_set fail pull-failed "git: ${repo}: pull --ff-only failed${COMMAND_REASON:+: ${COMMAND_REASON}}"
+				err "$COMMAND_OUTCOME_MESSAGE"
+				failed=1
+				continue
+			fi
+			query after git -C "$repo" rev-parse --short HEAD || after=""
+			[ "$before" = "$after" ] || changed=1
+			[ -z "$before" ] || [ -z "$after" ] || [ "$before" = "$after" ] || record_change "${repo##*/}" "$before" "$after"
 		fi
-		query after git -C "$repo" rev-parse --short HEAD || after=""
-		[ -z "$before" ] || [ -z "$after" ] || [ "$before" = "$after" ] || record_change "${repo##*/}" "$before" "$after"
 
 		if [ "$run_post_pull" -eq 1 ] && [ -x "${repo}/scripts/update.sh" ]; then
 			log "Running post-pull: ./scripts/update.sh"
+			changed=1
 			if ! run_git_post_pull "$repo"; then
 				command_outcome_set fail post-pull-failed "repos: post-pull action failed: ${repo}/scripts/update.sh${GIT_POST_PULL_DETAIL:+ ${GIT_POST_PULL_DETAIL}}"
 				err "$COMMAND_OUTCOME_MESSAGE"
@@ -3640,7 +3684,7 @@ git_sync_repositories() {
 		return 1
 	fi
 	if [ "$eligible" -eq 0 ]; then
-		no_eligible_repos "$#"
+		no_eligible_repos "${#GIT_REPOS[@]}"
 		return 2
 	fi
 	return 0
@@ -3695,7 +3739,7 @@ find_shell_repos() {
 module_shell() {
 	log "Shell customization $(emoji "🐚")"
 	find_shell_repos || return $?
-	git_sync_repositories 0 "${GIT_REPOS[@]}"
+	git_sync_repositories 0
 }
 
 # Put the repos that match REPOS_PATTERNS in GIT_REPOS.
@@ -3755,7 +3799,7 @@ module_repos() {
 		run_scripts=0
 		[ -n "$REPOS_PATTERNS" ] || run_scripts=1
 	fi
-	git_sync_repositories "$run_scripts" "${GIT_REPOS[@]}"
+	git_sync_repositories "$run_scripts"
 }
 
 linux_package_manager() {

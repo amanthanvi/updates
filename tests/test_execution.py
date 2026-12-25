@@ -8,6 +8,7 @@ import json
 import os
 from pathlib import Path
 import pty
+import re
 import select
 import shutil
 import signal
@@ -134,6 +135,17 @@ elif name in ('python', 'python3'):
 else:
     sys.exit(5)
 '''
+
+
+class RequirePassword(http.server.BaseHTTPRequestHandler):
+    def do_GET(self):
+        self.send_response(401)
+        self.send_header('WWW-Authenticate', 'Basic realm="test"')
+        self.send_header('Content-Length', '0')
+        self.end_headers()
+
+    def log_message(self, *args):
+        pass
 
 
 class ExecutionTests(unittest.TestCase):
@@ -639,10 +651,11 @@ class ExecutionTests(unittest.TestCase):
         """Make these repos' remotes log each fetch, and answer once the file
         "release" exists. One in "hang.<name>" never answers."""
         server = self.root / 'upload-pack'
+        # The one that waits is a worker of the server: Git stops the server itself.
         server.write_text('#!/bin/sh\nname=$(basename "$1" .git)\n'
-                          'echo "start $name $$" >>"$PROBE_DIR/fetches"\n'
-                          'while [ ! -e "$PROBE_DIR/release" ] || [ -e "$PROBE_DIR/hang.$name" ]; do\n'
-                          '  /bin/sleep .02\ndone\n'
+                          '/bin/sh -c \'echo "start $1 $$" >>"$PROBE_DIR/fetches"\n'
+                          'while [ ! -e "$PROBE_DIR/release" ] || [ -e "$PROBE_DIR/hang.$1" ]; do\n'
+                          '  /bin/sleep .02\ndone\' sh "$name"\n'
                           'git-upload-pack "$@"; status=$?\n'
                           'echo "end $name $$" >>"$PROBE_DIR/fetches"\nexit $status\n')
         server.chmod(0o755)
@@ -686,8 +699,8 @@ class ExecutionTests(unittest.TestCase):
         self.assertRegex(result['message'], r"^aman-c-setup: .*c\.git' does not appear to be a git repository$")
         self.assert_nothing_left()
 
-    def test_check_of_worktrees_that_share_refs(self):
-        # Both fetches update the same refs, so one can fail on the other's lock.
+    def test_repos_that_share_refs(self):
+        # Their fetches update the same refs, so one can fail on another's lock.
         self.make_repos('main')
         self.git('push', '-q', 'origin', 'main:side', cwd=self.repo('main'))
         self.git('worktree', 'add', '-q', '-b', 'side', str(self.repo('side')), 'origin/side', cwd=self.repo('main'))
@@ -696,18 +709,28 @@ class ExecutionTests(unittest.TestCase):
             self.git('--git-dir', str(self.root / 'main.git'), 'branch', '-f', 'side', 'main')
             self.assertEqual(self.run_updates('repos', '--check'), 3, self.output('stdout') + self.output('stderr'))
             self.assertIn('2 outdated', self.output('stdout'))
+        self.repo('again').symlink_to(self.repo('main'))
+        for _ in range(3):
+            self.commit('main')
+            self.git('--git-dir', str(self.root / 'main.git'), 'branch', '-f', 'side', 'main')
+            self.assertEqual(self.run_updates('repos', '-n'), 0, self.output('stdout') + self.output('stderr'))
+            newest = self.git('--git-dir', str(self.root / 'main.git'), 'rev-parse', 'main')
+            for name in ('main', 'side', 'again'):
+                self.assertEqual(self.git('rev-parse', 'HEAD', cwd=self.repo(name)), newest)
 
     def test_interrupted_fetches_leave_nothing_running(self):
         names = ['a', 'b', 'c', 'd', 'e']
         self.make_repos(*names)
         self.slow_remotes(*names)
-        for how in ('Ctrl+C', signal.SIGINT, signal.SIGTERM, 'SIGTERM, ignoring SIGINT'):
+        for how in ('Ctrl+C', 'Ctrl+C in an update', signal.SIGINT, signal.SIGTERM, 'SIGTERM, ignoring SIGINT'):
             with self.subTest(how=how):
-                (self.root / 'fetches').unlink(missing_ok=True)
+                for name in ('fetches', 'status'):
+                    (self.root / name).unlink(missing_ok=True)
                 ready = lambda: len(self.fetches()) == 4
-                if how == 'Ctrl+C':
+                if how in ('Ctrl+C', 'Ctrl+C in an update'):
                     master, slave = pty.openpty()
-                    process = self.start('git', 'repos', ('--check',), tty=slave, controlling=True)
+                    process = self.start('git', 'repos', ('--check',) if how == 'Ctrl+C' else (), tty=slave,
+                                         controlling=True)
                     os.close(slave)
                     self.until(ready)
                     os.write(master, b'\x03')
@@ -734,6 +757,211 @@ class ExecutionTests(unittest.TestCase):
                     self.assertEqual(process.returncode, 130 if how == signal.SIGINT else 143)
                 self.assert_nothing_left()
                 self.assertEqual(self.fetches('end'), [])
+
+    def test_updates_fetch_together_and_act_in_order(self):
+        names = ['a', 'b', 'c', 'd', 'e', 'f']
+        self.make_repos(*names)
+        self.slow_remotes('a', 'b', 'd', 'e', 'f')
+        for name in ('e', 'b'):
+            self.commit(name)
+        # This one fails first, but is reported third.
+        shutil.rmtree(self.root / 'c.git')
+        for name in names:
+            self.post_pull(name, f'echo "script {name}" >>"$PROBE_DIR/scripts"\n'
+                           f'ls "$PROBE_DIR"/gate.{name} 2>/dev/null && exit 3\nexit 0\n')
+        (self.root / 'gate.d').touch()
+        process = self.start('git', 'repos', ('--json',))
+        self.until(lambda: len(self.fetches()) == 3)
+        time.sleep(.3)
+        # With the broken c, these are the first four.
+        self.assertEqual(sorted(name for name, _ in self.fetches()), ['a', 'b', 'd'])
+        self.assertEqual(self.output('scripts'), '')
+        (self.root / 'release').touch()
+        self.assertEqual(process.wait(timeout=20), 1)
+        self.assertIn(self.most_at_once(), (3, 4))
+        self.assertEqual(self.output('scripts').split()[1::2], ['a', 'b', 'd', 'e', 'f'])
+        rows = [json.loads(line) for line in self.output('stdout').splitlines()]
+        order = [re.search(r'aman-(.)-setup', row.get('message', row.get('package', ''))).group(1) + ' ' + row['event']
+                 for row in rows if row.get('module') == 'repos' and (
+                     row['event'] in ('error', 'upgrade') or row.get('message', '').startswith('Updating: '))]
+        self.assertEqual(order, ['a log', 'b log', 'b upgrade', 'c log', 'c error', 'd log', 'd error',
+                                 'e log', 'e upgrade', 'f log'])
+        # Only the repos with something new needed a second trip.
+        self.assertEqual(sorted(name for name, _ in self.fetches()), ['a', 'b', 'b', 'd', 'e', 'e', 'f'])
+        self.assertEqual(self.output('stderr').count('Already up to date.\n'), 3)
+        self.assertRegex(self.output('stderr'), r'main +-> origin/main')
+        self.assert_nothing_left()
+
+    def test_updates_leave_repos_as_git_pull_does(self):
+        """Compare each repo with a copy of it that a real git pull updated."""
+        config = {
+            'plain': [], 'same': [], 'rebase': [('pull.rebase', 'true'), ('rebase.autoStash', 'true')],
+            'noff': [('merge.ff', 'false'), ('branch.main.mergeOptions', '--no-ff'), ('merge.autoStash', 'true')],
+            'several': [('branch.main.merge', 'refs/heads/other')], 'gone': [], 'pruned': [('fetch.prune', 'true')],
+            'split': [], 'ahead': [], 'local': [], 'mirror': [], 'rewritten': [],
+            # Leaves the upstream, origin/main, as it was.
+            'stale': [('remote.origin.fetch', '^refs/heads/main')],
+            'recurse': [('submodule.recurse', 'true')],
+            # Up to date, but with an old submodule that git status does not mention.
+            'healed': [('submodule.recurse', 'true'), ('diff.ignoreSubmodules', 'all')]}
+        self.make_repos(*config)
+        control = self.root / 'control'
+        control.mkdir()
+        self.env['GIT_ALLOW_PROTOCOL'] = 'file'
+        part = self.root / 'part'
+        self.git('clone', '-q', str(self.root / 'seed'), str(part))
+        whole = self.root / 'whole'
+        self.git('clone', '-q', str(self.root / 'recurse.git'), str(whole))
+        self.git('submodule', '--quiet', 'add', str(part), 'part', cwd=whole)
+        self.git('commit', '-q', '-m', 'part', cwd=whole)
+        for name in ('recurse', 'healed'):
+            self.git('push', '-q', str(self.root / (name + '.git')), 'main', cwd=whole)
+            self.git('pull', '-q', cwd=self.repo(name))
+            self.git('submodule', '--quiet', 'update', '--init', cwd=self.repo(name))
+        for name, settings in config.items():
+            repo, remote = self.repo(name), self.root / (name + '.git')
+            self.git('--git-dir', str(remote), 'branch', 'other', 'main')
+            self.git('fetch', '-q', cwd=repo)
+            for key, value in settings:
+                self.git('config', '--add', key, value, cwd=repo)
+            if name in ('split', 'ahead'):
+                (repo / 'mine').write_text('mine\n')
+                self.git('add', 'mine', cwd=repo)
+                self.git('commit', '-q', '-m', 'mine', cwd=repo)
+            elif name == 'local':
+                self.git('commit', '-q', '--allow-empty', '-m', 'new', cwd=repo)
+                self.git('checkout', '-q', '-b', 'topic', '--track', 'main', cwd=repo)
+                self.git('reset', '-q', '--hard', 'main~1', cwd=repo)
+            elif name == 'mirror':
+                self.git('config', 'remote.origin.fetch', '+refs/heads/*:refs/heads/*', cwd=repo)
+            elif name == 'rewritten':
+                self.git('config', 'remote.origin.fetch', 'refs/heads/*:refs/remotes/origin/*', cwd=repo)
+            shutil.copytree(repo, control / name, symlinks=True)
+        for name in config:
+            if name in ('gone', 'pruned'):
+                self.git('--git-dir', str(self.root / (name + '.git')), 'symbolic-ref', 'HEAD', 'refs/heads/other')
+                self.git('--git-dir', str(self.root / (name + '.git')), 'branch', '-D', 'main')
+            elif name == 'rewritten':
+                remote = str(self.root / 'rewritten.git')
+                self.git('--git-dir', remote, 'update-ref', 'refs/heads/main',
+                         self.git('--git-dir', remote, 'commit-tree', '-m', 'other', 'main^{tree}'))
+            elif name == 'recurse':
+                self.git('commit', '-q', '--allow-empty', '-m', 'new', cwd=part)
+                self.git('pull', '-q', 'origin', 'main', cwd=whole / 'part')
+                self.git('commit', '-q', '-a', '-m', 'newer part', cwd=whole)
+                self.git('push', '-q', cwd=whole)
+                self.git('push', '-q', str(self.root / 'healed.git'), 'main', cwd=whole)
+                for repo in (self.repo('healed'), control / 'healed'):
+                    self.git('-c', 'submodule.recurse=false', 'pull', '-q', cwd=repo)
+            elif name not in ('same', 'ahead', 'healed'):
+                self.commit(name)
+
+        def state(repo):
+            look = [('rev-parse', 'HEAD'), ('status', '--porcelain=v2', '--branch'), ('submodule', 'status'),
+                    ('for-each-ref',), ('reflog', '-1', '--format=%gs')]
+            return [self.git(*args, cwd=repo) for args in look]
+
+        wanted, reasons = {}, {}
+        for name in config:
+            pull = subprocess.run(['git', 'pull', '--ff-only'], cwd=control / name, env=self.env,
+                                  stdin=subprocess.DEVNULL, capture_output=True, text=True)
+            wanted[name] = state(control / name)
+            if pull.returncode:
+                lines = [line.strip() for line in pull.stderr.splitlines() if line.strip()]
+                reasons[name] = next((line for line in lines if re.match('(error|fatal):', line)), lines[-1])
+        self.assertEqual(set(reasons), {'several', 'gone', 'pruned', 'split', 'rewritten', 'stale'})
+        self.assertEqual(self.run_updates('repos', '--log-level', 'warn'), 1)
+        for name in config:
+            with self.subTest(repo=name):
+                self.assertEqual(state(self.repo(name)), wanted[name])
+        errors = dict(re.findall(r'^ERROR: git: .*/aman-(\w+)-setup: pull --ff-only failed: (.*)$',
+                                 self.output('stderr'), re.M))
+        self.assertEqual(errors, reasons)
+        self.assertNotIn('WARN', self.output('stderr'))
+
+    def test_a_post_pull_script_can_change_a_later_repo(self):
+        self.make_repos('a', 'dirty', 'moved', 'clean', 'ztwin')
+        for name in ('dirty', 'moved', 'clean'):
+            self.commit(name)
+        (self.repo('clean') / 'file').write_text('to be undone\n')
+        # Its remote is a repo that this run pulls first.
+        self.git('remote', 'set-url', 'origin', str(self.repo('clean')), cwd=self.repo('ztwin'))
+        before = {name: self.git('rev-parse', 'HEAD', cwd=self.repo(name)) for name in ('dirty', 'moved', 'clean')}
+        self.post_pull('a', 'cd ../aman-dirty-setup && echo changed >>file\n'
+                       'cd ../aman-moved-setup && git checkout -q -b mine\n'
+                       'cd ../aman-clean-setup && git checkout -q file\n')
+        self.assertEqual(self.run_updates('repos', '--no-color'), 0, self.output('stderr'))
+        warnings = [line for line in self.output('stderr').splitlines() if line.startswith('WARN: ')]
+        self.assertEqual(len(warnings), 2, warnings)
+        self.assertRegex(warnings[0], 'aman-dirty-setup: worktree has uncommitted changes; skipping$')
+        self.assertRegex(warnings[1], 'aman-moved-setup: branch mine has no upstream; skipping$')
+        for name in ('dirty', 'moved'):
+            self.assertEqual(self.git('rev-parse', 'HEAD', cwd=self.repo(name)), before[name])
+        newest = self.git('--git-dir', str(self.root / 'clean.git'), 'rev-parse', 'main')
+        self.assertNotEqual(newest, before['clean'])
+        for name in ('clean', 'ztwin'):
+            self.assertEqual(self.git('rev-parse', 'HEAD', cwd=self.repo(name)), newest)
+
+    def test_a_hanging_remote_is_named(self):
+        self.make_repos('a', 'b', 'c')
+        self.slow_remotes('a', 'b', 'c')
+        (self.root / 'release').touch()
+        (self.root / 'hang.b').touch()
+        self.env['UPDATES_PROGRESS_INTERVAL'] = '1'
+        process = self.start('git', 'repos')
+        self.until(lambda: 'still running' in self.output('stdout'))
+        message = next(line for line in self.output('stdout').splitlines() if 'still running' in line)
+        self.assertRegex(message, r'^repos: git -C .*/aman-b-setup fetch: still running \(')
+        (self.root / 'hang.b').unlink()
+        self.assertEqual(process.wait(timeout=10), 0, self.output('stderr'))
+
+    def test_dry_run_and_a_single_repo_fetch_nothing_ahead(self):
+        self.make_repos('a', 'b')
+        self.slow_remotes('a', 'b')
+        (self.root / 'release').touch()
+        self.assertEqual(self.run_updates('repos', '--dry-run'), 0)
+        self.assertEqual(self.fetches(), [])
+        (self.repo('b') / 'file').write_text('changed\n')
+        self.assertEqual(self.run_updates('repos'), 0)
+        self.assertEqual([name for name, _ in self.fetches()], ['a'])
+
+    def test_only_the_foreground_asks_for_a_password(self):
+        names = ['a', 'b', 'c']
+        self.make_repos(*names)
+        # Stands in for a remote that needs a password: it asks as Git would.
+        helper = self.root / 'helper'
+        helper.write_text('#!/bin/sh\n[ "$1" = get ] || exit 0\n'
+                          'echo "helper terminal=${GIT_TERMINAL_PROMPT-} askpass=${GIT_ASKPASS-unset}" '
+                          '>>"$PROBE_DIR/asked"\n')
+        helper.chmod(0o755)
+        server = http.server.ThreadingHTTPServer(('127.0.0.1', 0), RequirePassword)
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        self.addCleanup(server.server_close)
+        self.addCleanup(server.shutdown)
+        self.git('config', '--global', 'credential.helper', str(helper))
+        self.env['no_proxy'] = '127.0.0.1'
+        for name in names:
+            self.git('remote', 'set-url', 'origin', f'http://127.0.0.1:{server.server_port}/{name}',
+                     cwd=self.repo(name))
+        master, slave = pty.openpty()
+        process = self.start('git', 'repos', tty=slave, controlling=True)
+        os.close(slave)
+        seen, answered, deadline = b'', 0, time.monotonic() + 20
+        while not self.output('status') and time.monotonic() < deadline:
+            if select.select([master], [], [], .05)[0]:
+                seen += os.read(master, 4096)
+            if seen.count(b'Username for') > answered:
+                answered += 1
+                os.write(master, b'user\n')
+                while seen.count(b'Password for') < answered and time.monotonic() < deadline:
+                    seen += os.read(master, 4096)
+                os.write(master, b'wrong\n')
+        self.assertEqual(self.output('status').strip(), '1')
+        os.close(master)
+        process.wait(timeout=5)
+        self.assertEqual(answered, 3, seen.decode(errors='replace'))
+        asked = self.output('asked').splitlines()
+        self.assertEqual(asked, ['helper terminal=0 askpass='] * 3 + ['helper terminal= askpass=unset'] * 3)
 
     def test_a_background_fetch_never_runs_an_unknown_ssh_program(self):
         # It could ask on the terminal. One named ssh is put in batch mode.
@@ -771,27 +999,32 @@ class ExecutionTests(unittest.TestCase):
                 else:
                     self.assertEqual([line[0] for line in log], ['start', 'end'] * 3)
 
-    def test_git_maintenance_ends_before_the_post_pull_script(self):
-        self.make_repos('kept')
-        repo, hooks = self.repo('kept'), self.root / 'hooks'
+    def test_git_maintenance_ends_before_a_post_pull_script(self):
+        names = ['a', 'b', 'c']
+        self.make_repos(*names)
+        hooks = self.root / 'hooks'
         hooks.mkdir()
         hook = hooks / 'pre-auto-gc'
         hook.write_text('#!/bin/sh\necho begin >>"$PROBE_DIR/order"\n/bin/sleep .5\necho end >>"$PROBE_DIR/order"\n')
         hook.chmod(0o755)
-        for key, value in (('core.hooksPath', str(hooks)), ('gc.auto', '1'), ('maintenance.strategy', 'gc')):
-            self.git('config', key, value, cwd=repo)
-        # Git guesses how many loose objects there are from those in one directory.
-        for number in (163, 453, 885):
-            blob = self.root / 'blob'
-            blob.write_text(f'x{number}')
-            self.assertTrue(self.git('hash-object', '-w', str(blob), cwd=repo).startswith('17'))
-        self.commit('kept')
-        self.post_pull('kept', 'echo script >>"$PROBE_DIR/order"\n')
+        for name in names:
+            for key, value in (('core.hooksPath', str(hooks)), ('gc.auto', '1'), ('maintenance.strategy', 'gc')):
+                self.git('config', key, value, cwd=self.repo(name))
+            # Git guesses how many loose objects there are from those in one directory.
+            for number in (163, 453, 885):
+                blob = self.root / 'blob'
+                blob.write_text(f'x{number}')
+                self.assertTrue(self.git('hash-object', '-w', str(blob), cwd=self.repo(name)).startswith('17'))
+            self.post_pull(name, 'echo script >>"$PROBE_DIR/order"\n')
+        # Two of the three are only fetched, and the third is pulled as well.
+        self.commit('b')
         self.assertEqual(self.run_updates('repos'), 0, self.output('stderr'))
         order = self.output('order').split()
-        self.assertIn('begin', order, 'No maintenance ran')
-        self.assertEqual(order[-1], 'script')
-        self.assertEqual(order[:-1], ['begin', 'end'] * (len(order) // 2))
+        self.assertEqual(order.count('script'), 3)
+        self.assertLess(order.index('begin'), order.index('script'))
+        for i, event in enumerate(order):
+            if event == 'script':
+                self.assertEqual(order[:i].count('begin'), order[:i].count('end'), order)
 
     def test_check_and_n_open_no_password_dialog(self):
         self.make_repos('web')

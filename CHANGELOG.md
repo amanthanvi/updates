@@ -19,6 +19,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 - `macos` says in the recap that it only listed updates. `python` no longer suggests the dangerous `--pip-force` on every run with a system-managed Python.
 - The retry hint leaves out a module that failed only because `--require` or `REQUIRE_MODULES` needs it and it was skipped.
 - On macOS and Linux, `--check` fetches Git repos four at a time.
+- On macOS and Linux, `shell` and `repos` also fetch four repos at a time, and then pull only those with something new, one by one and in the same order as before. A repo that needs a password or passphrase still asks for it.
 
 ### Fixed
 
