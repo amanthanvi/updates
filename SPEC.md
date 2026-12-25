@@ -498,7 +498,7 @@ Purpose: update common shell customization tooling (Oh My Zsh) and its git-backe
   - Plugin/theme repos detected in `<custom>/plugins/*` and `<custom>/themes/*` (directories with `.git`).
 - Git preflight runs one `git status --porcelain=v2 --branch --untracked-files=no` per repo and skips with a warning when it is on a detached HEAD, has no upstream (or the upstream branch is gone), or has uncommitted tracked changes.
 - A clean repo whose local and upstream histories have diverged fails the module without merging, rebasing, resetting, or changing branches.
-- Non-dry-run: `git -C <dir> pull --ff-only` for each detected repo.
+- Non-dry-run: `git -C <dir> pull --ff-only` for each detected repo. With Git 2.31 or later, the pull waits for Git's automatic maintenance (`gc.autoDetach` and `maintenance.autoDetach` are off for it), so none is left running.
 - With `-n`: pulls run with `GIT_TERMINAL_PROMPT=0`, an empty `GIT_ASKPASS` (which also overrides `core.askPass` and `SSH_ASKPASS`), `SSH_ASKPASS_REQUIRE=never`, and `GCM_INTERACTIVE=never`, so no password dialog opens. Stored credentials and SSH agents still work; a password that only `GIT_ASKPASS` supplies does not. The caller's environment does not change.
 - Result aggregation: any hard failure means `FAIL`; at least one successful eligible repo means `OK`; all detected repos skipped by preflight means `SKIP`.
 - Side effects: updates repos in-place.

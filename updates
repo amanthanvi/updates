@@ -3489,13 +3489,22 @@ git_without_prompts() {
 	"$@"
 }
 
+# Run a command, or a function of ours, whose Git ends its automatic maintenance
+# before it exits. Left in the background, maintenance can hold locks while a
+# post-pull script uses the repo, and Ctrl+C cannot stop it. The variables are
+# "git -c" for everything below; Git before 2.31 ignores them.
+git_with_maintenance() {
+	local next="${GIT_CONFIG_COUNT:-0}"
+	local -x GIT_CONFIG_COUNT="$((next + 2))" \
+		"GIT_CONFIG_KEY_${next}=gc.autoDetach" "GIT_CONFIG_VALUE_${next}=false" \
+		"GIT_CONFIG_KEY_$((next + 1))=maintenance.autoDetach" "GIT_CONFIG_VALUE_$((next + 1))=false"
+	"$@"
+}
+
 run_git_pull() {
-	local repo="$1"
-	if [ "$NON_INTERACTIVE" -eq 1 ]; then
-		git_without_prompts run_keeping_stderr git -C "$repo" pull --ff-only
-		return $?
-	fi
-	run_keeping_stderr git -C "$repo" pull --ff-only
+	local -a run=(git_with_maintenance run_keeping_stderr)
+	[ "$NON_INTERACTIVE" -eq 0 ] || run=(git_without_prompts "${run[@]}")
+	"${run[@]}" git -C "$1" pull --ff-only
 }
 
 # Run the repo's post-pull script with live output. On failure, set
@@ -4836,7 +4845,7 @@ git_fetch_quietly() {
 	if [ -z "${GIT_SSH_COMMAND:-}${GIT_SSH:-}" ] && ! git -C "$repo" config core.sshCommand >/dev/null 2>&1; then
 		local -x GIT_SSH_COMMAND="ssh -o BatchMode=yes"
 	fi
-	git_without_prompts query unused git -C "$repo" fetch --quiet
+	git_without_prompts git_with_maintenance query unused git -C "$repo" fetch --quiet
 }
 
 check_git_repos() {
