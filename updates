@@ -4839,11 +4839,18 @@ check_linux() {
 		[ "$status" -eq 0 ] || [ "$status" -eq 100 ] || check_failed || return 1
 		local installed=""
 		query installed rpm -qa --qf '%{NAME}.%{ARCH}\t%{VERSION}-%{RELEASE}\n' || installed=""
-		check_add "$(awk -F '\t' '
+		# "bash.x86_64 5.1.8-9.el9 baseos". An indented line continues a row that
+		# is too wide, or names a package that the one above it replaces.
+		check_add "$(awk '
 			NR == FNR { version[$1] = $2; next }
-			/^Obsoleting/ { exit }
-			{ if (split($0, field, " ") == 3) print field[1] "\t" version[field[1]] "\t" field[2] }
+			/^ / { $0 = row $0 }
+			{ row = $0 }
+			NF == 3 && !listed[$1]++ { print $1 "\t" version[$1] "\t" $2 }
 		' <(printf '%s\n' "$installed") <(printf '%s\n' "$raw"))"
+		if [ "$status" -ne 0 ] && [ "${#CHECK_ROWS[@]}" -eq 0 ]; then
+			CHECK_NOTE="could not parse the ${pm} output"
+			return 1
+		fi
 		;;
 	pacman)
 		if cmd_exists checkupdates; then

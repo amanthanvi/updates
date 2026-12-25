@@ -3849,6 +3849,7 @@ ensure_linux_pm_path
 pm_bin="${tmp_dir}/pm-bin"
 mkdir -p "$pm_bin"
 write_stub_to_dir "$pm_bin" uname 'echo Linux'
+write_stub_to_dir "$pm_bin" rpm 'printf "short.noarch\t1-1\nold.x86_64\t1.0-1\n"'
 # check_pm <expected exit status>: compare the lines on stdin with the output.
 check_pm() {
 	local rc=0
@@ -3856,6 +3857,34 @@ check_pm() {
 	[ "$rc" -eq "$1" ]
 	diff - <(grep -v -e '^Checking' -e '^==>' "${pm_bin}.out")
 }
+# A long value moves the rest of its row to indented lines. dnf 5 has a heading
+# for upgrades, and packages that replace others can be the only ones.
+write_stub_to_dir "$pm_bin" dnf 'cat <<ROWS
+Upgrades
+a-package-with-a-very-long-name.x86_64
+                         1:1.2.3-1.el7
+                                              updates
+short.noarch             2-1                  updates
+
+Obsoleting Packages
+new.x86_64               2.0-1                updates
+    old.x86_64           1.0-1                @System
+short.noarch             2-1                  updates
+    short-old.noarch     1-1                  @System
+ROWS
+exit 100'
+check_pm 3 <<'EXPECTED'
+  linux     3 outdated
+              a-package-with-a-very-long-name.x86_64 1:1.2.3-1.el7
+              short.noarch 1-1 -> 2-1
+              new.x86_64 2.0-1
+EXPECTED
+write_stub_to_dir "$pm_bin" dnf 'exit 100'
+check_pm 1 <<<'  linux     failed (could not parse the dnf output)'
+write_stub_to_dir "$pm_bin" dnf ':'
+check_pm 0 <<<'  linux     up to date'
+rm "${pm_bin}/dnf"
+
 # zypper refreshes only as root. It exits 106 when it skipped a repository.
 # shellcheck disable=SC2016
 write_stub_to_dir "$pm_bin" zypper '[ -z "${ZYPPER_ROW:-}" ] || echo "v | Main | curl | 8.0-1 | 8.1-1 | x86_64"
