@@ -2915,6 +2915,10 @@ if (Should-RunTest 'native payload refuses an option as the --log-file path') {
                 Assert-True -Condition (-not (Test-Path -LiteralPath (Join-Path $installRoot $option))) -Message 'no file named after the option should be created'
             }
             Assert-True -Condition (-not (Test-Path -LiteralPath $log)) -Message 'no module should have run'
+
+            $result = Invoke-Bootstrap -InstallRoot $installRoot -ArgumentList @('--no-self-update', '--log-file', (Join-Path $installRoot 'new\u.log'), '--only', 'nope') -Environment @{ PATH = $stubDir; HOME = $installRoot }
+            Assert-Equal -Expected 2 -Actual $result.ExitCode -Message "a usage error should exit 2 before the log's folder exists`n$($result.Output)"
+            Assert-NotMatch -Text $result.Output -Pattern 'payload launch failed' -Message 'only the usage error should be shown'
         }
     }
 }

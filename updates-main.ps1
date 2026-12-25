@@ -221,7 +221,8 @@ function Write-ErrorLine {
 function Fail-Usage {
     param([string]$Message)
 
-    Write-ErrorLine $Message
+    # The folder of the log file may not exist yet.
+    try { Write-ErrorLine $Message } catch { }
     exit 2
 }
 
