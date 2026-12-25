@@ -1531,11 +1531,16 @@ for args in '' --check; do
 		exit 1
 	fi
 	grep -q 'python.*pip could not read its package index: connection error: no route' <<<"$out"
-	# An index without this package, one release that was found, or no request.
-	for answered in "${no_page}/own/: 404 Client Error: Not Found for url: x - skipping\n" "${unreachable}2026-01-01T00:00:00,000   Found link https://x.invalid/a.whl, version: 1\n" ''; do
+	# An index without this package, or no request.
+	for answered in "${no_page}/own/: 404 Client Error: Not Found for url: x - skipping\n" ''; do
 		# shellcheck disable=SC2086
 		run_index "$answered" $args >/dev/null
 	done
+	# Another index answered, but the list may lack packages from this one.
+	# shellcheck disable=SC2086
+	out="$(run_index "${unreachable}2026-01-01T00:00:00,000   Found link https://x.invalid/a.whl, version: 1\n" $args)"
+	grep -q 'pip could not read one of its package indexes: connection error: no route' <<<"$out"
+	[ -z "$args" ] || grep -q "python  *can't tell" <<<"$out"
 done
 
 UPDATES_TEST_CASE
