@@ -18,6 +18,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 - `--log-level warn` keeps the failed modules and the retry hint at the end of a run. It used to drop both.
 - `macos` says in the recap that it only listed updates. `python` no longer suggests the dangerous `--pip-force` on every run with a system-managed Python.
 - The retry hint leaves out a module that failed only because `--require` or `REQUIRE_MODULES` needs it and it was skipped.
+- On macOS and Linux, `--check` fetches Git repos four at a time.
 
 ### Fixed
 

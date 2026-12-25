@@ -1,3 +1,11 @@
+# Performance: fetch Git repos four at a time
+
+- [x] `--check` looks at every repo, fetches those that can be pulled in the background, and reports them in order. A fetch that fails in the background runs again on its own in the foreground, so prompts, lock collisions between worktrees, and error text stay as they were.
+- [x] Background fetches cannot ask for anything: no terminal prompt, password dialog, or SSH question. `--check` and `-n` open no password dialog either.
+- [x] Git's automatic maintenance ends with the fetch or pull that starts it.
+
+---
+
 # Feature: an ending that says what happened
 
 - [x] Recap: versions changed per module, missing tools on one line, `not run` after `--strict` and Ctrl+C, and `macos` as a list only.

@@ -664,6 +664,142 @@ class ExecutionTests(unittest.TestCase):
         script.write_text('#!/bin/sh\n' + body)
         script.chmod(0o755)
 
+    def slow_remotes(self, *names):
+        """Make these repos' remotes log each fetch, and answer once the file
+        "release" exists. One in "hang.<name>" never answers."""
+        server = self.root / 'upload-pack'
+        server.write_text('#!/bin/sh\nname=$(basename "$1" .git)\n'
+                          'echo "start $name $$" >>"$PROBE_DIR/fetches"\n'
+                          'while [ ! -e "$PROBE_DIR/release" ] || [ -e "$PROBE_DIR/hang.$name" ]; do\n'
+                          '  /bin/sleep .02\ndone\n'
+                          'git-upload-pack "$@"; status=$?\n'
+                          'echo "end $name $$" >>"$PROBE_DIR/fetches"\nexit $status\n')
+        server.chmod(0o755)
+        for name in names:
+            self.git('config', 'remote.origin.uploadpack', str(server), cwd=self.repo(name))
+
+    def fetches(self, event='start'):
+        """The repos whose fetch has started or ended, and the server's PIDs."""
+        return [(line.split()[1], int(line.split()[2])) for line in self.output('fetches').splitlines()
+                if line.startswith(event)]
+
+    def most_at_once(self):
+        running = most = 0
+        for line in self.output('fetches').splitlines():
+            running += 1 if line.startswith('start') else -1
+            most = max(most, running)
+        return most
+
+    def assert_nothing_left(self):
+        self.until(lambda: not any(self.alive(pid) for _, pid in self.fetches()), timeout=1)
+        self.assertEqual(list(self.command_tmp.glob('updates-command.*')), [])
+
+    def test_check_fetches_four_repos_at_a_time(self):
+        names = ['a', 'b', 'c', 'd', 'e', 'f']
+        self.make_repos(*names)
+        self.slow_remotes(*names)
+        for name in ('e', 'b'):
+            self.commit(name)
+        shutil.rmtree(self.root / 'c.git')
+        process = self.start('git', 'repos', ('--check', '--json'))
+        self.until(lambda: len(self.fetches()) == 4)
+        time.sleep(.3)
+        self.assertEqual(sorted(name for name, _ in self.fetches()), ['a', 'b', 'c', 'd'])
+        (self.root / 'release').touch()
+        self.assertEqual(process.wait(timeout=15), 1)
+        self.assertEqual(self.most_at_once(), 4)
+        rows = [json.loads(line) for line in self.output('stdout').splitlines()]
+        self.assertEqual([row['package'] for row in rows if row['event'] == 'outdated'],
+                         ['aman-b-setup', 'aman-e-setup'])
+        result = next(row for row in rows if row['event'] == 'check_result')
+        self.assertRegex(result['message'], r"^aman-c-setup: .*c\.git' does not appear to be a git repository$")
+        self.assert_nothing_left()
+
+    def test_check_of_worktrees_that_share_refs(self):
+        # Both fetches update the same refs, so one can fail on the other's lock.
+        self.make_repos('main')
+        self.git('push', '-q', 'origin', 'main:side', cwd=self.repo('main'))
+        self.git('worktree', 'add', '-q', '-b', 'side', str(self.repo('side')), 'origin/side', cwd=self.repo('main'))
+        for _ in range(3):
+            self.commit('main')
+            self.git('--git-dir', str(self.root / 'main.git'), 'branch', '-f', 'side', 'main')
+            self.assertEqual(self.run_updates('repos', '--check'), 3, self.output('stdout') + self.output('stderr'))
+            self.assertIn('2 outdated', self.output('stdout'))
+
+    def test_interrupted_fetches_leave_nothing_running(self):
+        names = ['a', 'b', 'c', 'd', 'e']
+        self.make_repos(*names)
+        self.slow_remotes(*names)
+        for how in ('Ctrl+C', signal.SIGINT, signal.SIGTERM, 'SIGTERM, ignoring SIGINT'):
+            with self.subTest(how=how):
+                (self.root / 'fetches').unlink(missing_ok=True)
+                ready = lambda: len(self.fetches()) == 4
+                if how == 'Ctrl+C':
+                    master, slave = pty.openpty()
+                    process = self.start('git', 'repos', ('--check',), tty=slave, controlling=True)
+                    os.close(slave)
+                    self.until(ready)
+                    os.write(master, b'\x03')
+                    self.until(lambda: self.output('status'))
+                    self.assertEqual(self.output('status').strip(), '130')
+                    os.close(master)
+                    process.wait(timeout=5)
+                else:
+                    ignore = isinstance(how, str)
+                    # Reading to the end shows that nothing holds the output open.
+                    process = subprocess.Popen(
+                        ['/bin/bash', str(self.script), '--no-config', '--no-self-update', '--only', 'repos',
+                         '--check'], env=dict(self.env, PROBE_MODE='git'), stdin=subprocess.DEVNULL,
+                        stdout=subprocess.PIPE, stderr=subprocess.STDOUT, start_new_session=True,
+                        preexec_fn=lambda: signal.signal(signal.SIGINT, signal.SIG_IGN if ignore else signal.SIG_DFL))
+                    self.processes.append(process)
+                    self.until(ready)
+                    if ignore:
+                        os.killpg(process.pid, signal.SIGINT)
+                        time.sleep(.3)
+                        self.assertIsNone(process.poll())
+                    process.send_signal(signal.SIGTERM if ignore else how)
+                    process.communicate(timeout=10)
+                    self.assertEqual(process.returncode, 130 if how == signal.SIGINT else 143)
+                self.assert_nothing_left()
+                self.assertEqual(self.fetches('end'), [])
+
+    def test_a_background_fetch_never_runs_an_unknown_ssh_program(self):
+        # It could ask on the terminal. One named ssh is put in batch mode.
+        names = ['a', 'b', 'c']
+        self.make_repos(*names)
+        for name in names:
+            self.git('remote', 'set-url', 'origin', f'ssh://example.invalid/{name}', cwd=self.repo(name))
+        (self.root / 'other').mkdir()
+        for program in ('ssh', 'wrapper'):
+            path = self.root / 'other' / program
+            path.write_text('#!/bin/sh\ncase " $* " in *" -G "*) exit 1 ;; esac\necho "start $*" >>"$PROBE_DIR/ssh"\n'
+                            '/bin/sleep .3\necho end >>"$PROBE_DIR/ssh"\nexit 255\n')
+            path.chmod(0o755)
+        for program, how in (('ssh', 'GIT_SSH_COMMAND'), ('ssh', 'core.sshCommand'), ('wrapper', 'GIT_SSH_COMMAND'),
+                             ('wrapper', 'core.sshCommand'), ('wrapper', 'GIT_SSH')):
+            with self.subTest(program=program, how=how):
+                (self.root / 'ssh').unlink(missing_ok=True)
+                command = str(self.root / 'other' / program) + ('' if how == 'GIT_SSH' else ' -i key')
+                env = dict(self.env)
+                if how == 'core.sshCommand':
+                    for name in names:
+                        self.git('config', how, command, cwd=self.repo(name))
+                else:
+                    self.env[how] = command
+                self.assertEqual(self.run_updates('repos', '--check'), 1)
+                self.env = env
+                for name in names if how == 'core.sshCommand' else ():
+                    self.git('config', '--unset', how, cwd=self.repo(name))
+                log = [line.split() for line in self.output('ssh').splitlines()]
+                calls = [line for line in log if line[0] == 'start']
+                if program == 'ssh':
+                    # In the background, then again one at a time.
+                    self.assertEqual(len(calls), 6)
+                    self.assertEqual([call[1:5] for call in calls[:3]], [['-i', 'key', '-o', 'BatchMode=yes']] * 3)
+                else:
+                    self.assertEqual([line[0] for line in log], ['start', 'end'] * 3)
+
     def test_git_maintenance_ends_before_the_post_pull_script(self):
         self.make_repos('kept')
         repo, hooks = self.repo('kept'), self.root / 'hooks'

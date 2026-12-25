@@ -186,6 +186,10 @@ COMMAND_REASON=""
 # 1 hides the line that names each command; "still running" messages remain.
 COMMAND_QUIET=0
 GIT_REPOS=()
+# Filled by git_look_and_fetch for each of GIT_REPOS: ok, skip, fail, or fetched,
+# and why it cannot be pulled.
+GIT_STATES=()
+GIT_MESSAGES=()
 PYTHON_USE_USER=0
 PYTHON_VENV=""
 # Filled by check_<module>: "<package>\t<installed>\t<newest>" rows, a remark.
@@ -3494,6 +3498,48 @@ run_git_pull() {
 	"${run[@]}" git -C "$1" pull --ff-only
 }
 
+# Look at each of GIT_REPOS, then fetch those that can be pulled in the
+# background, at most four at a time. A fetch that fails, for example because it
+# would have to ask for something, leaves the repo ok: fetch it again in the
+# foreground. A single repo is left to that at once.
+git_look_and_fetch() {
+	local limit=4 i next oldest ssh
+	local -a fetch=() pids=()
+	GIT_STATES=()
+	GIT_MESSAGES=()
+	for i in "${!GIT_REPOS[@]}"; do
+		git_repo_preflight "${GIT_REPOS[$i]}"
+		GIT_STATES[i]="$COMMAND_OUTCOME_STATUS"
+		GIT_MESSAGES[i]="$COMMAND_OUTCOME_MESSAGE"
+		[ "$COMMAND_OUTCOME_STATUS" != ok ] || fetch+=("$i")
+	done
+	[ "${#fetch[@]}" -gt 1 ] || return 0
+	for ((next = 0; next < ${#fetch[@]} + limit; next++)); do
+		# Bash 3.2 cannot wait for whichever ends first, so wait for the oldest.
+		# If it hangs, the "still running" message names it.
+		oldest=$((next - limit))
+		if [ "$oldest" -ge 0 ]; then
+			i="${fetch[$oldest]}"
+			! command_wait "${pids[$oldest]}" "$CURRENT_MODULE: git -C ${GIT_REPOS[$i]} fetch" || GIT_STATES[i]=fetched
+		fi
+		[ "$next" -lt "${#fetch[@]}" ] || continue
+		i="${fetch[$next]}"
+		# SSH asks on the terminal itself, except in batch mode. A program with
+		# another name may not know that option, so it does not run here.
+		ssh="${GIT_SSH_COMMAND:-$(git -C "${GIT_REPOS[$i]}" config core.sshCommand)}"
+		ssh="${ssh:-${GIT_SSH:-ssh}}"
+		case "${ssh%% *}" in
+		ssh | */ssh) ssh="${ssh} -o BatchMode=yes" ;;
+		*) ssh=false ;;
+		esac
+		GIT_SSH_COMMAND="$ssh" git_without_prompts git_with_maintenance exec_interruptible \
+			git -C "${GIT_REPOS[$i]}" fetch </dev/null >/dev/null 2>&1 3<&- 4>&- 5>&- 6>&- 8>&- &
+		pids+=("$!")
+		COMMAND_TOOL_PIDS+=("$!")
+		COMMAND_PIDS+=("$!")
+	done
+}
+
 # Run the repo's post-pull script with live output. On failure, set
 # GIT_POST_PULL_DETAIL to "exited N: <last output line>" for the recap.
 run_git_post_pull() {
@@ -4838,18 +4884,18 @@ git_fetch_quietly() {
 }
 
 check_git_repos() {
-	local repo behind="" from="" to="" eligible=0 failed=""
-	for repo in "${GIT_REPOS[@]}"; do
-		# Look before fetching, so that a repo a run would skip cannot fail
-		# here, and again after, because the fetch can reveal a divergence.
-		git_repo_preflight "$repo"
-		if [ "$COMMAND_OUTCOME_STATUS" = ok ]; then
-			if ! git_fetch_quietly "$repo"; then
-				check_failed 1 || failed="${failed}${failed:+; }${repo##*/}: ${CHECK_NOTE}"
-				continue
-			fi
-			git_repo_preflight "$repo"
+	local i repo behind="" from="" to="" eligible=0 failed=""
+	# Look before fetching, so that a repo a run would skip cannot fail here, and
+	# again after, because the fetch can reveal a divergence.
+	git_look_and_fetch
+	for i in "${!GIT_REPOS[@]}"; do
+		repo="${GIT_REPOS[$i]}"
+		if [ "${GIT_STATES[$i]}" = ok ] && ! git_fetch_quietly "$repo"; then
+			check_failed 1 || failed="${failed}${failed:+; }${repo##*/}: ${CHECK_NOTE}"
+			continue
 		fi
+		command_outcome_set "${GIT_STATES[$i]}" "" "${GIT_MESSAGES[$i]}"
+		case "$COMMAND_OUTCOME_STATUS" in ok | fetched) git_repo_preflight "$repo" ;; esac
 		case "$COMMAND_OUTCOME_STATUS" in
 		skip) continue ;;
 		fail)
