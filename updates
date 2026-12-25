@@ -3260,16 +3260,18 @@ if not user_roots:
 installed = {}
 user_installed = {}
 requirements = []
-for dist in importlib_metadata.distributions():
+# Python uses the first copy of a package on its path. The others, and what they
+# require, do not count. Like pip, leave out the current directory ("").
+for dist in importlib_metadata.distributions(path=[entry for entry in sys.path if entry]):
     name = dist.metadata.get("Name")
     if not name:
         continue
     key = canonicalize_name(name)
-    in_user_site = distribution_is_under(dist, user_roots)
-    if key not in installed or in_user_site:
-        installed[key] = str(dist.version)
-    if in_user_site:
+    if distribution_is_under(dist, user_roots):
         user_installed.setdefault(key, str(dist.version))
+    if key in installed:
+        continue
+    installed[key] = str(dist.version)
     for req_text in dist.requires or []:
         requirements.append((key, name, req_text))
 
