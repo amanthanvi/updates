@@ -75,12 +75,31 @@ SELF_UPDATE_NEXT_TEST_VERSION="${SELF_UPDATE_CURRENT_TEST_VERSION%.*}.$((${SELF_
 
 # grep -q stops reading at the first match. Whatever is still writing to it then
 # dies of SIGPIPE, and pipefail turns a match into a failure: rarely, but more
-# often on a busy machine. So this one always reads its input to the end.
+# often on a busy machine. So this leaves out -q and drops the output instead:
+# grep then reads all of its own input, and nothing that belongs to others.
 grep() {
-	local status=0
-	command grep "$@" || status=$?
-	[ ! -p /dev/stdin ] || cat >/dev/null
-	return "$status"
+	local arg quiet=0 in_options=1
+	local -a args=()
+	for arg in "$@"; do
+		case "${in_options}${arg}" in
+		1-[!-]*)
+			case "$arg" in
+			*q*)
+				quiet=1
+				arg="${arg//q/}"
+				[ "$arg" != "-" ] || continue
+				;;
+			esac
+			;;
+		*) in_options=0 ;;
+		esac
+		args+=("$arg")
+	done
+	if [ "$quiet" -eq 0 ]; then
+		command grep "$@"
+	else
+		command grep "${args[@]}" | cat >/dev/null
+	fi
 }
 
 write_stub_to_dir() {
@@ -1016,10 +1035,12 @@ EOF
 	write_stub python '
 if [ "${1:-}" = "-c" ]; then
 	code="${2:-}"
-	if echo "$code" | grep -q "EXTERNALLY-MANAGED"; then
+	case "$code" in
+	*EXTERNALLY-MANAGED*)
 		echo "1"
 		exit 0
-	fi
+		;;
+	esac
 	exec "$SYSTEM_PYTHON3" "$@"
 fi
 
