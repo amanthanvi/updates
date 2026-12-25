@@ -362,7 +362,7 @@ See [Section 3.8](#38---json-jsonl-streaming-output) for the full event type tab
 
 `--log-file <path>` copies **both stdout and stderr** to the given file and appends (`tee -a`). Each stream also goes where it went without the flag. The log directory is created if missing (`mkdir -p`). Colors are stripped from the log file.
 
-On macOS and Linux, the file is complete when `updates` returns, also after Ctrl+C or SIGTERM. The only exception is a process that a tool left running and that still holds the output: `updates` waits for it no longer than 2 seconds.
+On macOS and Linux, a file that cannot be written exits `2` before any module runs. The file is complete when `updates` returns, also after Ctrl+C or SIGTERM. The only exception is a process that a tool left running and that still holds the output: `updates` waits for it no longer than 2 seconds.
 
 When `--json` is active, the log file receives the human-readable stderr output, not the JSONL stream.
 
