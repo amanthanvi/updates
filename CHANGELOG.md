@@ -18,6 +18,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 ### Fixed
 
 - On macOS and Linux, stopping a run at the moment it starts a tool no longer leaves that tool or a progress helper running. The helper could go on printing `still running` and keep a pipeline open.
+- On macOS and Linux, a run could keep printing `still running` until Ctrl+C after its command had finished, if the command ended just as one of these messages was due.
 
 ## [2.6.0] - 2026-12-25
 

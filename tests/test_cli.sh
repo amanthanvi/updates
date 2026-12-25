@@ -3589,14 +3589,17 @@ mv "$GAP_WORKER.new" "$GAP_WORKER"
 wait'
 # Send the signal right after each step of starting a tool.
 # shellcheck disable=SC2016
-for step in 'exec_interruptible "$@" <&0' 'COMMAND_PIDS+=("$child")' 'COMMAND_TOOL_PIDS+=("$child")' 'command_heartbeat "$label" <&0'; do
+for step in 'exec_interruptible "$@" <&0' 'COMMAND_PIDS+=("$child")' 'COMMAND_TOOL_PIDS+=("$child")' 'command_heartbeat '; do
 	awk -v step="$step" '{ print } index($0, "\t" step) {
 		print "until [ -e \"$GAP_WORKER\" ]; do sleep 0.05; done; kill -TERM $$; :"
 	}' "$SCRIPT" >"${gap_dir}/updates"
 	rm -f "${gap_dir}/worker"
 	rc=0
 	GAP_WORKER="${gap_dir}/worker" PATH="${gap_dir}/bin:${BASE_PATH}" "$SYSTEM_BASH" "${gap_dir}/updates" --only skills --no-color >"${gap_dir}/out" 2>&1 || rc=$?
-	[ "$rc" -eq 143 ]
+	if [ "$rc" -ne 143 ]; then
+		echo "Expected exit 143 from a signal after: ${step}, got ${rc}" >&2
+		exit 1
+	fi
 	worker="$(cat "${gap_dir}/worker")"
 	# On Linux the worker can stay in the list as a zombie until it is reaped.
 	if ps -o stat= -p "$worker" | grep -qv '^Z' || ps -A -o args= | grep -F "${gap_dir}/updates" | grep -Fv grep; then
