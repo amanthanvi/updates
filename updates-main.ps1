@@ -1594,6 +1594,23 @@ function Write-PythonEnvironmentWarning {
     }
 }
 
+# pip lists nothing as outdated, and succeeds, when it cannot read its package
+# index. So ask the index for pip itself. Returns why that failed, or ''.
+# --no-input also makes pip ignore a login from keyring, so NoInput has to match
+# the list. Nobody would see pip ask for a login, so its input is always closed.
+function Get-PipIndexProblem {
+    param([switch]$NoInput)
+
+    $arguments = $script:PythonTarget.Prefix + @('-m', 'pip', '--disable-pip-version-check', 'index', 'versions', 'pip', '-vv')
+    if ($NoInput) { $arguments += '--no-input' }
+    $result = Invoke-Query -FilePath $script:PythonTarget.FilePath -ArgumentList $arguments -NoInput
+    # An index answers 403 or 404 for a package that it does not have.
+    if ($result.ExitCode -ne 0 -and $result.Stdout -match '(?m)Could not fetch URL \S+: (?!40[34] Client Error)(.+?)(?: - skipping)?\r?$') {
+        return $Matches[1]
+    }
+    return ''
+}
+
 function Invoke-ModulePython {
     $ready = Resolve-PythonTarget
     if ($ready -ne 0) {
@@ -1642,6 +1659,11 @@ function Invoke-ModulePython {
     }
 
     if ($packages.Count -eq 0) {
+        $problem = Get-PipIndexProblem -NoInput:$script:NonInteractive
+        if ($problem) {
+            Write-ErrorLine ('python: pip could not read its package index: {0}' -f $problem)
+            return 1
+        }
         Write-LogLine 'All Python packages are up-to-date.'
         return 0
     }
@@ -2017,11 +2039,11 @@ function Invoke-ModuleSkills {
 
 # Run a read-only command and return its result.
 function Invoke-Query {
-    param([string]$FilePath, [string[]]$ArgumentList = @())
+    param([string]$FilePath, [string[]]$ArgumentList = @(), [switch]$NoInput)
 
     Write-DebugLine ('+ {0}' -f (Format-Command (@($FilePath) + $ArgumentList)))
     try {
-        return (Invoke-CapturedProcess -FilePath $FilePath -ArgumentList $ArgumentList)
+        return (Invoke-CapturedProcess -FilePath $FilePath -ArgumentList $ArgumentList -NoInput:$NoInput)
     } catch {
         return [pscustomobject]@{ ExitCode = -1; Stdout = ''; Stderr = $_.Exception.GetBaseException().Message; Output = '' }
     }
@@ -2184,6 +2206,13 @@ function Get-CheckPython {
     } catch {
         $script:CheckNote = 'could not parse the pip output'
         return 1
+    }
+    if ($script:CheckRows.Count -eq 0) {
+        $problem = Get-PipIndexProblem -NoInput
+        if ($problem) {
+            $script:CheckNote = 'pip could not read its package index: {0}' -f $problem
+            return 1
+        }
     }
     return 0
 }

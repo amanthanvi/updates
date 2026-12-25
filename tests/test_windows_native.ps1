@@ -2859,6 +2859,22 @@ if (Should-RunTest 'native modules continue after one part fails') {
             $script:Reply = { param($Command) 0 }
             Assert-Equal -Expected 0 -Actual (Invoke-ModuleClaude) -Message 'claude should succeed'
             Assert-Equal -Expected 'claude install stable' -Actual ($script:Calls -join '|') -Message 'CLAUDE_CHANNEL should choose the channel'
+
+            function Invoke-LoggedProcess { return [pscustomobject]@{ ExitCode = 0; Stdout = '[]'; Stderr = ''; Output = '' } }
+            function Invoke-CapturedProcess {
+                param([string]$FilePath, [string[]]$ArgumentList, [switch]$NoInput)
+                if ($ArgumentList -contains 'index') {
+                    $script:IndexQuery = '{0} (stdin closed: {1})' -f ($ArgumentList -join ' '), $NoInput
+                    return [pscustomobject]@{ ExitCode = 1; Stdout = "  Could not fetch URL https://pypi.org/simple/pip/: connection error: no route - skipping`n"; Stderr = ''; Output = '' }
+                }
+                return [pscustomobject]@{ ExitCode = 0; Stdout = ''; Stderr = ''; Output = '' }
+            }
+            Assert-Equal -Expected 1 -Actual (Invoke-ModulePython) -Message 'an unreachable package index should fail the module'
+            Assert-Equal -Expected 'python: pip could not read its package index: connection error: no route' -Actual $script:ModuleLastError -Message 'the reason should be shown'
+            Assert-Equal -Expected '-m pip --disable-pip-version-check index versions pip -vv --no-input (stdin closed: True)' -Actual $script:IndexQuery -Message '-n should keep the index query from using a login that pip list did not'
+            $script:NonInteractive = $false
+            Assert-Equal -Expected 1 -Actual (Invoke-ModulePython) -Message 'an unreachable package index should fail the module without -n too'
+            Assert-Equal -Expected '-m pip --disable-pip-version-check index versions pip -vv (stdin closed: True)' -Actual $script:IndexQuery -Message 'without -n the index query should use a login from keyring, but never wait for one'
         }
     }
 }
@@ -3013,6 +3029,20 @@ if (Should-RunTest 'native check reads what each tool prints') {
                 Assert-Equal -Expected (@($expected[$moduleName] -split '\|' | Sort-Object) -join '|') -Actual $rows -Message ('{0} rows' -f $moduleName)
             }
             Assert-Equal -Expected 3 -Actual (Invoke-ModuleCheck -ModuleName 'claude') -Message 'claude cannot tell'
+
+            # pip prints an empty list and exits 0 when it cannot read its index.
+            $script:Replies['python -m pip --disable-pip-version-check list --outdated --format=json --exclude-editable --no-input'] = @(0, '[]', '')
+            foreach ($case in @(
+                    @{ Expected = 0; Reply = @(0, "pip (26.3.1)`r`n", '') },
+                    @{ Expected = 0; Reply = @(1, "  Could not fetch URL https://corp/simple/pip/: 404 Client Error: Not Found for url: https://corp/simple/pip/ - skipping`r`n", "ERROR: No matching distribution found for pip`r`n") },
+                    @{ Expected = 0; Reply = @(1, '', "ERROR: unknown command `"index`"`r`n") },
+                    @{ Expected = 1; Reply = @(1, "  Could not fetch URL https://pypi.org/simple/pip/: connection error: no route - skipping`r`n", "ERROR: No matching distribution found for pip`r`n") }
+                )) {
+                $script:Replies['python -m pip --disable-pip-version-check index versions pip -vv --no-input'] = $case.Reply
+                $script:CheckRows.Clear()
+                Assert-Equal -Expected $case.Expected -Actual (Invoke-ModuleCheck -ModuleName 'python') -Message ('python check when pip says {0}{1}' -f $case.Reply[1], $case.Reply[2])
+            }
+            Assert-Equal -Expected 'pip could not read its package index: connection error: no route' -Actual $script:CheckNote -Message 'an unreachable index should be explained'
 
             $script:Replies['uv self update --dry-run'] = @(2, '', "error: uv was installed through an external package manager and cannot update itself.`n")
             Assert-Equal -Expected 0 -Actual (Invoke-ModuleCheck -ModuleName 'uv') -Message 'a uv that a package manager owns is not a failure'
