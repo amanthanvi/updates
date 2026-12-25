@@ -816,7 +816,8 @@ command_forget_pid() {
 
 command_temp_dir() {
 	local target="$1" created
-	created="$(mktemp -d "${TMPDIR:-/tmp}/updates-command.XXXXXX")" || return 1
+	# An absolute path, because Python runs from another directory.
+	created="$(cd "${TMPDIR:-/tmp}" && mktemp -d "$PWD/updates-command.XXXXXX")" || return 1
 	COMMAND_TEMPS+=("$created")
 	printf -v "$target" '%s' "$created"
 }
@@ -966,6 +967,15 @@ command_wait() {
 # Ctrl+C would stop updates while a tool's own workers kept going.
 exec_interruptible() {
 	trap - EXIT INT TERM
+	# Python imports modules from the current directory, and npx prefers a
+	# project's own copy of a package, so a checkout could run its own code here.
+	# npm goes with them: asdf and mise choose the Node version by directory.
+	case "$1" in
+	py | python | python3 | ncu | npm | npx)
+		set -- "$(command_path "$1")" "${@:2}"
+		cd / || exit
+		;;
+	esac
 	# Bash before 4.3 (macOS has 3.2) cannot reset a signal it was started
 	# ignoring, but the zsh that macOS ships can. PATH is passed along because
 	# /etc/zshenv may change it.
@@ -1444,17 +1454,24 @@ python_launcher_resolve() {
 	[ -n "$PYTHON_CMD" ]
 }
 
+# Print the full path of a command. PATH can hold relative folders, which mean
+# something else once we have left the current directory.
+command_path() {
+	local path=""
+	path="$(type -P "$1")"
+	[ "${path#/}" != "$path" ] || path="${PWD}/${path}"
+	stdout_print "$path"
+}
+
 python_run_cmd() {
+	local python=""
 	if ! python_launcher_resolve; then
 		return 1
 	fi
 
-	if [ -n "$PYTHON_CMD_ARG" ]; then
-		"$PYTHON_CMD" "$PYTHON_CMD_ARG" "$@"
-		return $?
-	fi
-
-	"$PYTHON_CMD" "$@"
+	# From /, for the same reason as in exec_interruptible.
+	python="$(command_path "$PYTHON_CMD")"
+	(cd / && "$python" ${PYTHON_CMD_ARG:+"$PYTHON_CMD_ARG"} "$@")
 }
 
 python_capture() {
@@ -1649,19 +1666,20 @@ self_update_resolve_self_path() {
 	*/*) ;;
 	*) self="./${self}" ;;
 	esac
+	# When the script is read from standard input, $0 names the shell.
+	[ -n "$(self_update_script_file_version "$self")" ] || return 1
 	stdout_print "$self"
 	return 0
 }
 
 self_update_is_git_checkout() {
-	local self_path="$1"
-	if ! cmd_exists git; then
-		return 1
-	fi
-
 	local dir=""
-	dir="$(cd "$(dirname "$self_path")" && pwd)"
-	git -C "$dir" rev-parse --is-inside-work-tree >/dev/null 2>&1
+	dir="$(cd "$(dirname "$1")" && pwd -P)"
+	# Not with git: it can be missing, or refuse a checkout another user owns.
+	while [ ! -e "$dir/.git" ]; do
+		[ -n "$dir" ] || return 1
+		dir="${dir%/*}"
+	done
 }
 
 self_update_latest_release_json_github() {
@@ -2065,8 +2083,9 @@ self_update_cache_load() {
 		esac
 	done <"$path"
 
+	# Bash reads a leading zero as octal, and very long numbers overflow.
 	case "$SELF_UPDATE_CACHE_CHECKED_AT" in
-	'' | *[!0-9]*)
+	'' | *[!0-9]* | 0?* | ????????????*)
 		return 2
 		;;
 	esac
@@ -2109,7 +2128,7 @@ self_update_cache_write() {
 	local tmp=""
 
 	dir="$(dirname "$path")"
-	if ! mkdir -p "$dir"; then
+	if ! mkdir -p "$dir" 2>/dev/null; then
 		debug "self-update: failed to create cache dir: $dir"
 		return 1
 	fi
@@ -2121,13 +2140,13 @@ self_update_cache_write() {
 			printf 'checked_at=%s\n' "$checked_at"
 			printf 'latest_tag=%s\n' "$latest_tag"
 		} >"$tmp"
-	); then
+	) 2>/dev/null; then
 		debug "self-update: failed to write cache temp file: $tmp"
-		rm -f "$tmp"
+		rm -f "$tmp" 2>/dev/null
 		return 1
 	fi
 
-	if ! mv "$tmp" "$path"; then
+	if ! mv -f "$tmp" "$path" 2>/dev/null; then
 		debug "self-update: failed to move cache file into place: $path"
 		rm -f "$tmp"
 		return 1
@@ -2219,7 +2238,11 @@ maybe_self_update() {
 
 	if [ "$live_check_needed" -eq 1 ]; then
 		if ! release_json="$(self_update_latest_release_json_github "$repo")"; then
-			debug "self-update: failed to fetch latest release tag; skipping"
+			if [ "$SELF_UPDATE_FORCE_REFRESH" -eq 1 ]; then
+				warn "updates: self-update metadata fetch failed; continuing"
+			else
+				debug "self-update: failed to fetch latest release tag; skipping"
+			fi
 			return 0
 		fi
 	fi
@@ -2455,7 +2478,8 @@ doctor_record() {
 	if json_enabled; then
 		json_emit_doctor_check "$check" "$status" "$message"
 	else
-		printf '%-5s %-20s %s\n' "$(printf '%s' "$status" | tr '[:lower:]' '[:upper:]')" "$check" "$message"
+		# LC_ALL=C, because in Turkish the capital of i is not I.
+		printf '%-5s %-20s %s\n' "$(printf '%s' "$status" | LC_ALL=C tr '[:lower:]' '[:upper:]')" "$check" "$message"
 	fi
 }
 
@@ -2491,13 +2515,13 @@ run_doctor() {
 		if self_update_is_git_checkout "$self_path"; then
 			doctor_record self_update_path warn "git checkout detected; self-update is intentionally disabled"
 		elif [ -L "$self_path" ]; then
-			doctor_record self_update_path warn "symlink install detected; update through its package manager"
+			doctor_record self_update_path warn "symlink install detected; self-update is off, so update the file it points to or reinstall a regular copy"
 		elif [ -w "$(dirname "$self_path")" ]; then
 			doctor_record self_update_path ok "installed copy is writable"
 		elif cmd_exists sudo; then
 			doctor_record self_update_path warn "installed copy is not writable; it updates only with --self-update, which uses sudo (reinstall to ~/.local/bin to avoid it)"
 		else
-			doctor_record self_update_path warn "installed copy is not writable; update through its package manager or reinstall to ~/.local/bin"
+			doctor_record self_update_path warn "installed copy is not writable; reinstall to ~/.local/bin"
 		fi
 	fi
 
@@ -4571,6 +4595,9 @@ module_skills() {
 		log "DRY RUN: ${argv[*]}"
 		return 0
 	fi
+
+	# Called by its path, npx stays in the current directory, where the project is.
+	[ "$SKILLS_PROJECT" -eq 0 ] || argv[0]="$(command_path "${argv[0]}")"
 
 	if [ "$NON_INTERACTIVE" -eq 1 ]; then
 		# Not --yes: that also installs updates with critical security findings.

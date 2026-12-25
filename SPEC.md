@@ -76,7 +76,7 @@ v2.4 preserves the stable v2 contract. `--check` lists available updates without
 - **Empty:** "All packages are up-to-date" message per module when nothing to upgrade.
 - **Error:** `ERROR: ...` on stderr; module marked FAIL in summary; exit code 1. The closing recap shows why each module failed or was skipped, and the run ends with a `--only` retry hint; `--log-level warn` keeps the failures and the hint, and `error` hides both.
 - **Permission denied:** `WARN:` message when self-update lacks write access or a valid Windows install receipt; the run skips gracefully instead of elevating on Windows.
-- **Offline/degraded:** Self-update silently skips on network failure; individual modules fail based on their own tool's behavior.
+- **Offline/degraded:** Self-update skips on network failure, with a warning only when `--self-update` asked for it; individual modules fail based on their own tool's behavior.
 - **Accessibility:** Plain-text output; emoji disabled with `--no-emoji`; colors disabled with `--no-color` / `NO_COLOR=1`.
 
 ## 3) CLI Contract (v2.0 stability guarantee)
@@ -747,6 +747,7 @@ Purpose: update AI coding CLIs that a package manager does not own.
   - `CI` environment variable is set
   - Running from a git checkout (development)
   - Installed as a symlink
+  - Read from standard input, for example `bash -s < updates`
 - Eligible releases **MUST** be published (`draft=false`, `prerelease=false`), immutable, and expose GitHub asset `digest` values for the required assets.
 - Verification flow:
   - download the required assets
@@ -802,6 +803,7 @@ Purpose: update AI coding CLIs that a package manager does not own.
   - Malicious or tampered GitHub release asset: mitigated by immutable releases, GitHub asset digests, `SHA256SUMS`, manifest validation, and HTTPS.
   - pip parallel upgrades retain separate package logs; replay happens as each worker completes.
   - `--pip-force` is explicitly opt-in and documented as unsafe.
+  - Untrusted current directory: on Unix, Python and pip run from `/`, so a checkout cannot supply modules to them or appear as an installed package.
 - **Privilege escalation:** `updates` uses `sudo` for Linux system package upgrades and, only with an explicit `--self-update`, to replace a copy installed in a directory you cannot write to. `mas` runs `sudo` itself. Native Windows self-update never elevates; unknown or non-writable layouts warn and skip.
 
 ## 11) Reliability & Failure Modes

@@ -479,6 +479,11 @@ assert rows[-1]["event"] == "doctor_summary"
 assert rows[-1]["fail"] == 1
 assert any(row.get("check") == "self_update_cache" and row["status"] == "fail" for row in rows)
 PY
+		# In Turkish, the capital of i is not I. Without this locale, skip.
+		if localedef -i tr_TR -f UTF-8 "${tmp_dir}/tr_TR.UTF-8" 2>/dev/null; then
+			out="$(LOCPATH="$tmp_dir" LC_ALL=tr_TR.UTF-8 HOME="$doctor_home" XDG_CACHE_HOME="$bad_cache_home" "$SCRIPT" --doctor)" || true
+			grep -q '^FAIL  self_update_cache' <<<"$out"
+		fi
 	fi
 }
 
@@ -1223,6 +1228,29 @@ if [ "$(grep -c '^pip help$' "$CALL_LOG")" -ne 1 ]; then
 	echo "Expected one pip help call for all capability checks" >&2
 	exit 1
 fi
+
+UPDATES_TEST_CASE
+
+run_test "a checkout in the current directory does not affect Python" <<'UPDATES_TEST_CASE'
+setup_python_guard_fixture
+checkout="${tmp_dir}/python-checkout"
+mkdir -p "${checkout}/project.egg-info" "${checkout}/tmp"
+printf 'Metadata-Version: 2.1\nName: project\nVersion: 1.0\nRequires-Dist: idna<3.11\n' >"${checkout}/project.egg-info/PKG-INFO"
+# The helpers still find their files when TMPDIR is relative.
+run_in_checkout() { (cd "$checkout" && TMPDIR=tmp PYTHONUSERBASE="$python_user_base" PYTHONPATH="$python_path" "$SCRIPT" --only "$1" --no-emoji >/dev/null 2>&1); }
+: >"$CALL_LOG"
+run_in_checkout python
+grep -q '^python -m pip install -U --user --break-system-packages --only-binary=:all: idna pyelftools$' "$CALL_LOG"
+echo 'raise SystemExit("imported from the current directory")' >"${checkout}/json.py"
+run_in_checkout python
+run_in_checkout node
+# PATH can name the project's own Python with a relative folder.
+mkdir -p "${checkout}/bin"
+printf '#!/usr/bin/env bash\necho project-python >>"$CALL_LOG"\nexec "%s" "$@"\n' "${stub_bin}/python" >"${checkout}/bin/python"
+chmod +x "${checkout}/bin/python"
+: >"$CALL_LOG"
+PATH="bin:$PATH" run_in_checkout python
+grep -q '^project-python$' "$CALL_LOG"
 
 UPDATES_TEST_CASE
 
@@ -2239,6 +2267,8 @@ if [ -n "$SYSTEM_NODE" ]; then
 	write_stub_to_dir "$self_update_node_bin" uname 'echo Darwin'
 	# shellcheck disable=SC2016
 	write_stub_to_dir "$self_update_node_bin" brew 'echo "brew $*" >>"$CALL_LOG"'
+	write_stub_to_dir "$self_update_node_bin" python 'exit 127'
+	write_stub_to_dir "$self_update_node_bin" python3 'exit 127'
 	write_stub_to_dir "$self_update_node_bin" node "exec \"$SYSTEM_NODE\" \"\$@\""
 	write_self_update_curl_stub "$self_update_node_bin"
 	create_self_update_fixture "$self_update_node_fixture" "$SELF_UPDATE_NEXT_TEST_VERSION"
@@ -2403,7 +2433,13 @@ write_stub npx 'echo "npx $*" >>"$CALL_LOG"; pwd -P >>"$CALL_LOG"'
 out="$(cd "$skills_project" && env HOME="$skills_npx_home" "$SCRIPT" -n --only skills --no-emoji --no-color)"
 echo "$out" | grep -q '^==> skills END (OK)'
 grep -q '^npx --yes skills update --global$' "$CALL_LOG"
+grep -qx / "$CALL_LOG"
+: >"$CALL_LOG"
+echo 'SKILLS_PROJECT=1' >>"${skills_npx_home}/.updatesrc"
+(cd "$skills_project" && env HOME="$skills_npx_home" "$SCRIPT" -n --only skills --no-emoji --no-color >/dev/null)
+grep -q '^npx --yes skills update --project --global$' "$CALL_LOG"
 grep -Fxq "$(cd "$skills_project" && pwd -P)" "$CALL_LOG"
+echo 'SKILLS_NPX=1' >"${skills_npx_home}/.updatesrc"
 : >"$CALL_LOG"
 out="$(env HOME="$skills_npx_home" "$SCRIPT" --dry-run --only skills --no-emoji --no-color)"
 echo "$out" | grep -q '^DRY RUN: npx --yes skills update --global$'
@@ -2581,10 +2617,11 @@ exit 1
 # shellcheck disable=SC2016
 write_stub npx '
 echo "npx $*" >>"$CALL_LOG"
+echo "npx runs in $PWD" >>"$CALL_LOG"
 echo "{\"example-cli\":\"2.0.0\"}"
 '
 # shellcheck disable=SC2016
-write_stub npm 'echo "npm $*" >>"$CALL_LOG"'
+write_stub npm 'echo "npm $*" >>"$CALL_LOG"; echo "npm runs in $PWD" >>"$CALL_LOG"'
 : >"$CALL_LOG"
 out="$("$SCRIPT" --dry-run --only node --no-emoji --no-color)"
 echo "$out" | grep -q 'DRY RUN: npx --yes npm-check-updates -g --enginesNode --jsonUpgraded --packageManager npm'
@@ -2595,6 +2632,13 @@ fi
 out="$("$SCRIPT" --only node --no-emoji --no-color)"
 echo "$out" | grep -q '^==> node END (OK)'
 grep -q '^npx --yes npm-check-updates -g --enginesNode --jsonUpgraded --packageManager npm$' "$CALL_LOG"
+# npx would run a copy that the current project brings along. npm goes with it,
+# because asdf and mise choose the Node version by directory.
+grep -qx 'npx runs in /' "$CALL_LOG"
+[ "$(grep '^npm runs in ' "$CALL_LOG" | sort -u)" = 'npm runs in /' ]
+: >"$CALL_LOG"
+"$SCRIPT" --check --only node --no-emoji --no-color >/dev/null 2>&1 || true
+grep -qx 'npx runs in /' "$CALL_LOG"
 
 UPDATES_TEST_CASE
 
@@ -4231,8 +4275,96 @@ UPDATES_TEST_CASE
 
 run_test "Unix self-update works when started as a bare file name" <<'UPDATES_TEST_CASE'
 setup_self_update_case bare-name
+# Python must not import this instead of its own json module.
+echo 'raise SystemExit(1)' >"${su_dir}/install/json.py"
 (cd "${su_dir}/install" && "${su_env[@]}" /bin/bash updates --only brew --no-color >/dev/null 2>&1)
 [ "$("$su_script" --version)" = "$SELF_UPDATE_NEXT_TEST_VERSION" ]
+
+UPDATES_TEST_CASE
+
+run_test "a script read from standard input does not self-update the shell" <<'UPDATES_TEST_CASE'
+setup_self_update_case stdin
+# Stands in for the real bash, which $0 names here and PATH would find.
+printf '#!/bin/bash\nexec -a bash /bin/bash "$@"\n' >"${su_dir}/bin/bash"
+chmod +x "${su_dir}/bin/bash"
+cp "${su_dir}/bin/bash" "${su_dir}/bash-before"
+: >"$CALL_LOG"
+rc=0
+(cd "$su_dir" && "${su_env[@]}" bash -s -- --only brew --no-color <"$su_script" >/dev/null 2>&1) || rc=$?
+cmp "${su_dir}/bash-before" "${su_dir}/bin/bash"
+[ "$rc" -eq 0 ]
+grep -q '^brew update$' "$CALL_LOG"
+
+UPDATES_TEST_CASE
+
+run_test "Unix self-update leaves a git checkout alone when git cannot read it" <<'UPDATES_TEST_CASE'
+setup_self_update_case checkout
+"$SYSTEM_GIT" init -q "${su_dir}/install"
+# As when git is missing, or refuses a checkout that another user owns.
+write_stub_to_dir "${su_dir}/bin" git 'exit 128'
+# A linked folder, such as a ~/bin that points into a dotfiles checkout.
+ln -s "${su_dir}/install" "${su_dir}/link"
+"${su_env[@]}" "${su_dir}/link/updates" --only brew --no-color >/dev/null 2>&1
+[ "$("$su_script" --version)" = "$SELF_UPDATE_CURRENT_TEST_VERSION" ]
+out="$("${su_env[@]}" "${su_dir}/link/updates" --doctor --no-color)"
+grep -q '^WARN  self_update_path     git checkout detected' <<<"$out"
+
+UPDATES_TEST_CASE
+
+run_test "an unusable self-update cache neither stops nor clutters a run" <<'UPDATES_TEST_CASE'
+setup_self_update_case bad-cache
+cache_file="${su_dir}/xdg/updates/self-update-amanthanvi_updates.cache"
+mkdir "${su_dir}/xdg/updates"
+# Bash would read the first as octal; the second does not fit into a number.
+for checked_at in 0999 99999999999999999999; do
+	printf 'checked_at=%s\nlatest_tag=v%s\n' "$checked_at" "$SELF_UPDATE_CURRENT_TEST_VERSION" >"$cache_file"
+	cp "$SCRIPT" "$su_script"
+	out="$("${su_env[@]}" "$su_script" --only brew --log-level error --no-color 2>&1)"
+	[ "$("$su_script" --version)" = "$SELF_UPDATE_NEXT_TEST_VERSION" ]
+	[ -z "$out" ]
+done
+rm "$cache_file"
+# A cache directory that another user owns, open or closed to others.
+for mode in u-w u-rwx; do
+	cp "$SCRIPT" "$su_script"
+	chmod "$mode" "${su_dir}/xdg/updates"
+	out="$("${su_env[@]}" "$su_script" --only brew --log-level error --no-color 2>&1)"
+	chmod u+rwx "${su_dir}/xdg/updates"
+	[ "$("$su_script" --version)" = "$SELF_UPDATE_NEXT_TEST_VERSION" ]
+	[ -z "$out" ]
+done
+
+UPDATES_TEST_CASE
+
+run_test "--self-update says when the release check fails" <<'UPDATES_TEST_CASE'
+setup_self_update_case offline
+write_stub_to_dir "${su_dir}/bin" curl 'exit 22'
+out="$("${su_env[@]}" "$su_script" --only brew --self-update --no-color 2>&1)"
+grep -q '^WARN: updates: self-update metadata fetch failed; continuing$' <<<"$out"
+out="$("${su_env[@]}" "$su_script" --only brew --no-color 2>&1)"
+if grep -q 'self-update' <<<"$out"; then
+	echo "Expected no message about a check that nobody asked for" >&2
+	exit 1
+fi
+
+UPDATES_TEST_CASE
+
+run_test "Unix self-update installs nothing whose digest or checksum is wrong" <<'UPDATES_TEST_CASE'
+setup_self_update_case checksums
+sums="${su_dir}/fixture/SHA256SUMS"
+sums_digest="$(sha256_file_test "$sums")"
+# The digest in the release belongs to another script.
+echo '# changed' >>"${su_dir}/fixture/updates"
+out="$("${su_env[@]}" "$su_script" --only brew --no-color 2>&1)"
+grep -q 'self-update script digest mismatch; continuing' <<<"$out"
+[ "$("$su_script" --version)" = "$SELF_UPDATE_CURRENT_TEST_VERSION" ]
+# The digests match, but SHA256SUMS lists another script.
+create_self_update_fixture "${su_dir}/fixture" "$SELF_UPDATE_NEXT_TEST_VERSION"
+printf '%064d  updates\n' 0 >"$sums"
+sed -i.bak "s/${sums_digest}/$(sha256_file_test "$sums")/" "${su_dir}/fixture/release.json"
+out="$("${su_env[@]}" "$su_script" --only brew --no-color 2>&1)"
+grep -q 'self-update checksum mismatch; continuing' <<<"$out"
+[ "$("$su_script" --version)" = "$SELF_UPDATE_CURRENT_TEST_VERSION" ]
 
 UPDATES_TEST_CASE
 
