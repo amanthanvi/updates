@@ -80,10 +80,11 @@ class Case:
         return True
 
     def stop(self):
+        # A case ends what it started before it ends itself.
         for sig in (signal.SIGTERM, signal.SIGKILL):
             try:
                 os.killpg(self.process.pid, sig)
-                self.process.wait(timeout=2)
+                self.process.wait(timeout=5)
             except (ProcessLookupError, subprocess.TimeoutExpired):
                 pass
 

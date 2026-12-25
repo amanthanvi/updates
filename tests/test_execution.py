@@ -588,8 +588,19 @@ def main(args):
         return 0
     if args[:1] == ['--case'] and len(args) == 3:
         name, done_file = args[1:]
+        test = ExecutionTests(name)
+
+        def stop(number, frame):
+            # The commands under test have sessions of their own, and a stub
+            # that waits for its test would otherwise wait forever.
+            try:
+                test.tearDown()
+            finally:
+                os._exit(1)
+
+        signal.signal(signal.SIGTERM, stop)
         report = io.StringIO()
-        result = unittest.TextTestRunner(stream=report, verbosity=0).run(ExecutionTests(name))
+        result = unittest.TextTestRunner(stream=report, verbosity=0).run(test)
         if not result.wasSuccessful() or result.skipped or result.testsRun != 1:
             print(report.getvalue())
             return 1
