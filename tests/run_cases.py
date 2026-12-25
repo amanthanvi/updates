@@ -1,0 +1,195 @@
+#!/usr/bin/env python3
+"""Run the Unix test cases side by side, each in a process of its own.
+
+usage: tests/run_cases.py [--jobs N] [--suite NAME] [--list] [FILTER]
+
+Each suite prints its registered cases with --list and runs one of them with
+--case NAME DONE_FILE. A case has passed only if its process exits 0 and, as its
+last step, wrote its own name to DONE_FILE: one that stops early has not passed.
+"""
+import argparse
+import os
+from pathlib import Path
+import shutil
+import signal
+import subprocess
+import sys
+import tempfile
+import time
+
+
+ROOT = Path(__file__).resolve().parents[1]
+SUITES = {
+    'cli': ['bash', str(ROOT / 'tests' / 'test_cli.sh')],
+    'execution': [sys.executable, str(ROOT / 'tests' / 'test_execution.py')],
+    'release': ['bash', str(ROOT / 'tests' / 'test_release.sh')],
+}
+# Started first, so that no long case is left running alone at the end. The
+# order changes nothing else, and a name that no longer exists is harmless.
+LONGEST_FIRST = (
+    'test_heartbeat_is_live_and_quiet_mode_has_no_helper',
+    'still-running messages pause while a command reads keys',
+    'test_parent_signals_stop_active_commands',
+    'test_instant_commands_never_stall_the_run',
+    'still-running messages pause during a raw-mode prompt on a real terminal',
+    'test_sigterm_stops_a_tools_own_workers',
+)
+# Only ends a case that hangs. The longest one takes about 31 seconds.
+CASE_LIMIT = 300
+
+
+class Case:
+    def __init__(self, suite, name):
+        self.suite = suite
+        self.name = name
+        self.process = None
+        self.problem = ''
+
+    def start(self, folder):
+        """Start with a temp folder, HOME and cache that no other case uses."""
+        self.folder = folder
+        home = folder / 'home'
+        temp = folder / 'tmp'
+        home.mkdir(parents=True)
+        temp.mkdir()
+        # A shared XDG folder would also share the lock that updates takes.
+        env = {key: value for key, value in os.environ.items() if not key.startswith('XDG_')}
+        env.update(HOME=str(home), TMPDIR=str(temp))
+        self.started = time.monotonic()
+        with (folder / 'output').open('wb') as output:
+            self.process = subprocess.Popen(
+                SUITES[self.suite] + ['--case', self.name, str(folder / 'done')], cwd=ROOT, env=env,
+                stdin=subprocess.DEVNULL, stdout=output, stderr=subprocess.STDOUT, start_new_session=True)
+
+    def finished(self):
+        status = self.process.poll()
+        self.seconds = time.monotonic() - self.started
+        if status is None:
+            if self.seconds < CASE_LIMIT:
+                return False
+            self.stop()
+            self.problem = f'still running after {CASE_LIMIT} seconds'
+        elif status < 0:
+            self.problem = f'ended by {signal.Signals(-status).name}'
+        elif status:
+            self.problem = f'exit {status}'
+        else:
+            done = self.folder / 'done'
+            if not done.exists() or done.read_text() != self.name:
+                self.problem = 'exit 0, but it stopped before its end'
+        return True
+
+    def stop(self):
+        for sig in (signal.SIGTERM, signal.SIGKILL):
+            try:
+                os.killpg(self.process.pid, sig)
+                self.process.wait(timeout=2)
+            except (ProcessLookupError, subprocess.TimeoutExpired):
+                pass
+
+    def report(self):
+        output = (self.folder / 'output').read_text(errors='replace').rstrip('\n')
+        print(f'{"FAIL" if self.problem else "ok":4} {self.seconds:6.2f}s  {self.suite}: {self.name}' +
+              (f' ({self.problem})' if self.problem else ''))
+        for line in output.splitlines():
+            print('    | ' + line)
+        sys.stdout.flush()
+
+
+def positive(text):
+    value = int(text)
+    if value < 1:
+        raise ValueError
+    return value
+
+
+def registered(suites):
+    cases = []
+    for suite in suites:
+        listing = subprocess.run(SUITES[suite] + ['--list'], cwd=ROOT, stdin=subprocess.DEVNULL,
+                                 stdout=subprocess.PIPE, text=True)
+        names = listing.stdout.splitlines()
+        if listing.returncode or not names:
+            sys.exit(f'tests: could not list the cases of the {suite} suite (exit {listing.returncode})')
+        repeated = sorted({name for name in names if names.count(name) > 1})
+        if repeated:
+            sys.exit(f'tests: the {suite} suite has two cases with one name: {", ".join(repeated)}')
+        cases += [Case(suite, name) for name in names]
+    return cases
+
+
+def run(cases, jobs, root):
+    """Run every case, at most `jobs` at a time, and return those that ended."""
+    order = {name: index for index, name in enumerate(LONGEST_FIRST)}
+    waiting = sorted(cases, key=lambda case: order.get(case.name, len(order)))
+    running, ended = [], []
+    try:
+        while waiting or running:
+            while waiting and len(running) < jobs:
+                case = waiting.pop(0)
+                running.append(case)
+                case.start(root / str(len(ended) + len(running)))
+            time.sleep(.01)
+            for case in [case for case in running if case.finished()]:
+                running.remove(case)
+                ended.append(case)
+                case.report()
+    finally:
+        for case in running:
+            if case.process:
+                case.stop()
+    return ended
+
+
+def main():
+    parser = argparse.ArgumentParser(description='Run the Unix test cases side by side.')
+    parser.add_argument('--jobs', '-j', type=positive, default=os.environ.get('UPDATES_TEST_JOBS') or None,
+                        help='cases to run at once (default: UPDATES_TEST_JOBS, or one per CPU); 1 for debugging')
+    parser.add_argument('--suite', action='append', choices=SUITES, help='run only this suite (repeatable)')
+    parser.add_argument('--list', action='store_true', help='print the registered cases and exit')
+    parser.add_argument('filter', nargs='?', default='', help='run only cases whose name contains this text')
+    options = parser.parse_args()
+    if hasattr(os, 'sched_getaffinity'):
+        cpus = len(os.sched_getaffinity(0))
+    else:
+        cpus = os.cpu_count() or 1
+    jobs = options.jobs or cpus
+
+    cases = [case for case in registered(options.suite or SUITES) if options.filter in case.name]
+    if not cases:
+        print(f'No case matched: {options.filter}', file=sys.stderr)
+        return 2
+    if options.list:
+        for case in cases:
+            print(f'{case.suite}: {case.name}')
+        return 0
+
+    def terminate(number, frame):
+        raise SystemExit(128 + number)
+
+    signal.signal(signal.SIGTERM, terminate)
+    started = time.monotonic()
+    root = Path(tempfile.mkdtemp(prefix='updates-tests-'))
+    try:
+        ended = run(cases, jobs, root)
+    except KeyboardInterrupt:
+        print('Interrupted.', file=sys.stderr)
+        return 130
+    finally:
+        # Some cases take write permission away from folders of their own.
+        for folder, _, _ in os.walk(root):
+            os.chmod(folder, 0o700)
+        shutil.rmtree(root, ignore_errors=True)
+
+    failed = [case for case in ended if case.problem]
+    print(f'\n{len(ended)} of {len(cases)} registered cases ran in {time.monotonic() - started:.1f}s '
+          f'(jobs: {jobs}): {len(ended) - len(failed)} passed, {len(failed)} failed')
+    for case in failed:
+        print(f'FAILED {case.suite}: {case.name} ({case.problem})')
+    if len(ended) != len(cases):
+        print('FAILED not every registered case ran')
+    return 1 if failed or len(ended) != len(cases) else 0
+
+
+if __name__ == '__main__':
+    sys.exit(main())

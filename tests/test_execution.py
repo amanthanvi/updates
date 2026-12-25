@@ -580,5 +580,21 @@ class ExecutionTests(unittest.TestCase):
                 self.assertEqual(process.wait(timeout=5), 0)
 
 
+def main(args):
+    """Serve tests/run_cases.py: print the cases, or run one of them."""
+    if args == ['--list']:
+        print('\n'.join(unittest.defaultTestLoader.getTestCaseNames(ExecutionTests)))
+        return 0
+    if args[:1] == ['--case'] and len(args) == 3:
+        name, done_file = args[1:]
+        result = unittest.TextTestRunner(verbosity=0).run(ExecutionTests(name))
+        if not result.wasSuccessful() or result.skipped or result.testsRun != 1:
+            return 1
+        Path(done_file).write_text(name)
+        return 0
+    runner = str(ROOT / 'tests' / 'run_cases.py')
+    os.execv(sys.executable, [sys.executable, runner, '--suite', 'execution'] + args)
+
+
 if __name__ == '__main__':
-    unittest.main(verbosity=2)
+    sys.exit(main(sys.argv[1:]))

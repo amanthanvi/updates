@@ -4,9 +4,9 @@ set -euo pipefail
 
 cd "$(dirname "${BASH_SOURCE[0]}")/.."
 
-./tests/test_cli.sh
-python3 ./tests/test_execution.py
-bash ./tests/test_release.sh
+# Runs the cases side by side. Pass --jobs 1 to run them one at a time, or part
+# of a name to run only the cases that contain it.
+python3 ./tests/run_cases.py "$@"
 
 if command -v pwsh >/dev/null 2>&1; then
 	# shellcheck disable=SC2016

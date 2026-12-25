@@ -4,8 +4,21 @@ set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 SCRIPT="${ROOT}/updates"
-TEST_FILTER="${1:-}"
+
+# tests/run_cases.py runs each case in a process of its own, several at a time:
+# --list prints their names, and --case NAME DONE_FILE runs one. Called with
+# anything else, such as part of a name, this script starts that runner.
+TEST_CASE=""
+TEST_DONE_FILE=""
 TEST_MATCHED=0
+case "${1:-}" in
+--list) ;;
+--case)
+	TEST_CASE="$2"
+	TEST_DONE_FILE="$3"
+	;;
+*) exec python3 "${ROOT}/tests/run_cases.py" --suite cli "$@" ;;
+esac
 
 tmp_dir="$(mktemp -d)"
 trap 'rm -rf "$tmp_dir"' EXIT
@@ -38,7 +51,8 @@ if [ -z "$SYSTEM_PYTHON3" ]; then
 	echo "python3 is required for tests/test_cli.sh" >&2
 	exit 1
 fi
-if ! "$SYSTEM_PYTHON3" -c '
+# Listing comes first, so each case need not check this again.
+if [ -z "$TEST_CASE" ] && ! "$SYSTEM_PYTHON3" -c '
 try:
     import packaging.requirements
 except Exception:
@@ -65,11 +79,7 @@ write_stub_to_dir() {
 	shift 2
 	local body="$*"
 
-	cat >"${dir}/${name}" <<EOF
-#!/usr/bin/env bash
-set -euo pipefail
-${body}
-EOF
+	printf '#!/usr/bin/env bash\nset -euo pipefail\n%s\n' "$body" >"${dir}/${name}"
 	chmod +x "${dir}/${name}"
 }
 
@@ -133,20 +143,23 @@ esac
 # real system binaries (e.g. /usr/bin/apt-get on Ubuntu CI) from interfering.
 ensure_linux_pm_path() {
 	[ -z "${LINUX_PM_PATH:-}" ] || return 0
-	local linux_sys_bin dir f name
+	local linux_sys_bin dir f commands
 	linux_sys_bin="${tmp_dir}/linux-sys-bin"
 	mkdir -p "$linux_sys_bin"
 	for dir in /usr/bin /bin /usr/sbin /sbin; do
 		[ -d "$dir" ] || continue
+		commands=()
 		for f in "$dir"/*; do
 			[ -x "$f" ] || continue
-			name="$(basename "$f")"
-			case "$name" in
+			case "${f##*/}" in
 			apt-get | dnf | yum | pacman | zypper | apk) continue ;;
 			esac
-			[ ! -e "${linux_sys_bin}/${name}" ] || continue
-			ln -s "$f" "${linux_sys_bin}/${name}" 2>/dev/null || true
+			commands+=("$f")
 		done
+		# One ln for the whole folder: starting two programs for each of a few
+		# thousand commands took many seconds. It keeps a link that an earlier
+		# folder made, and reports that as an error.
+		[ "${#commands[@]}" -eq 0 ] || ln -s "${commands[@]}" "$linux_sys_bin/" 2>/dev/null || true
 	done
 	LINUX_PM_PATH="${stub_bin}:${linux_sys_bin}"
 }
@@ -408,9 +421,14 @@ write_stub skills 'echo "skills $*" >>"$CALL_LOG"'
 # shellcheck disable=SC2016
 write_stub softwareupdate 'echo "softwareupdate $*" >>"$CALL_LOG"'
 
+# Every case asks this first. While listing, the answer is no after its name.
 test_selected() {
-	local name="$1"
-	[ -z "$TEST_FILTER" ] || case "$name" in *"$TEST_FILTER"*) return 0 ;; *) return 1 ;; esac
+	if [ -z "$TEST_CASE" ]; then
+		printf '%s\n' "$1"
+		return 1
+	fi
+	[ "$1" = "$TEST_CASE" ] || return 1
+	TEST_MATCHED=$((TEST_MATCHED + 1))
 }
 
 run_doctor_tests() {
@@ -426,8 +444,6 @@ run_doctor_tests() {
 	mkdir -p "$doctor_home"
 
 	if test_selected "doctor human output is local and read-only"; then
-		TEST_MATCHED=1
-		echo "Test: doctor human output is local and read-only"
 		find "$doctor_home" -print | sort >"$doctor_before"
 		out="$(HOME="$doctor_home" UPDATES_SELF_UPDATE=1 "$SCRIPT" --doctor --no-color --no-emoji)"
 		find "$doctor_home" -print | sort >"$doctor_after"
@@ -438,16 +454,12 @@ run_doctor_tests() {
 	fi
 
 	if test_selected "doctor ignores log-file without mutation"; then
-		TEST_MATCHED=1
-		echo "Test: doctor ignores log-file without mutation"
 		HOME="$doctor_home" "$SCRIPT" --doctor --log-file "$doctor_log" --no-color --no-emoji >/dev/null
 		[ ! -e "$doctor_log" ]
 		[ ! -e "$(dirname "$doctor_log")" ]
 	fi
 
 	if test_selected "doctor JSONL is pure and order independent"; then
-		TEST_MATCHED=1
-		echo "Test: doctor JSONL is pure and order independent"
 		HOME="$doctor_home" "$SCRIPT" --doctor --json >"$json_file" 2>"$json_stderr"
 		[ ! -s "$json_stderr" ]
 		"$SYSTEM_PYTHON3" - "$json_file" <<'PY'
@@ -463,8 +475,6 @@ PY
 	fi
 
 	if test_selected "invalid doctor cache exits 1"; then
-		TEST_MATCHED=1
-		echo "Test: invalid doctor cache exits 1"
 		mkdir -p "${bad_cache_home}/updates"
 		printf 'checked_at=invalid\nlatest_tag=not-semver\n' >"${bad_cache_home}/updates/self-update-amanthanvi_updates.cache"
 		set +e
@@ -489,8 +499,6 @@ run_signal_tests() {
 		if ! test_selected "${signal} exits ${expected} and terminates active child"; then
 			continue
 		fi
-		TEST_MATCHED=1
-		echo "Test: ${signal} exits ${expected} and terminates active child"
 		pid_file="${tmp_dir}/signal-${signal}.pid"
 		ready_file="${tmp_dir}/signal-${signal}.ready"
 		output="${tmp_dir}/signal-${signal}.out"
@@ -578,12 +586,10 @@ run_signal_tests
 run_test() {
 	local name="$1"
 	local body=""
-	body="$(cat)"
 	if ! test_selected "$name"; then
 		return 0
 	fi
-	TEST_MATCHED=1
-	echo "Test: $name"
+	body="$(cat)"
 	eval "$body"
 }
 
@@ -4019,12 +4025,10 @@ chmod u+w "${su_dir}/install"
 
 UPDATES_TEST_CASE
 
-if [ -n "$TEST_FILTER" ] && [ "$TEST_MATCHED" -eq 0 ]; then
-	echo "No selectable test matched: $TEST_FILTER" >&2
-	exit 2
-fi
-if [ -n "$TEST_FILTER" ]; then
-	echo "Selected tests passed."
-else
-	echo "All tests passed."
+if [ -n "$TEST_CASE" ]; then
+	if [ "$TEST_MATCHED" -ne 1 ]; then
+		echo "Expected one case with this name, found ${TEST_MATCHED}: ${TEST_CASE}" >&2
+		exit 2
+	fi
+	printf '%s' "$TEST_CASE" >"$TEST_DONE_FILE"
 fi
