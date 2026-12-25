@@ -1,3 +1,10 @@
+# Fix: a stop line lost to the timer
+
+- [x] When the `still running` helper's timer fires just as the line that stops it arrives, Bash can take the line and still report a timeout. The helper now also ends when its command is gone, and still sees commands that `sudo` runs as root.
+- [x] Tests: a run whose stop line is always lost still ends; messages continue for a command that `kill -0` may not reach, and after an earlier helper left its stop line unread. Each line names its command, so a leftover one is ignored.
+
+---
+
 # Release preparation: v2.6.0
 
 - [x] Include the safer defaults from #40, the flag and dry-run fixes from #45, the faster runs from #41 and #42, the helper process fix from #47, and the release gate from #37.
