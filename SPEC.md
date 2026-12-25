@@ -263,6 +263,7 @@ Lists what a run with the same options would update. It installs nothing, never 
 - Human output is one line per module, up to 20 packages each (all at `debug`), and a closing `==> CHECK packages=<N> outdated=<N> current=<N> unknown=<N> skip=<N> fail=<N>`. `--json` emits the `outdated`, `check_result`, and `check_summary` events instead of module events.
 - System package managers answer from their last index refresh, because refreshing needs root; the module's remark names the command that refreshes it.
 - A repo that a run would skip is not fetched, and one whose history has diverged is a failure, as in a run. Fetches ask for nothing, as pulls do under `-n` (§8.2), and use SSH in batch mode unless a custom SSH command is configured.
+- When two or more repos can be pulled, they are first fetched in the background, at most four at a time. There, a custom SSH command runs only if its program is named `ssh`, in batch mode. A fetch that fails is run again on its own, in the foreground, and that result counts.
 - Candidates are what the tool reports. Guards that run at upgrade time, such as the npm engine check, can still skip one.
 
 ## 4) Configuration File (~/.updatesrc)
