@@ -1638,6 +1638,11 @@ summary_line="$(grep -n '^==> SUMMARY ' "$recap_out" | cut -d: -f1)"
 [ "$results_line" -lt "$summary_line" ]
 # The hint names the failed modules.
 [ "$(tail -n 1 "$recap_out")" = "Retry just the failures: re-run the same command with --only bun" ]
+# With --only bun, the same --require would be a usage error.
+rc=0
+BUN_STUB_UPDATE_ERROR="error: boom" "$SCRIPT" "${recap_skip[@]}" --require go --no-color >"$recap_out" 2>&1 || rc=$?
+[ "$rc" -eq 1 ]
+[ "$(tail -n 1 "$recap_out")" = "Retry just the failures: re-run the same command with --only bun and without --require" ]
 
 "$SCRIPT" "${recap_skip[@]}" --no-color --no-emoji --dry-run >"$recap_out" 2>&1
 grep -q '^Results (dry run)$' "$recap_out"

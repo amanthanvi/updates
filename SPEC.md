@@ -120,7 +120,7 @@ Execution control:
 - `--dry-run`: **MUST NOT** execute mutating commands; prints what would run.
 - `--only <list>`: run only the named modules (CSV or quoted space-separated); the last `--only` wins.
 - `--skip <list>`: skip the named modules.
-- `--require <list>`: fail a module in this list if it is skipped. Naming a module that the platform does not support or the run does not select **MUST** exit `2`. Repeated `--require` flags accumulate.
+- `--require <list>`: fail a module in this list if it is skipped. Naming a module that the platform does not support or the run does not select **MUST** exit `2`. Repeated `--require` flags accumulate. The retry hint (§5.1) ends in `and without --require` when the list names a module that the hint's `--only` leaves out.
 - `--strict`: stop on the first module failure.
 - `-n`, `--non-interactive`: avoid interactive prompts when possible.
 

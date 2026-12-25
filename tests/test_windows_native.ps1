@@ -3556,6 +3556,9 @@ if (Should-RunTest 'native payload --require fails a run whose module is skipped
             Assert-Equal -Expected 1 -Actual $config.ExitCode -Message 'REQUIRE_MODULES should apply to a full run'
             $only = Invoke-Bootstrap -InstallRoot $installRoot -ArgumentList ($common + @('--only', 'rustup')) -Environment $environment
             Assert-Equal -Expected 0 -Actual $only.ExitCode -Message 'REQUIRE_MODULES should ignore modules the run did not select'
+            Write-CmdStub -Path (Join-Path $stubDir 'pipx.cmd') -Lines @('exit /b 1')
+            $failed = Invoke-Bootstrap -InstallRoot $installRoot -ArgumentList ($common + @('--require', 'rustup')) -Environment $environment
+            Assert-Match -Text $failed.Stdout -Pattern '(?m)^Retry just the failures: re-run the same command with --only pipx and without --require\r?$' -Message 'the retry hint should not lead to a usage error'
         }
     }
 }
