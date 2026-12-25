@@ -2763,6 +2763,12 @@ if (Should-RunTest 'native payload skips the slow lookup for tools missing from 
                 Assert-Equal -Expected 'script-tool,quoted-tool' -Actual ($asked -join ',') -Message 'only names with a file on PATH should reach Get-Command'
                 $env:PATH = ''
                 Assert-True -Condition ($null -eq (Resolve-ApplicationCommand @('script-tool'))) -Message 'an empty PATH has no tools'
+                foreach ($entry in @('~', '.')) {
+                    $asked.Clear()
+                    $env:PATH = $entry
+                    $null = Resolve-ApplicationCommand @('missing.exe')
+                    Assert-Equal -Expected 'missing.exe' -Actual ($asked -join ',') -Message "Get-Command should decide for the PATH entry $entry"
+                }
             }
         } finally {
             $env:PATH = $savedPath
