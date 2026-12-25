@@ -3330,6 +3330,25 @@ if (Should-RunTest 'native go module detects and updates installed binaries') {
             Assert-Equal -Expected 1 -Actual (Invoke-ModuleCheck -ModuleName 'go') -Message 'an unknown newest version should fail the check'
             Assert-Equal -Expected 'old tagged major' -Actual (($script:CheckRows | ForEach-Object { $_.Package }) -join ' ') -Message 'updates of the other binaries should still be listed'
             Assert-Equal -Expected 'could not find the newest version of ahead' -Actual $script:CheckNote -Message 'the check should name the binary'
+
+            foreach ($case in @(
+                    @{ List = 'example.com/tools/old@latest,example.com/nope'; Expected = 0; Rows = 'old'; Note = 'cannot compare example.com/nope' },
+                    @{ List = 'example.com/current,example.com/tools/old@v1.0.0'; Expected = 3; Rows = ''; Note = 'cannot compare example.com/tools/old@v1.0.0' },
+                    @{ List = 'example.com/current,example.com/ahead@v3.0.0'; Expected = 0; Rows = ''; Note = '' },
+                    @{ List = 'example.com/ahead@v3.0.0'; Expected = 0; Rows = ''; Note = '' }
+                )) {
+                $script:GoBinaries = $case.List
+                $script:CheckRows.Clear()
+                $script:CheckNote = ''
+                Assert-Equal -Expected $case.Expected -Actual (Invoke-ModuleCheck -ModuleName 'go') -Message ('go check with GO_BINARIES={0}' -f $case.List)
+                Assert-Equal -Expected $case.Rows -Actual (@($script:CheckRows | ForEach-Object { $_.Package }) -join ' ') -Message ('go rows with GO_BINARIES={0}' -f $case.List)
+                Assert-Equal -Expected $case.Note -Actual $script:CheckNote -Message ('go note with GO_BINARIES={0}' -f $case.List)
+            }
+            $script:GoBinaries = ''
+
+            function Invoke-CapturedProcess { return [pscustomobject]@{ ExitCode = 2; Stdout = ''; Stderr = "go: cannot find GOROOT directory: C:\old`r`n"; Output = '' } }
+            Assert-Equal -Expected 2 -Actual (Invoke-ModuleGo) -Message 'a broken Go should be skipped'
+            Assert-Equal -Expected 'go env failed: go: cannot find GOROOT directory: C:\old' -Actual $script:ModuleSkipReason -Message 'the skip should give the reason of Go itself'
         }
     }
 }
@@ -3463,6 +3482,23 @@ if (Should-RunTest 'native check reads what each tool prints') {
             Assert-Equal -Expected 1 -Actual (Invoke-ModuleCheck -ModuleName 'uv') -Message 'a failed uv self-check should fail'
             Assert-Equal -Expected 'error: no network' -Actual $script:CheckNote -Message 'the uv failure should be explained'
 
+            # One broken app or extension must not hide the updates of the others,
+            # and uv 0.10.12 and older can check only for its own update.
+            $oldUv = "error: unexpected argument '{0}' found`n"
+            foreach ($case in @(
+                    @{ Module = 'pipx'; Expected = 1; Rows = 'pycowsay'; Note = 'Error: black has no metadata'; Replies = @{ 'pipx list --outdated' = @(1, "pycowsay: 0.0.0.1 -> 0.0.0.2`n", "Error: black has no metadata`n") } },
+                    @{ Module = 'gh'; Expected = 1; Rows = 'stack'; Note = 'X Failed upgrading extension poi: HTTP 404'; Replies = @{ 'gh extension upgrade --all --dry-run' = @(1, "[stack]: would have upgraded from v0.1.1 to v0.3.0`n", "X Failed upgrading extension poi: HTTP 404`n") } },
+                    @{ Module = 'uv'; Expected = 0; Rows = 'uv'; Note = 'this uv has no uv tool list --outdated'; Replies = @{ 'uv tool list --outdated' = @(2, '', ($oldUv -f '--outdated')); 'uv self update --dry-run' = @(0, '', "Would update uv from v0.10.0 to the latest version`n") } },
+                    @{ Module = 'uv'; Expected = 3; Rows = ''; Note = 'this uv has no uv tool list --outdated'; Replies = @{ 'uv self update --dry-run' = @(2, '', ($oldUv -f '--dry-run')) } }
+                )) {
+                foreach ($command in $case.Replies.Keys) { $script:Replies[$command] = $case.Replies[$command] }
+                $script:CheckRows.Clear()
+                $script:CheckNote = ''
+                Assert-Equal -Expected $case.Expected -Actual (Invoke-ModuleCheck -ModuleName $case.Module) -Message ('{0} check with a partial answer: {1}' -f $case.Module, $script:CheckNote)
+                Assert-Equal -Expected $case.Rows -Actual (@($script:CheckRows | ForEach-Object { $_.Package }) -join ' ') -Message ('{0} rows of a partial answer' -f $case.Module)
+                Assert-Equal -Expected $case.Note -Actual $script:CheckNote -Message ('{0} should say what is missing' -f $case.Module)
+            }
+
             function Resolve-ApplicationCommand { param([string[]]$Candidates) if ($Candidates -contains 'npx') { return 'npx' } }
             Assert-Equal -Expected 2 -Actual (Invoke-ModuleCheck -ModuleName 'skills') -Message 'skills through npx needs SKILLS_NPX'
             $script:SkillsNpx = $true
@@ -3553,11 +3589,12 @@ if (Should-RunTest 'native check reads what each tool prints') {
             $script:Replies['gh extension list'] = @(4, '', "To get started with GitHub CLI, please run:  gh auth login`n")
             Assert-Equal -Expected 2 -Actual (Invoke-ModuleCheck -ModuleName 'gh') -Message 'gh without a login is skipped'
 
-            $script:Replies['rustup toolchain list'] = @(0, "stable-x (active, default)`n", '')
+            $script:Replies['rustup toolchain list'] = @(0, "stable-x (active, default)`n1.95-x`n", '')
+            $script:Replies['rustup run 1.95-x rustc --version'] = @(0, "rustc 1.95.1 (ccc 2026-01-01)`n", '')
             $script:Replies['rustup run stable-x rustc --version'] = @(0, "rustc 1.99.0 (aaa 2026-01-01)`n", '')
             $script:Replies['rustup --help'] = @(0, "rustup 1.29.3 (bbb 2026-01-01)`n`nThe Rust toolchain installer`n", '')
             $script:LogLevelNum = 2
-            Assert-Equal -Expected 'stable-x 1.99.0 (aaa 2026-01-01)|rustup 1.29.3' -Actual (@((Get-ModuleInventory -ModuleName 'rustup').GetEnumerator() | ForEach-Object { '{0} {1}' -f $_.Key, $_.Value }) -join '|') -Message 'rustup should list itself, because rustup update updates it too'
+            Assert-Equal -Expected 'stable-x 1.99.0 (aaa 2026-01-01)|1.95-x 1.95.1 (ccc 2026-01-01)|rustup 1.29.3' -Actual (@((Get-ModuleInventory -ModuleName 'rustup').GetEnumerator() | ForEach-Object { '{0} {1}' -f $_.Key, $_.Value }) -join '|') -Message 'rustup should list itself, because rustup update updates it too'
             $script:LogLevelNum = 0
 
             $script:Replies['pipx list --outdated'] = @(2, '', "usage: pipx`npipx: error: unrecognized arguments: --outdated`n")
