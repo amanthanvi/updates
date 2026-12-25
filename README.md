@@ -16,7 +16,7 @@ Using the Makefile (macOS/Linux/WSL):
 
 ```bash
 make install
-# Recommended (user-writable, so self-update needs no sudo password):
+# Recommended (user-writable, so updates can update itself without sudo):
 # make install PREFIX=$HOME/.local
 # or: make install PREFIX=/opt/homebrew
 ```
@@ -128,7 +128,7 @@ Modules are auto-detected: if the underlying command isn’t installed, the modu
 - `winget`: upgrade installed Windows packages/apps via `winget` (Windows only)
 - `node`: plan global npm upgrades via npm-check-updates, verify each candidate against the active Node runtime with npm's engine-strict dry-run, then install compatible candidates one at a time (initializes fnm first when available, with NVM fallback, on macOS/Linux)
 - `bun`: upgrade Bun global packages everywhere; native Windows only self-updates the Bun CLI when it appears standalone-installed
-- `python`: upgrade global/user Python packages via a resolved launcher (`py -3`, `python`, then `python3`); externally-managed Bash environments use a guarded user-site path; skipped while a virtual environment is active
+- `python`: upgrade global/user Python packages via a resolved launcher (`py -3`, `python`, then `python3`); externally-managed Bash environments use a guarded user-site path; packages installed with `pip install -e` are left alone; skipped while a virtual environment is active, unless you pass `--only python` to upgrade that environment
 - `uv`: update uv-managed tools everywhere; native Windows only self-updates uv when it appears standalone-installed
 - `mas`: upgrade Mac App Store apps via `mas` (disabled by default; enable with `--mas-upgrade` or `--full`)
 - `pipx`: upgrade pipx-managed apps via `pipx upgrade-all`
@@ -209,7 +209,7 @@ Example:
 
 ```bash
 # ~/.updatesrc
-SKIP_MODULES=mas,macos
+SKIP_MODULES=pipx,rustup
 BREW_MODE=formula
 BREW_CLEANUP=0
 LOG_LEVEL=info
@@ -222,6 +222,8 @@ CLAUDE_CHANNEL=latest
 SKILLS_PROJECT=1
 SKILLS_NPX=1
 ```
+
+`SKIP_MODULES` applies to runs without `--only`. A flag that turns a module on wins over it: `--mas-upgrade`, `--macos-updates`, and `--full` still run `mas` and `macos`.
 
 You need `GO_BINARIES` only to choose which Go binaries to update; without it, `updates` finds the ones you installed with `go install`. Entries may be `module` or `module@version`. If `@version` is omitted, it defaults to `@latest`.
 
@@ -247,7 +249,7 @@ Install what you actually use:
 - `gh` for the `gh` module
 - `claude`, `codex`, `opencode`, or `cursor-agent` for the module of the same tool
 - `pi` (npm-installed AI coding CLI) for the `pi` module
-- `skills` CLI for the `skills` module (`npm install -g skills`), or `npx` with `SKILLS_NPX=1`
+- `skills` CLI for the `skills` module (`npm install -g skills`), or `npx` with `SKILLS_NPX=1`. Under `-n`, skills refuses updates with critical security findings; run `skills update` yourself to review them
 - `go` (for the `go` module)
 - On Linux: a supported system package manager (`apt-get`, `dnf`, `yum`, `pacman`, `zypper`, or `apk`) and `sudo` (if not running as root)
 
@@ -275,7 +277,7 @@ Tests require `python3` with either public `packaging` or pip's vendored packagi
 - Since `v2.0.0`, `updates` itself is distributed through GitHub Releases only. No third-party package manager channel is supported.
 - Since `v2.0.0`, self-update is fixed to the canonical GitHub repo `amanthanvi/updates`; `UPDATES_SELF_UPDATE_REPO` is removed and setting it is an error.
 - Official self-update artifacts for `v2.5.0` are `updates`, `updates-windows.zip`, `updates-release.json`, and `SHA256SUMS`.
-- Normal runs throttle GitHub release checks to about once every 24 hours using a small local cache under `XDG_CACHE_HOME`, `~/Library/Caches`, `~/.cache`, or `%LOCALAPPDATA%\\updates`; explicit `--self-update` forces a live check. Cached tags are untrusted hints and never replace live release, digest, checksum, or manifest verification before applying an update.
+- Normal runs throttle GitHub release checks to about once every 24 hours using a small local cache under `XDG_CACHE_HOME`, `~/Library/Caches`, `~/.cache`, or `%LOCALAPPDATA%\\updates`; explicit `--self-update` forces a live check. On macOS/Linux, a copy in a directory you cannot write to, such as `/usr/local/bin`, is replaced with `sudo` only when you pass `--self-update`; other runs say that a new version is available. Cached tags are untrusted hints and never replace live release, digest, checksum, or manifest verification before applying an update.
 - Native Windows self-update works only for official standalone installs rooted at `%LOCALAPPDATA%\\Programs\\updates` with a valid `install-source.json` receipt. Manual file copies warn and skip instead of being overwritten.
 - On macOS, Homebrew casks are disabled by default; enable with `--brew-mode casks` or `--brew-mode greedy` (or `--full`). On macOS 26+, cask upgrades may be blocked unless your terminal app is allowed under **Privacy & Security → App Management** (e.g. Ghostty). If you see a system notification like “\<Terminal App\> tried modifying your system…”, enable App Management or rerun with `--brew-mode formula`.
 - On WSL, updates apply to the Linux distro; native Windows updates require the native Windows entrypoints.

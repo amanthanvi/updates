@@ -160,6 +160,7 @@ Module presets:
   - on native Windows, selects every supported Windows module and ignores `SKIP_MODULES` from config; explicit `--skip` still wins
 - `--mas-upgrade` / `--no-mas-upgrade`: enable the `mas` module (default disabled).
 - `--macos-updates` / `--no-macos-updates`: enable the `macos` module (default disabled).
+- `--mas-upgrade`, `--macos-updates`, and `--full` run the modules they enable even if `SKIP_MODULES` in config lists them, because flags win over config (§4.1). On macOS and Linux, `--full` still leaves out other modules in `SKIP_MODULES`. `--skip` always wins.
 
 Python:
 
@@ -334,12 +335,14 @@ Standardized boundaries:
 - After the run completes, a summary line is printed:
   - `==> SUMMARY ok=<N> skip=<N> fail=<N> total=<Ns> [failures=<csv>]`
 
+A run opens with `Starting updates...` and ends with `Done in <N>s.` A `--dry-run` opens with `Dry run: showing what would run. Nothing will be changed.` and ends with `Dry run finished. Nothing was changed. To apply it, run the same command without --dry-run.` These lines are for people, appear at `info`/`debug`, and may change. When a module failed, `ERROR: Completed ...` and the retry hint (below) come last instead.
+
 Closing recap (additive; the boundary and summary lines above are unchanged):
 
-- At `info`/`debug`, a `Results` block (`Results (dry run)` under `--dry-run`) is printed immediately before the `SUMMARY` line: one line per module that ran, in execution order, with a status marker (`✓`/`✗`/`–`, or `ok`/`FAIL`/`skip` with `--no-emoji`), the module name, its duration (omitted for skips), and an optional note. Notes are the skip reason, the module's last error or failed command (`<command> exited <N>`, Unix only), and/or a warning count. On Unix, paths under `$HOME` are shown as `~/...`. Native Windows uses the ASCII markers unless the console encoding is UTF-8.
+- At `info`/`debug`, a `Results` block (`Results (dry run)` under `--dry-run`) is printed immediately before the `SUMMARY` line: one line per module that ran, in execution order, with a status marker (`✓`/`✗`/`–`, or `ok`/`FAIL`/`skip` with `--no-emoji`), the module name, its duration (omitted for skips), and an optional note. Notes are `would run` under `--dry-run`, the skip reason, the module's last error or failed command (`<command> exited <N>`, Unix only), and/or a warning count. On Unix, paths under `$HOME` are shown as `~/...`. Native Windows uses the ASCII markers unless the console encoding is UTF-8.
 - If versions changed, a `Changed (<N>)` block lists them as `<module>: <package> <from> -> <to>`, with `(new)` for a package that was not there before and at most 20 per module below `debug`.
 - If any warnings were emitted, a `Warnings (<N>)` block repeats them as `<module>: <message>` (`updates:` for warnings outside a module). When a skipped module has no explicit skip reason and emitted exactly one warning, that warning is shown on the module's recap line instead.
-- When modules failed, the final line after `ERROR: Completed ...` is `Retry just the failures: re-run the same command with --only <csv>`. Under `--strict`, it is preceded by `Stopped at the first failure (--strict).` Both are human-only and hidden at `--log-level warn` and below.
+- When modules failed, the final line after `ERROR: Completed ...` is `Retry just the failures: re-run the same command with --only <csv>`. A required module that was skipped is left out of it, because its reason needs fixing first; the line is omitted when no other module failed. Under `--strict`, it is preceded by `Stopped at the first failure (--strict).` Both are human-only and hidden at `--log-level warn` and below.
 - When a run without `--only` skipped every selected module, it warns `no module ran: all <N> selected modules were skipped; if this is a scheduled run, check its PATH` before the recap. The exit code stays `0`.
 - The recap goes to the human stream (stderr under `--json`) and never to JSONL.
 
@@ -550,7 +553,7 @@ Purpose: upgrade global npm packages using `npm-check-updates`.
   - Direct `ncu` adapters must advertise `--enginesNode`; incapable direct adapters are bypassed in favor of the next candidate.
   - If no engine-aware adapter is available, a default run warns and skips `node`; explicit `--only node` fails.
   - The same applies when Volta manages Node, because npm-check-updates refuses to run then. Settings that an uninstalled Volta left behind (`VOLTA_HOME`, or a Volta folder on the Windows `PATH`) are hidden from it.
-- Non-dry-run: the resolved updater command runs with `-g --enginesNode --jsonUpgraded` to plan candidate versions. Because npm-check-updates evaluates `--enginesNode` against package-file constraints rather than guaranteeing compatibility with the executing runtime, each returned `<name@version>` receives an authoritative `npm install -g [resolution flags...] --dry-run --ignore-scripts --engine-strict -- <name@version>` preflight before installation.
+- Non-dry-run: the resolved updater command runs with `-g --enginesNode --jsonUpgraded --packageManager npm` to plan candidate versions. Without `--packageManager`, an npm-check-updates that Bun or pnpm installed lists that manager's packages. Because npm-check-updates evaluates `--enginesNode` against package-file constraints rather than guaranteeing compatibility with the executing runtime, each returned `<name@version>` receives an authoritative `npm install -g [resolution flags...] --dry-run --ignore-scripts --engine-strict -- <name@version>` preflight before installation.
 - A preflight `EBADENGINE` warns and skips that candidate. Other preflight failures are inconclusive and preserve the existing real-install path and diagnostics.
 - Resolution-affecting `NODE_NPM_INSTALL_FLAGS` are retained for the preflight, while engine overrides such as `--force` are excluded. The real install still receives all configured flags unchanged.
 - Candidates that pass or receive an inconclusive preflight are installed independently with `npm install -g [NODE_NPM_INSTALL_FLAGS...] -- <name@version>`.
@@ -579,12 +582,13 @@ Purpose: upgrade Bun global packages and, when safe, the Bun CLI itself.
 Purpose: upgrade global Python packages with `pip`.
 
 - Requires: a resolved Python launcher with a working `pip` module. Resolution order is `py -3`, then `python`, then `python3`.
-- Skips, also under `--only`, `--dry-run`, and `--pip-force`, when the interpreter runs in a virtual environment (`sys.prefix` differs from `sys.base_prefix`): that belongs to a project, not to the machine.
+- When the interpreter runs in a virtual environment (`sys.prefix` differs from `sys.base_prefix`), a run without `--only` skips, also under `--dry-run` and `--pip-force`: the environment belongs to a project, not to the machine. When `--only` names `python`, the module warns which environment it uses and upgrades that one, without the user site or the PEP 668 guard.
+- Editable installs (`pip install -e`) are never upgraded, because that would replace a checkout with a published release. This uses `pip list --exclude-editable`, which needs pip 10 or later. When something is outdated and there are editable installs, every install and guard plan also gets a constraints file (`-c`) that pins each editable install to its version, so another package's new release cannot replace it, and sets the installed version of every other package as its minimum (except for prereleases and versions that are not in standard form), so pip cannot go back to an older one. pip 20.3 or later then picks the newest release that works with the checkout, or fails that package when none does; an older pip installs the newest release anyway and warns about the conflict.
 - PEP 668 detection: if externally-managed, Bash defaults to guarded `--user` scope; native Windows defaults to `--user` scope.
 - `--pip-force`: skips the guarded user-site fallback and passes `--break-system-packages` to system-scope pip installs.
 - Non-dry-run:
-  - Bash implementation, normal or `--pip-force`: `<launcher> -m pip list --outdated --format=json [--user]`, then `<launcher> -m pip install -U <pkg>` in parallel batches of `--parallel <N>`.
-  - Bash implementation, externally-managed default: `<launcher> -m pip list --outdated --format=json --user`, then per-package `pip install -U --user [--break-system-packages if supported] --only-binary=:all: --dry-run --report <report> <pkg>` guard checks. If pip lacks `--dry-run --report`, this path errors under `--only` and skips otherwise. Packages are skipped if the report would install packages absent from the user site, use source distributions, or violate installed/planned dependency requirements. The safe subset is checked again in one combined dry-run, installed in one wheel-only user-site transaction only if that combined plan is safe, then `pip check` runs. If post-install `pip check` failures were already present before install, the guarded path warns instead of failing on the pre-existing environment issue; a problem that the earlier check did not list is new and fails.
+  - Bash implementation, normal or `--pip-force`: `<launcher> -m pip list --outdated --format=json --exclude-editable [--user]`, then `<launcher> -m pip install -U <pkg>` in parallel batches of `--parallel <N>`.
+  - Bash implementation, externally-managed default: `<launcher> -m pip list --outdated --format=json --exclude-editable --user`, then per-package `pip install -U --user [--break-system-packages if supported] --only-binary=:all: --dry-run --report <report> <pkg>` guard checks. If pip lacks `--dry-run --report`, this path errors under `--only` and skips otherwise. Packages are skipped if the report would install packages absent from the user site, use source distributions, or violate installed/planned dependency requirements. The safe subset is checked again in one combined dry-run, installed in one wheel-only user-site transaction only if that combined plan is safe, then `pip check` runs. If post-install `pip check` failures were already present before install, the guarded path warns instead of failing on the pre-existing environment issue; a problem that the earlier check did not list is new and fails.
   - Native Windows PowerShell implementation: same discovery/install flow as the normal path, but upgrades run sequentially, continue after one package fails, and `--parallel <N>` is rejected.
 - With `-n`: disables pip input, including Unix discovery and planning calls. Unix background pip installations always disable input, even without `-n`; foreground interactive commands retain input otherwise.
 - On Unix, guarded pip installation output streams live. Parallel workers retain separate package logs, identify active packages, and replay each package log when that worker completes, preserving its exit status.
@@ -651,9 +655,9 @@ Purpose: update globally installed agent skills and, optionally, those of the pr
 
 - Requires: an installed `skills` command. With `SKILLS_NPX=1`, `npx --yes skills` is used when it is missing.
   - Without either, default runs log and skip; explicit `--only skills` fails.
-- Non-dry-run: `skills update --global [--yes]`, or `skills update --project --global [--yes]` with `SKILLS_PROJECT=1`.
+- Non-dry-run: `skills update --global`, or `skills update --project --global` with `SKILLS_PROJECT=1`.
 - Working directory: preserve the caller's directory on Bash and native Windows; never substitute the `updates` installation directory.
-- With `-n` / `--non-interactive`: appends `--yes` so prompts inside the skills CLI are skipped.
+- With `-n` / `--non-interactive`, and always on native Windows (where a question would stay hidden until the command ends), the skills CLI gets no input. It then asks nothing, keeps skills that were deleted upstream, and fails on an update with critical security findings. `--yes` **MUST NOT** be passed, because it installs those.
 - Dry run: prints the resolved command; executes nothing.
 - Side effects: refreshes tracked skills from their recorded sources (local/node_modules-sourced skills are skipped by the skills CLI itself).
 
@@ -730,6 +734,7 @@ Purpose: update AI coding CLIs that a package manager does not own.
   - `%LOCALAPPDATA%\\updates` on native Windows
 - The cache stores only release-check metadata (`checked_at`, `latest_tag`) and is ignored if missing or invalid. Cache contents are untrusted scheduling hints: a cached tag never bypasses live release metadata, immutability, digest, checksum, or manifest verification before an update is applied.
 - Passing `--self-update` forces a live metadata refresh even when the cache is fresh.
+- On Unix, when the installed script's directory is not writable, only an explicit `--self-update` replaces it, after a warning that `sudo` may ask for a password. Any other run warns that a new version is available and how to install it, and downloads nothing.
 - Self-update is skipped when:
   - `--no-self-update` or `UPDATES_SELF_UPDATE=0`
   - `--dry-run` mode
@@ -791,7 +796,7 @@ Purpose: update AI coding CLIs that a package manager does not own.
   - Malicious or tampered GitHub release asset: mitigated by immutable releases, GitHub asset digests, `SHA256SUMS`, manifest validation, and HTTPS.
   - pip parallel upgrades retain separate package logs; replay happens as each worker completes.
   - `--pip-force` is explicitly opt-in and documented as unsafe.
-- **Privilege escalation:** `updates` uses `sudo` for Linux system package upgrades and to self-update a copy installed in a directory you cannot write to. `mas` runs `sudo` itself. Native Windows self-update never elevates; unknown or non-writable layouts warn and skip.
+- **Privilege escalation:** `updates` uses `sudo` for Linux system package upgrades and, only with an explicit `--self-update`, to replace a copy installed in a directory you cannot write to. `mas` runs `sudo` itself. Native Windows self-update never elevates; unknown or non-writable layouts warn and skip.
 
 ## 11) Reliability & Failure Modes
 
@@ -997,6 +1002,8 @@ The Unix `updates` script exceeds the project's 500-line guideline. This is an i
 | 2026-12-23 | `claude` follows the user's channel; `CLAUDE_CHANNEL` overrides (v2.3.1) | Keep `claude install latest` | Respects a deliberate `stable` choice and package-manager installs | Reverses the v2.2.1 default; one config key restores it |
 | 2026-12-23 | `skills` updates global skills through an installed CLI only (v2.3.1) | Keep project scope and the `npx` fallback on | A machine-wide run should not edit the current project or download a tool nobody installed | `SKILLS_PROJECT=1` and `SKILLS_NPX=1` restore both |
 | 2026-12-23 | Self-update keeps using `sudo` for system-wide installs (v2.3.1) | Warn and ask for a manual update | The tool exists to remove manual update steps | The new copy is tested before it replaces the old one |
+| 2026-12-24 | Self-update uses `sudo` only with `--self-update` (reverses the v2.3.1 decision) | Keep using `sudo` on every run | An unexplained password prompt is alarming, and with cached credentials a root-owned file was replaced without asking | System-wide copies no longer update on ordinary runs; those say what to do |
+| 2026-12-24 | `--only python` upgrades the active virtual environment (narrows the v2.3.1 skip) | Skip under `--only` too | Naming the module is an explicit request, and the warning names the environment | Default runs still never touch a project |
 | 2026-12-23 | `brew cleanup` is off by default (v2.5.0)                         | Keep it on                           | It took seconds on every run, and Homebrew already cleans up what it upgrades | Old downloads can stay until Homebrew's own 30-day cleanup; `BREW_CLEANUP=1` in `~/.updatesrc` restores it |
 
 ## 18) Assumptions, Open Questions, Risks

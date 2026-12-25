@@ -773,7 +773,7 @@ if (Should-RunTest 'native payload dry-run covers winget, node fallback, bun, py
 
             Assert-Equal -Expected 0 -Actual $result.ExitCode -Message 'dry-run module coverage should succeed'
             Assert-Match -Text $result.Output -Pattern '(?i)DRY RUN: .*winget(\.cmd)? upgrade --all --silent --accept-source-agreements --accept-package-agreements' -Message 'winget dry-run command mismatch'
-            Assert-Match -Text $result.Output -Pattern '(?i)DRY RUN: npx --yes npm-check-updates -g --enginesNode --jsonUpgraded' -Message 'node should fall back to engine-aware npx when ncu is absent'
+            Assert-Match -Text $result.Output -Pattern '(?i)DRY RUN: npx --yes npm-check-updates -g --enginesNode --jsonUpgraded --packageManager npm' -Message 'node should fall back to engine-aware npx when ncu is absent'
             Assert-Match -Text $result.Output -Pattern '(?i)DRY RUN: .*npm(\.cmd)? install -g -- <packages\.\.\.>' -Message 'node dry-run install command mismatch'
             Assert-Match -Text $result.Output -Pattern '(?i)DRY RUN: .*bun(\.cmd)? update -g' -Message 'bun dry-run command mismatch'
             Assert-Match -Text $result.Output -Pattern '(?i)bun: skipping bun upgrade because Bun does not appear to be standalone-installed\.' -Message 'bun standalone skip should be explicit'
@@ -829,7 +829,7 @@ if (Should-RunTest 'native payload falls back from incapable ncu to engine-aware
             $marker = Get-Content -LiteralPath $markerPath -Raw
             Assert-Match -Text $marker -Pattern '(?im)^ncu --help enginesNode\r?$' -Message 'node should probe direct ncu capability'
             Assert-NotMatch -Text $marker -Pattern '(?im)^ncu -g ' -Message 'incapable direct ncu should not query upgrades'
-            Assert-Match -Text $marker -Pattern '(?im)^npx --yes npm-check-updates -g --enginesNode --jsonUpgraded\r?$' -Message 'npx fallback should filter by active Node engine'
+            Assert-Match -Text $marker -Pattern '(?im)^npx --yes npm-check-updates -g --enginesNode --jsonUpgraded --packageManager npm\r?$' -Message 'npx fallback should filter by active Node engine'
         }
     }
 }
@@ -1216,7 +1216,7 @@ if (Should-RunTest 'native payload uses --user for externally managed Python env
 
             Assert-Equal -Expected 0 -Actual $result.ExitCode -Message 'externally managed Python dry-run should still succeed'
             Assert-Match -Text $result.Output -Pattern '(?i)externally-managed environment detected; upgrading user-site packages\.' -Message 'PEP 668 detection should be explicit'
-            Assert-Match -Text $result.Output -Pattern '(?i)DRY RUN: .*py(\.cmd)? -3 -m pip --disable-pip-version-check list --outdated --format=json --user' -Message 'externally managed Python should query user-site packages'
+            Assert-Match -Text $result.Output -Pattern '(?i)DRY RUN: .*py(\.cmd)? -3 -m pip --disable-pip-version-check list --outdated --format=json --exclude-editable --user' -Message 'externally managed Python should query user-site packages'
             Assert-Match -Text $result.Output -Pattern '(?i)DRY RUN: .*py(\.cmd)? -3 -m pip --disable-pip-version-check install -U --user <package>' -Message 'externally managed Python should install into the user site'
             if ($result.Output -match '--break-system-packages') {
                 throw 'externally managed Python dry-run should not add --break-system-packages without --pip-force'
@@ -1345,6 +1345,8 @@ if (Should-RunTest 'native payload closing recap explains failures and skips and
             Assert-Match -Text $result.Stdout -Pattern '(?m)^Results \(dry run\)\r?$' -Message 'dry runs should label the recap'
             Assert-NotMatch -Text $result.Stdout -Pattern '==> bun START' -Message 'the last --only should replace earlier lists'
 
+            Assert-Match -Text $result.Stdout -Pattern '(?m)^  ok   winget +\d+s  would run\r?$' -Message 'a dry run should not look like a finished update'
+            Assert-Match -Text $result.Stdout -Pattern '(?s)^Dry run: showing what would run\. Nothing will be changed\..*\nDry run finished\. Nothing was changed\. To apply it, run the same command without --dry-run\.\s*$' -Message 'a dry run should open and end by saying so'
             $result = Invoke-Bootstrap -InstallRoot $installRoot -ArgumentList @('--no-self-update', '--dry-run', '--only', ' , ', '--no-color', '--no-emoji') -Environment $environment
             Assert-Equal -Expected 2 -Actual $result.ExitCode -Message 'an empty --only list should be a usage error'
             $result = Invoke-Bootstrap -InstallRoot $installRoot -ArgumentList @('--no-self-update', '--dry-run', '--only', '', 'bun', '--no-color', '--no-emoji') -Environment $environment
@@ -2586,7 +2588,10 @@ if (Should-RunTest 'native payload runs Skills update module') {
             $npxLog = Join-Path $installRoot 'skills-npx.log'
             Write-CmdStub -Path (Join-Path $stubDir 'npx.cmd') -Lines @(
                 ('echo npx:%*>>"{0}"' -f $npxLog),
-                ('cd >"{0}"' -f $cwdLog)
+                ('cd >"{0}"' -f $cwdLog),
+                'set answer=none',
+                'set /p answer=',
+                ('echo input:%answer%>>"{0}"' -f $npxLog)
             )
             Remove-Item -LiteralPath (Join-Path $stubDir 'skills.cmd') -Force
             $noNpx = Invoke-Bootstrap -InstallRoot $installRoot -ArgumentList @('--no-self-update', '--only', 'skills', '--no-emoji') -Environment @{ PATH = $stubDir; HOME = $installRoot }
@@ -2597,7 +2602,8 @@ if (Should-RunTest 'native payload runs Skills update module') {
             $fallback = Invoke-ProcessCapture -FilePath (Get-PwshPath) -ArgumentList @('-NoLogo', '-NoProfile', '-File', (Join-Path $installRoot 'updates.ps1'), '--no-self-update', '--only', 'skills', '--non-interactive', '--no-emoji', '--no-color') -WorkingDirectory $projectDir -Environment @{ PATH = $stubDir; HOME = $installRoot }
             Assert-Equal -Expected 0 -Actual $fallback.ExitCode -Message "Skills npx fallback should succeed`n$($fallback.Output)"
             $npxCalls = Get-Content -LiteralPath $npxLog -Raw
-            Assert-Match -Text $npxCalls -Pattern '(?m)^npx:--yes skills update --project --global --yes\s*$' -Message 'npx fallback should update both scopes non-interactively'
+            Assert-Match -Text $npxCalls -Pattern '(?m)^npx:--yes skills update --project --global\s*$' -Message 'npx fallback should update both scopes, and never approve flagged updates with --yes'
+            Assert-Match -Text $npxCalls -Pattern '(?m)^input:none\s*$' -Message 'skills should get no input, because its questions would stay hidden'
             Assert-Equal -Expected $projectDir -Actual (Get-Content -LiteralPath $cwdLog -Raw).Trim() -Message 'npx skills should retain the caller project directory'
         }
     }
@@ -2717,24 +2723,35 @@ if (Should-RunTest 'native payload keeps going when a tool cannot start') {
     }
 }
 
-if (Should-RunTest 'native payload leaves an active virtual environment alone') {
-    Invoke-TestCase 'native payload leaves an active virtual environment alone' {
+if (Should-RunTest 'native payload upgrades an active virtual environment only when asked') {
+    Invoke-TestCase 'native payload upgrades an active virtual environment only when asked' {
         Invoke-WithTempInstall {
             param($installRoot)
             Install-RepoWindowsRuntime -RepoRoot $repoRoot -InstallRoot $installRoot
             $stubDir = Join-Path $installRoot 'stubs'
             $null = New-Item -ItemType Directory -Path $stubDir -Force
             $log = Join-Path $installRoot 'pip.log'
+            # The first -c call asks for the environment. A later one would ask
+            # whether the base interpreter is managed by the system: it is.
             Write-CmdStub -Path (Join-Path $stubDir 'python.cmd') -Lines @(
                 'if "%~1"=="-c" (echo venv:C:\work\project\.venv& exit /b 0)',
-                ('echo python:%*>>"{0}"' -f $log)
+                ('echo python:%*>>"{0}"' -f $log),
+                'if "%~5"=="--outdated" echo [{"name":"django","version":"5.2","latest_version":"6.1"}]',
+                'if "%~5"=="--editable" echo []'
             )
-            foreach ($extra in @(@(), @('--dry-run'), @('--pip-force'))) {
-                $result = Invoke-Bootstrap -InstallRoot $installRoot -ArgumentList (@('--no-self-update', '--only', 'python', '--no-color', '--no-emoji') + $extra) -Environment @{ PATH = $stubDir; HOME = $installRoot }
-                Assert-Equal -Expected 0 -Actual $result.ExitCode -Message "a skipped python module should not fail the run`n$($result.Output)"
-                Assert-Match -Text $result.Output -Pattern 'Skipping python: a virtual environment is active \(C:\\work\\project\\\.venv\); deactivate it to upgrade global packages\.' -Message 'the skip should explain itself'
+            foreach ($extra in @(@(), @('--dry-run'), @('--pip-force'), @('--require', 'python'))) {
+                $result = Invoke-Bootstrap -InstallRoot $installRoot -ArgumentList (@('--no-self-update', '--no-color', '--no-emoji') + $extra) -Environment @{ PATH = $stubDir; HOME = $installRoot }
+                Assert-Match -Text $result.Output -Pattern 'a virtual environment is active \(C:\\work\\project\\\.venv\); deactivate it to upgrade global packages, or use --only python to upgrade this environment' -Message 'the skip should explain itself'
             }
+            Assert-Equal -Expected 1 -Actual $result.ExitCode -Message 'a required python that was skipped should fail the run'
+            Assert-NotMatch -Text $result.Output -Pattern 'Retry just the failures' -Message 'a retry hint would lead to changing the project'
             Assert-True -Condition (-not (Test-Path -LiteralPath $log)) -Message 'pip must not run in a virtual environment'
+
+            $only = Invoke-Bootstrap -InstallRoot $installRoot -ArgumentList @('--no-self-update', '--only', 'python', '--no-color', '--no-emoji') -Environment @{ PATH = $stubDir; HOME = $installRoot }
+            Assert-Equal -Expected 0 -Actual $only.ExitCode -Message "--only python should run in a virtual environment`n$($only.Output)"
+            Assert-Match -Text $only.Output -Pattern '(?m)^WARN: python: using the active virtual environment \(C:\\work\\project\\\.venv\), not global packages\r?$' -Message 'the environment should be named'
+            $calls = Get-Content -LiteralPath $log -Raw
+            Assert-Match -Text $calls -Pattern '(?m)^python:-m pip --disable-pip-version-check install -U django\s*$' -Message 'the environment should be upgraded'
         }
     }
 }
@@ -2794,7 +2811,8 @@ if (Should-RunTest 'native modules continue after one part fails') {
                 param([string]$FilePath, [string[]]$ArgumentList = @(), [string]$WorkingDirectory, [switch]$Capture)
                 $command = (@($FilePath) + $ArgumentList) -join ' '
                 $script:Calls.Add($command)
-                $stdout = if ($command -match 'list --outdated') { '[{"name":"one","version":"1","latest_version":"2"},{"name":"two","version":"1","latest_version":"2"}]' } else { '' }
+                $stdout = if ($command -match 'list --outdated') { '[{"name":"one","version":"1","latest_version":"2"},{"name":"two","version":"1","latest_version":"2"}]' } elseif ($command -match 'list --editable') { '[{"name":"mylib","version":"1.0.dev1+g1a2b"}]' } elseif ($command -match 'list --exclude-editable') { '[{"name":"one","version":"1"},{"name":"torch","version":"2.9.1.post1+cu130"},{"name":"beta","version":"2.0rc1"},{"name":"old","version":"1.1build1"}]' } else { '' }
+                if ($command -match ' -c (\S+) ') { $script:Constraints = (Get-Content -LiteralPath $Matches[1]) -join ' ' }
                 return [pscustomobject]@{ ExitCode = (& $script:Reply $command); Stdout = $stdout; Stderr = ''; Output = $script:ReplyText }
             }
 
@@ -2823,8 +2841,11 @@ if (Should-RunTest 'native modules continue after one part fails') {
             $script:NonInteractive = $true
             $script:Reply = { param($Command) if ($Command -match ' one$') { 1 } else { 0 } }
             Assert-Equal -Expected 1 -Actual (Invoke-ModulePython) -Message 'a failed pip upgrade should fail the module'
-            Assert-Match -Text $script:Calls[0] -Pattern 'list --outdated --format=json --no-input$' -Message '-n should keep pip list from prompting'
-            Assert-Match -Text $script:Calls[-1] -Pattern ' two$' -Message 'later packages should still be upgraded'
+            Assert-Match -Text $script:Calls[0] -Pattern 'list --outdated --format=json --exclude-editable --no-input$' -Message '-n should keep pip list from prompting'
+            Assert-Match -Text $script:Calls[-1] -Pattern ' -c (\S+) two$' -Message 'later packages should still be upgraded'
+            Assert-Equal -Expected 'mylib==1.0.dev1+g1a2b one>=1 torch>=2.9.1.post1' -Actual $script:Constraints -Message 'editable installs should be held at their version'
+            $null = $script:Calls[-1] -match ' -c (\S+) '
+            Assert-Equal -Expected $false -Actual (Test-Path -LiteralPath $Matches[1]) -Message 'the constraints file should be removed'
 
             $script:Calls.Clear()
             $script:ClaudeChannel = 'stable'
@@ -2946,7 +2967,7 @@ if (Should-RunTest 'native check reads what each tool prints') {
                 'rustup check' = @(100, "stable-x - Update available : 1.99.0 (aaa 2026-01-01) -> 1.100.1 (bbb 2026-02-02)`nnightly-x - Up to date : 1.102.0 (c)`nrustup - update available : 1.29.3 -> 1.29.4`n", '')
                 'gh extension list' = @(0, "gh stack`tgithub/gh-stack`tv0.1.1`n", '')
                 'gh extension upgrade --all --dry-run' = @(0, "[stack]: would have upgraded from v0.1.1 to v0.3.0`n", '')
-                'python -m pip --disable-pip-version-check list --outdated --format=json --no-input' = @(0, '[{"name":"idna","version":"3.1","latest_version":"3.2"}]', '')
+                'python -m pip --disable-pip-version-check list --outdated --format=json --exclude-editable --no-input' = @(0, '[{"name":"idna","version":"3.1","latest_version":"3.2"}]', '')
             }
             # This machine's own Volta settings must not matter here.
             $script:VoltaFound = $false
