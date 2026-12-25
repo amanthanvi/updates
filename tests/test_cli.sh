@@ -2450,7 +2450,7 @@ write_ncu_stub '{"npm":"12.0.1","example-cli":"2.0.0"}'
 write_stub npm '
 echo "npm $*" >>"$CALL_LOG"
 case " $* " in
-*" --dry-run --ignore-scripts --engine-strict --no-force --loglevel=info -- npm@12.0.1 "*)
+*" --dry-run --dry-run --ignore-scripts --engine-strict --no-force --loglevel=info -- npm@12.0.1 "*)
 	echo "npm error code EBADENGINE" >&2
 	echo "npm error notsup Required: {\"node\":\"^24.15.0\"}" >&2
 	echo "npm error notsup Actual: {\"node\":\"v24.13.0\"}" >&2
@@ -2466,7 +2466,7 @@ esac
 node_filter_stderr="${tmp_dir}/node-filter-stderr.log"
 out="$("$SCRIPT" --only node --no-emoji --no-color 2>"$node_filter_stderr")"
 echo "$out" | grep -q '^==> node END (OK)'
-grep -q '^npm install -g --dry-run --ignore-scripts --engine-strict --no-force --loglevel=info -- npm@12.0.1$' "$CALL_LOG"
+grep -q '^npm install -g --dry-run --dry-run --ignore-scripts --engine-strict --no-force --loglevel=info -- npm@12.0.1$' "$CALL_LOG"
 grep -q '^npm install -g -- example-cli@2.0.0$' "$CALL_LOG"
 if grep -q '^npm install -g -- npm@12.0.1$' "$CALL_LOG"; then
 	echo "Expected engine-incompatible npm candidate to be skipped" >&2
@@ -2494,7 +2494,7 @@ PY
 
 UPDATES_TEST_CASE
 
-run_test "node engine preflight preserves resolution flags but ignores force" <<'UPDATES_TEST_CASE'
+run_test "node engine check overrides configured force and leaves the install alone" <<'UPDATES_TEST_CASE'
 write_ncu_stub '{"bad-cli":"2.0.0","example-cli":"2.0.0"}'
 config_home_node_engine_flags="${tmp_dir}/home-node-engine-flags"
 mkdir -p "$config_home_node_engine_flags"
@@ -2507,7 +2507,7 @@ EOF
 write_stub npm '
 echo "npm $*" >>"$CALL_LOG"
 case " $* " in
-*" --dry-run --ignore-scripts --engine-strict --no-force --loglevel=info -- bad-cli@2.0.0 "*)
+*" --dry-run --dry-run --ignore-scripts --engine-strict --no-force --loglevel=info -- bad-cli@2.0.0 "*)
 	echo "npm error code EBADENGINE" >&2
 	exit 1
 	;;
@@ -2525,42 +2525,108 @@ esac
 : >"$CALL_LOG"
 out="$(npm_config_force=true npm_config_loglevel=silent HOME="$config_home_node_engine_flags" "$SCRIPT" --only node --no-emoji --no-color)"
 echo "$out" | grep -q '^==> node END (OK)'
-grep -q '^npm install -g --registry=https://registry.example.invalid --dry-run --ignore-scripts --engine-strict --no-force --loglevel=info -- example-cli@2.0.0$' "$CALL_LOG"
+grep -q '^npm install -g --registry=https://registry.example.invalid --force false -f=true -fg --silent --dry-run --dry-run --ignore-scripts --engine-strict --no-force --loglevel=info -- example-cli@2.0.0$' "$CALL_LOG"
 grep -q '^npm install -g --registry=https://registry.example.invalid --force false -f=true -fg --silent -- example-cli@2.0.0$' "$CALL_LOG"
 if grep 'bad-cli@2.0.0$' "$CALL_LOG" | grep -qv -- '--dry-run'; then
 	echo "Expected the engine check to skip bad-cli whatever the configuration says" >&2
 	exit 1
 fi
-if grep -- '--dry-run' "$CALL_LOG" | grep -q -- ' --force'; then
-	echo "Expected engine preflight to ignore --force" >&2
-	exit 1
-fi
-if grep -- '--dry-run' "$CALL_LOG" | grep -Eq -- '(^| )-f(=| |g)|--silent'; then
-	echo "Expected engine preflight to remove short force and silent flags" >&2
-	exit 1
-fi
 
 UPDATES_TEST_CASE
 
-run_test "node engine check keeps --dry-run when a configured flag lacks its value" <<'UPDATES_TEST_CASE'
-write_ncu_stub '{"example-cli":"2.0.0"}'
+run_test "node engine check never installs anything, whatever flags are configured" <<'UPDATES_TEST_CASE'
+write_ncu_stub '{"bad-cli":"2.0.0","good-cli":"2.0.0"}'
+# Read the arguments as npm does: the last flag wins, also over variables in any
+# mix of cases; some flags can be shortened; a flag that needs a value takes the
+# next argument, unless that is "--"; and what follows "--" is a package.
 # shellcheck disable=SC2016
-write_stub npm 'echo "npm $*" >>"$CALL_LOG"'
-config_home_node_flag_value="${tmp_dir}/home-node-flag-value"
-mkdir -p "$config_home_node_flag_value"
-# npm takes the argument after such a flag as its value, unless that is "--".
-for flag in --prefix --registry; do
-	echo "NODE_NPM_INSTALL_FLAGS=--legacy-peer-deps ${flag}" >"${config_home_node_flag_value}/.updatesrc"
-	: >"$CALL_LOG"
-	HOME="$config_home_node_flag_value" "$SCRIPT" --only node --no-emoji --no-color >/dev/null 2>&1
-	grep -q -- "^npm install -g --legacy-peer-deps --dry-run --ignore-scripts --engine-strict --no-force --loglevel=info ${flag} -- example-cli@2.0.0$" "$CALL_LOG"
-	grep -q -- "^npm install -g --legacy-peer-deps ${flag} -- example-cli@2.0.0$" "$CALL_LOG"
+write_stub npm '
+echo "npm $*" >>"$CALL_LOG"
+[ "$1" = install ] || exit 0
+dry=false strict=false force=false level=notice prefix="" packages=()
+if env | grep -qi "^npm_config_force=true$"; then force=true; fi
+shift
+while [ "$#" -gt 0 ]; do
+	arg="$1" on=true off=false
+	shift
+	if [[ "$arg" =~ ^--+$ ]]; then
+		packages+=("$@")
+		break
+	fi
+	case "$arg" in --*=*) set -- "${arg#*=}" "$@"; arg="${arg%%=*}" ;; esac
+	case "$arg" in --no-*) arg="--${arg#--no-}" on=false off=true ;; esac
+	case "$arg" in
+	--prefix | --registry | --node-options | --loglevel)
+		if [ "$#" -gt 0 ] && ! [[ "$1" =~ ^--+$ ]]; then
+			case "$arg" in --loglevel) level="$1" ;; --prefix) prefix="$1" ;; esac
+			shift
+		fi
+		continue
+		;;
+	-*) case "${1:-}" in true) shift ;; false) on="$off"; shift ;; esac ;;
+	esac
+	case "$arg" in
+	--dry-run | --dry) dry="$on" ;;
+	--engine-strict) strict="$on" ;;
+	--force | -f | -fg) force="$on" ;;
+	--silent | -s) level=silent ;;
+	-*) ;;
+	*) packages+=("$arg") ;;
+	esac
 done
-# A flag that needs no value must not get the last word.
-echo "NODE_NPM_INSTALL_FLAGS=--no-dry-run" >"${config_home_node_flag_value}/.updatesrc"
+[ "$level" != info ] || echo "npm info using npm@12.2.0" >&2
+# A dry run fails before the engine check when the prefix does not exist.
+[ "$prefix" != --dry-run ] || exit 254
+for package in "${packages[@]}"; do
+	if [ "$dry" = false ]; then
+		echo "installed $package" >>"$CALL_LOG"
+	elif [ "$package:$strict:$force" = "bad-cli@2.0.0:true:false" ]; then
+		[ "$level" = silent ] || echo "npm error code EBADENGINE" >&2
+		exit 1
+	fi
+done
+'
+config_home_node_any_flags="${tmp_dir}/home-node-any-flags"
+mkdir -p "$config_home_node_any_flags"
+export Npm_Config_Force=true
+while IFS= read -r flags; do
+	echo "NODE_NPM_INSTALL_FLAGS=${flags}" >"${config_home_node_any_flags}/.updatesrc"
+	: >"$CALL_LOG"
+	HOME="$config_home_node_any_flags" "$SCRIPT" --only node --no-emoji --no-color >/dev/null 2>&1 </dev/null
+	# Only the real install of the compatible package may install anything.
+	if [ "$(grep '^installed .*-cli@' "$CALL_LOG")" != "installed good-cli@2.0.0" ]; then
+		echo "Expected one install, of good-cli, with NODE_NPM_INSTALL_FLAGS=${flags}:" >&2
+		cat "$CALL_LOG" >&2
+		exit 1
+	fi
+done <<'EOF'
+
+--prefix
+--registry
+--node-options --use-system-ca
+--no-dry-run --prefix
+--force --prefix
+--prefix --force --legacy-peer-deps
+--no-dry-run
+--no-dry
+--dry-run=false
+--dry-run false
+--no-ignore-scripts
+--no-engine-strict
+--force
+-f
+--silent
+--prefix --
+--registry --
+--prefix -- --dry-run
+--no-dry-run -- other
+EOF
+unset Npm_Config_Force
+# The check reads the configured flags as the install does.
+echo "NODE_NPM_INSTALL_FLAGS=--prefix --force --legacy-peer-deps" >"${config_home_node_any_flags}/.updatesrc"
 : >"$CALL_LOG"
-HOME="$config_home_node_flag_value" "$SCRIPT" --only node --no-emoji --no-color >/dev/null 2>&1
-grep -q -- '^npm install -g --no-dry-run --dry-run --ignore-scripts --engine-strict --no-force --loglevel=info -- example-cli@2.0.0$' "$CALL_LOG"
+HOME="$config_home_node_any_flags" "$SCRIPT" --only node --no-emoji --no-color >/dev/null 2>&1
+grep -q -- '^npm install -g --prefix --force --legacy-peer-deps --dry-run --dry-run --ignore-scripts --engine-strict --no-force --loglevel=info -- bad-cli@2.0.0 good-cli@2.0.0$' "$CALL_LOG"
 
 UPDATES_TEST_CASE
 
@@ -2588,12 +2654,12 @@ grep -q '^==> node END (OK)' <<<"$out"
 diff - "$CALL_LOG" <<'EOF'
 ncu --help enginesNode
 ncu -g --enginesNode --jsonUpgraded --packageManager npm
-npm install -g --before=2030-01-01 --dry-run --ignore-scripts --engine-strict --no-force --loglevel=info -- a-cli@2.0.0 b-cli@2.0.0 npm@12.3.0
+npm install -g --force --before=2030-01-01 --dry-run --dry-run --ignore-scripts --engine-strict --no-force --loglevel=info -- a-cli@2.0.0 b-cli@2.0.0 npm@12.3.0
 npm install -g --force --before=2030-01-01 -- a-cli@2.0.0
 npm install -g --force --before=2030-01-01 -- b-cli@2.0.0
 npm install -g --force --before=2030-01-01 --legacy-peer-deps -- b-cli@2.0.0
 npm install -g --force --before=2030-01-01 -- npm@12.3.0
-npm install -g --before=2030-01-01 --dry-run --ignore-scripts --engine-strict --no-force --loglevel=info -- y-cli@2.0.0 z-cli@2.0.0
+npm install -g --force --before=2030-01-01 --dry-run --dry-run --ignore-scripts --engine-strict --no-force --loglevel=info -- y-cli@2.0.0 z-cli@2.0.0
 npm install -g --force --before=2030-01-01 -- y-cli@2.0.0
 npm install -g --force --before=2030-01-01 -- z-cli@2.0.0
 EOF

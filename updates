@@ -1254,50 +1254,23 @@ npm_preflight_engines() {
 	done
 	shift
 
-	local -a preflight_options=()
+	local -a check_options=()
 	local flag
-	local strip_boolean_value=0
-	local strip_loglevel_value=0
 	for flag in "$@"; do
-		if [ "$strip_boolean_value" -eq 1 ]; then
-			strip_boolean_value=0
-			case "$flag" in
-			0 | 1 | true | false) continue ;;
-			esac
-		fi
-		if [ "$strip_loglevel_value" -eq 1 ]; then
-			strip_loglevel_value=0
-			case "$flag" in
-			silent | error | warn | notice | http | verbose | silly) continue ;;
-			esac
-		fi
-		case "$flag" in
-		-f | -s | --force | --silent | --dry-run | --ignore-scripts | --engine-strict)
-			strip_boolean_value=1
-			continue
-			;;
-		--loglevel)
-			strip_loglevel_value=1
-			continue
-			;;
-		-f* | -s* | -[!-]*f* | -[!-]*s* | --force=* | --silent=* | --loglevel=* | --dry-run=* | --ignore-scripts=* | --engine-strict=* | --no-engine-strict) continue ;;
-		esac
-		preflight_options+=("$flag")
+		# npm takes everything after this for a package.
+		[[ "$flag" =~ ^--+$ ]] && break
+		check_options+=("$flag")
 	done
-
-	# npm takes the argument after a flag that lacks its value as that value,
-	# but never "--". Such a flag goes last: before --dry-run, it would turn
-	# this check into an install.
-	local last_option="" count="${#preflight_options[@]}"
-	if [ "$count" -gt 0 ]; then
-		case "${preflight_options[count - 1]}" in
-		--no-* | *=*) ;;
-		-*)
-			last_option="${preflight_options[count - 1]}"
-			unset "preflight_options[count - 1]"
-			;;
-		esac
-	fi
+	# npm ignores these without a value. Here, they would take the value below, and
+	# npm would fail on a folder that does not exist before it checks any engine.
+	case "${check_options[*]: -1}" in
+	--prefix | -C | --cache | --userconfig | --globalconfig) unset "check_options[${#check_options[@]} - 1]" ;;
+	esac
+	# The last flag wins, also over npmrc files and variables, which npm reads in
+	# any mix of cases. A configured flag that lacks its value takes the next
+	# argument instead, so the first --dry-run is a spare: without it, this check
+	# could become an install.
+	check_options+=(--dry-run --dry-run --ignore-scripts --engine-strict --no-force --loglevel=info)
 
 	command_outcome_set ok command-succeeded ""
 	local npm_log_dir="" npm_err_log="" npm_version="" status=0 label="${packages[0]}"
@@ -1305,9 +1278,8 @@ npm_preflight_engines() {
 	command_temp_dir npm_log_dir || return 0
 
 	npm_err_log="$npm_log_dir/stderr"
-	debug "+ npm install -g ${preflight_options[*]} --dry-run --ignore-scripts --engine-strict --no-force --loglevel=info ${last_option:+${last_option} }-- ${packages[*]}"
-	# Flags win over npmrc files and variables, which npm reads in any mix of cases.
-	command_execute "node: checking engine compatibility for ${label}" npm install -g "${preflight_options[@]}" --dry-run --ignore-scripts --engine-strict --no-force --loglevel=info ${last_option:+"$last_option"} -- "${packages[@]}" >/dev/null 2>"$npm_err_log" || status=$?
+	debug "+ npm install -g ${check_options[*]} -- ${packages[*]}"
+	command_execute "node: checking engine compatibility for ${label}" npm install -g "${check_options[@]}" -- "${packages[@]}" >/dev/null 2>"$npm_err_log" || status=$?
 	# At this log level, npm says which version it is.
 	npm_version="$(sed -n '/using/s/.*npm@//p' "$npm_err_log" | head -n 1)"
 	if grep -q 'EBADENGINE' "$npm_err_log"; then

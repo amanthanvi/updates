@@ -1200,47 +1200,19 @@ function Test-NpmCandidateEngine {
         [string[]]$Options = @()
     )
 
-    $preflightOptionList = [System.Collections.Generic.List[string]]::new()
-    for ($index = 0; $index -lt $Options.Count; $index++) {
-        $option = $Options[$index]
-        if ($option -eq '--loglevel') {
-            if ($index + 1 -lt $Options.Count -and $Options[$index + 1] -match '^(?:silent|error|warn|notice|http|verbose|silly)$') {
-                $index++
-            }
-            continue
-        }
-        if ($option -in @('-f', '-s', '--force', '--silent', '--dry-run', '--ignore-scripts', '--engine-strict')) {
-            if ($index + 1 -lt $Options.Count -and $Options[$index + 1] -match '^(?:0|1|true|false)$') {
-                $index++
-            }
-            continue
-        }
-        if (
-            $option -match '^-[^-]*[fs]' -or
-            $option -like '--force=*' -or
-            $option -like '--silent=*' -or
-            $option -like '--loglevel=*' -or
-            $option -like '--dry-run=*' -or
-            $option -like '--ignore-scripts=*' -or
-            $option -like '--engine-strict=*' -or
-            $option -eq '--no-engine-strict'
-        ) {
-            continue
-        }
-        $preflightOptionList.Add($option)
+    # npm takes everything after "--" for a package.
+    $checkOptions = @(foreach ($option in $Options) { if ($option -match '^--+$') { break }; $option })
+    # npm ignores these without a value. Here, they would take the value below, and
+    # npm would fail on a folder that does not exist before it checks any engine.
+    if ($checkOptions.Count -gt 0 -and $checkOptions[-1] -cin @('--prefix', '-C', '--cache', '--userconfig', '--globalconfig')) {
+        $checkOptions = @($checkOptions | Select-Object -SkipLast 1)
     }
-    # npm takes the argument after a flag that lacks its value as that value, but
-    # never "--". Such a flag goes last: before --dry-run, it would turn this
-    # check into an install.
-    $lastOption = @($preflightOptionList | Select-Object -Last 1 | Where-Object { $_ -like '-*' -and $_ -notlike '--no-*' -and $_ -notlike '*=*' })
-    if ($lastOption.Count -gt 0) {
-        $preflightOptionList.RemoveAt($preflightOptionList.Count - 1)
-    }
-    $preflightOptions = @($preflightOptionList)
-    # Flags win over npmrc files and variables.
-    $preflightOptions += @('--dry-run', '--ignore-scripts', '--engine-strict', '--no-force', '--loglevel=info') + $lastOption
-    $preflightArgs = New-NpmInstallArguments -Options $preflightOptions -Packages $Packages
-    $result = Invoke-LoggedProcess -FilePath $Npm -ArgumentList $preflightArgs -Capture
+    # The last flag wins, also over npmrc files and variables. A configured flag
+    # that lacks its value takes the next argument instead, so the first --dry-run
+    # is a spare: without it, this check could become an install.
+    $checkOptions += @('--dry-run', '--dry-run', '--ignore-scripts', '--engine-strict', '--no-force', '--loglevel=info')
+    $checkArgs = New-NpmInstallArguments -Options $checkOptions -Packages $Packages
+    $result = Invoke-LoggedProcess -FilePath $Npm -ArgumentList $checkArgs -Capture
     if ($result.Output -match 'EBADENGINE') {
         return (ConvertTo-CommandOutcome -Status skip -Reason incompatible-engine -Message 'package is incompatible with the active Node runtime')
     }

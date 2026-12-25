@@ -921,7 +921,7 @@ if (Should-RunTest 'native payload rejects an engine-incompatible candidate retu
             )
             Write-CmdStub -Path (Join-Path $stubDir 'npm.cmd') -Lines @(
                 'echo npm %*>>"%NODE_MARKER%"',
-                'echo %* | "%SystemRoot%\System32\findstr.exe" /C:"--dry-run --ignore-scripts --engine-strict --no-force --loglevel=info -- npm@12.0.1" >nul',
+                'echo %* | "%SystemRoot%\System32\findstr.exe" /C:"--dry-run --dry-run --ignore-scripts --engine-strict --no-force --loglevel=info -- npm@12.0.1" >nul',
                 'if not errorlevel 1 (',
                 '  echo npm error code EBADENGINE 1>&2',
                 '  exit /b 1',
@@ -950,7 +950,7 @@ if (Should-RunTest 'native payload rejects an engine-incompatible candidate retu
 
             Assert-Equal -Expected 0 -Actual $result.ExitCode -Message 'engine-incompatible ncu candidate should warn and skip'
             $marker = Get-Content -LiteralPath $markerPath -Raw
-            Assert-Match -Text $marker -Pattern '(?im)^npm install -g --registry=https://registry\.example\.invalid --dry-run --ignore-scripts --engine-strict --no-force --loglevel=info -- npm@12\.0\.1\r?$' -Message 'candidate should receive a diagnostic engine-strict preflight without force'
+            Assert-Match -Text $marker -Pattern '(?im)^npm install -g --registry=https://registry\.example\.invalid --force false -f=true -fg --silent --dry-run --dry-run --ignore-scripts --engine-strict --no-force --loglevel=info -- npm@12\.0\.1\r?$' -Message 'candidate should receive a diagnostic engine-strict preflight without force'
             Assert-Equal -Expected 1 -Actual ([regex]::Matches($marker, '(?im)^npm .*npm@12\.0\.1\r?$').Count) -Message 'engine-incompatible candidate should only receive the preflight'
             Assert-Match -Text $marker -Pattern '(?im)^npm install -g --registry=https://registry\.example\.invalid --force false -f=true -fg --silent -- example-cli@2\.0\.0\r?$' -Message 'later compatible package should retain configured install flags'
             Assert-Match -Text $result.Output -Pattern 'skipping npm@12\.0\.1 because it is incompatible with the active Node runtime' -Message 'engine skip should be actionable'
@@ -958,28 +958,37 @@ if (Should-RunTest 'native payload rejects an engine-incompatible candidate retu
     }
 }
 
-if (Should-RunTest 'native node engine check keeps --dry-run when a configured flag lacks its value') {
-    Invoke-TestCase 'native node engine check keeps --dry-run when a configured flag lacks its value' {
+if (Should-RunTest 'native node engine check keeps its own flags last, whatever flags are configured') {
+    Invoke-TestCase 'native node engine check keeps its own flags last, whatever flags are configured' {
         Invoke-WithFakeNpm -Npm { 0 } -Body {
-            # npm takes the argument after such a flag as its value, unless that is "--".
-            foreach ($flag in @('--prefix', '--registry')) {
-                $script:NpmCalls.Clear()
-                $script:NodeNpmInstallFlags = "--legacy-peer-deps $flag"
-                Assert-Equal -Expected 0 -Actual (Invoke-NpmGlobalInstall -Npm 'npm' -Packages @('example-cli@2.0.0')) -Message 'the install should succeed'
-                Assert-Equal -Expected "install -g --legacy-peer-deps --dry-run --ignore-scripts --engine-strict --no-force --loglevel=info $flag -- example-cli@2.0.0|install -g --legacy-peer-deps $flag -- example-cli@2.0.0" -Actual ($script:NpmCalls -join '|') -Message 'the check must stay a dry run'
+            # A flag that lacks its value takes the first --dry-run, except for paths,
+            # which npm ignores then; and npm takes
+            # what follows "--" for a package. The Bash tests check what npm makes
+            # of such lists.
+            $lists = [ordered]@{
+                '--prefix'                             = ''
+                '--force -C'                           = '--force '
+                '--registry'                           = '--registry '
+                '--node-options --use-system-ca'       = '--node-options --use-system-ca '
+                '--prefix --force --legacy-peer-deps'  = '--prefix --force --legacy-peer-deps '
+                '--no-dry-run'                         = '--no-dry-run '
+                '--registry --'                        = '--registry '
+                '--prefix -- --dry-run'                = ''
+                '--- other'                            = ''
             }
-            # A flag that needs no value must not get the last word.
-            $script:NpmCalls.Clear()
-            $script:NodeNpmInstallFlags = '--no-dry-run'
-            $null = Invoke-NpmGlobalInstall -Npm 'npm' -Packages @('example-cli@2.0.0')
-            Assert-Equal -Expected 'install -g --no-dry-run --dry-run --ignore-scripts --engine-strict --no-force --loglevel=info -- example-cli@2.0.0' -Actual $script:NpmCalls[0] -Message 'the check must stay a dry run'
+            foreach ($flags in $lists.Keys) {
+                $script:NpmCalls.Clear()
+                $script:NodeNpmInstallFlags = $flags
+                Assert-Equal -Expected 0 -Actual (Invoke-NpmGlobalInstall -Npm 'npm' -Packages @('example-cli@2.0.0')) -Message 'the install should succeed'
+                Assert-Equal -Expected "install -g $($lists[$flags])--dry-run --dry-run --ignore-scripts --engine-strict --no-force --loglevel=info -- example-cli@2.0.0|install -g $flags -- example-cli@2.0.0" -Actual ($script:NpmCalls -join '|') -Message 'the check must stay a dry run'
+            }
         }
     }
 }
 
 if (Should-RunTest 'native node checks all npm packages at once and installs them one by one') {
     Invoke-TestCase 'native node checks all npm packages at once and installs them one by one' {
-        $check = 'install -g --before=2030-01-01 --dry-run --ignore-scripts --engine-strict --no-force --loglevel=info --'
+        $check = 'install -g --force --before=2030-01-01 --dry-run --dry-run --ignore-scripts --engine-strict --no-force --loglevel=info --'
         $install = 'install -g --force --before=2030-01-01'
         Invoke-WithFakeNpm -Npm {
             param($Arguments)
