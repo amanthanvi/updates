@@ -1306,6 +1306,24 @@ if (Should-RunTest 'native payload treats empty Bun globals as up to date') {
     }
 }
 
+if (Should-RunTest 'native Bun module knows the folder in BUN_INSTALL') {
+    Invoke-TestCase 'native Bun module knows the folder in BUN_INSTALL' {
+        $savedBunInstall = $env:BUN_INSTALL
+        try {
+            & {
+                . (Resolve-RepoWindowsPayloadSource -RepoRoot $repoRoot)
+                $env:BUN_INSTALL = 'D:\tools\bun'
+                foreach ($path in @('D:\Tools\bun\bin\bun.exe', "$(Get-HomeDir)\.bun\bin\bun.exe")) {
+                    Assert-True -Condition (Test-BunStandaloneInstall -BunPath $path) -Message "Bun's installer owns $path"
+                }
+                Assert-True -Condition (-not (Test-BunStandaloneInstall -BunPath 'D:\other\bin\bun.exe')) -Message 'a Bun elsewhere is not standalone'
+            }
+        } finally {
+            $env:BUN_INSTALL = $savedBunInstall
+        }
+    }
+}
+
 if (Should-RunTest 'native payload closing recap explains failures and skips and suggests a retry') {
     Invoke-TestCase 'native payload closing recap explains failures and skips and suggests a retry' {
         Invoke-WithTempInstall {

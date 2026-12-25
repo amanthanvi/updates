@@ -1354,11 +1354,12 @@ function Test-BunStandaloneInstall {
     param([string]$BunPath)
 
     $homeDir = Get-HomeDir
-    if (-not $homeDir) {
-        return $false
+    foreach ($root in @($env:BUN_INSTALL, $(if ($homeDir) { "$homeDir\.bun" }))) {
+        if ($root -and [System.IO.Path]::GetFullPath($BunPath).Equals([System.IO.Path]::GetFullPath("$root\bin\bun.exe"), [System.StringComparison]::OrdinalIgnoreCase)) {
+            return $true
+        }
     }
-    $expected = [System.IO.Path]::GetFullPath((Join-Path $homeDir '.bun\bin\bun.exe'))
-    return ([System.IO.Path]::GetFullPath($BunPath)).Equals($expected, [System.StringComparison]::OrdinalIgnoreCase)
+    return $false
 }
 
 function Test-UvStandaloneInstall {
