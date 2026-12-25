@@ -2614,6 +2614,28 @@ if (Should-RunTest 'native payload runs Skills update module') {
     }
 }
 
+if (Should-RunTest 'native Skills module starts from a network folder') {
+    Invoke-TestCase 'native Skills module starts from a network folder' {
+        # PowerShell puts its provider in front of the path of a network folder.
+        Push-Location ('Microsoft.PowerShell.Core\FileSystem::{0}' -f $repoRoot)
+        try {
+            & {
+                . (Resolve-RepoWindowsPayloadSource -RepoRoot $repoRoot)
+                function Resolve-ApplicationCommand { return 'skills' }
+                function Invoke-LoggedProcess {
+                    param([string]$FilePath, [string[]]$ArgumentList, [string]$WorkingDirectory, [switch]$NoInput)
+                    $script:SkillsDirectory = $WorkingDirectory
+                    return [pscustomobject]@{ ExitCode = 0; Stdout = ''; Stderr = ''; Output = '' }
+                }
+                Assert-Equal -Expected 0 -Actual (Invoke-ModuleSkills) -Message 'the Skills module should succeed'
+                Assert-Equal -Expected $repoRoot -Actual $script:SkillsDirectory -Message 'skills should get a path that a process can start in'
+            }
+        } finally {
+            Pop-Location
+        }
+    }
+}
+
 if (Should-RunTest 'install-windows.ps1 repairs a damaged payload that still has the right version') {
     Invoke-TestCase 'install-windows.ps1 repairs a damaged payload that still has the right version' {
         Invoke-WithTempInstall {

@@ -2042,7 +2042,7 @@ function Invoke-ModuleSkills {
     # A question would stay hidden until the command ends. Without input, skills
     # asks nothing and refuses updates with critical security findings, which
     # --yes would install.
-    $result = Invoke-LoggedProcess -FilePath $filePath -ArgumentList $arguments -WorkingDirectory (Get-Location).Path -NoInput
+    $result = Invoke-LoggedProcess -FilePath $filePath -ArgumentList $arguments -WorkingDirectory (Get-Location -PSProvider FileSystem).ProviderPath -NoInput
     if ($result.ExitCode -ne 0) {
         Write-ErrorLine 'skills: update failed'
         return 1
