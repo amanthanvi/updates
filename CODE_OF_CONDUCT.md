@@ -53,7 +53,8 @@ representative at an online or offline event.
 ## Enforcement
 
 Instances of abusive, harassing, or otherwise unacceptable behavior may be
-reported to the community leaders responsible for enforcement.
+reported to the community leaders responsible for enforcement by email, at the
+address on <https://amanthanvi.com>.
 
 ## Attribution
 
