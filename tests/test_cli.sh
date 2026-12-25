@@ -1413,6 +1413,42 @@ grep -q '^python -m pip install -U --break-system-packages --no-input unicorn$' 
 
 UPDATES_TEST_CASE
 
+run_test "python fails when pip cannot read its package index" <<'UPDATES_TEST_CASE'
+index_bin="${tmp_dir}/python-index-bin"
+mkdir -p "$index_bin"
+write_stub_to_dir "$index_bin" uname 'echo Darwin'
+# pip prints an empty list and exits 0 all the same; only its log tells.
+# shellcheck disable=SC2016
+write_stub_to_dir "$index_bin" python '
+case "$*" in
+*sys.base_prefix* | *EXTERNALLY-MANAGED*) echo 0 ;;
+*"list --outdated"*)
+	[ -z "${PIP_LOG:-}" ] || printf "%b" "$PIP_STUB_LOG" >"$PIP_LOG"
+	echo "[]"
+	;;
+*json.load*) cat >/dev/null ;;
+esac'
+run_index() { PIP_STUB_LOG="$1" PATH="${index_bin}:${BASE_PATH}" "$SCRIPT" --only python --no-emoji --no-color "${@:2}" 2>&1; }
+no_page='2026-01-01T00:00:00,000 Could not fetch URL https://pypi.org/simple'
+unreachable="${no_page}/idna/: connection error: no route - skipping\n"
+for args in '' --check; do
+	rc=0
+	# shellcheck disable=SC2086
+	out="$(run_index "$unreachable" $args)" || rc=$?
+	if [ "$rc" -ne 1 ]; then
+		echo "Expected an unreachable package index to fail python ${args}" >&2
+		exit 1
+	fi
+	grep -q 'python.*pip could not read its package index: connection error: no route' <<<"$out"
+	# An index without this package, one release that was found, or no request.
+	for answered in "${no_page}/own/: 404 Client Error: Not Found for url: x - skipping\n" "${unreachable}2026-01-01T00:00:00,000   Found link https://x.invalid/a.whl, version: 1\n" ''; do
+		# shellcheck disable=SC2086
+		run_index "$answered" $args >/dev/null
+	done
+done
+
+UPDATES_TEST_CASE
+
 run_test "python holds editable installs at their version" <<'UPDATES_TEST_CASE'
 setup_python_guard_fixture
 : >"$CALL_LOG"
