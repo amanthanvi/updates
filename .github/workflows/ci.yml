@@ -32,10 +32,10 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          result="$(./scripts/ci-tested-in-pr.sh "$GITHUB_REPOSITORY" "$GITHUB_SHA")"
+          result="$(./scripts/ci-tested-in-pr.sh "$GITHUB_REPOSITORY" "$GITHUB_SHA")" || result=unknown
           echo "result=$result" >>"$GITHUB_OUTPUT"
 
-  # Without a clear "true", including when the check fails, the tests run.
+  # Anything but a clear "true" runs the tests, also when the check fails.
   unix-lint-and-test:
     needs: tested-in-pr
     if: ${{ !cancelled() && needs.tested-in-pr.outputs.result != 'true' }}
