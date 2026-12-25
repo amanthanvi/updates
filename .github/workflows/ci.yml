@@ -1,8 +1,8 @@
 name: CI
 
 # A branch is tested through its pull request, so a pushed commit runs once.
-# release.yml accepts only tags on main, so this workflow has run for their
-# commits. Use workflow_dispatch for a branch without a PR.
+# release.yml publishes a tag only if this workflow passed for its commit on main.
+# Use workflow_dispatch for a branch without a PR.
 on:
   push:
     branches: [main]

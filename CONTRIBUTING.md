@@ -35,7 +35,6 @@ This repo uses Conventional Commits:
 1. Update `CHANGELOG.md` for the release.
 2. Confirm `UPDATES_VERSION` in `updates` and `$script:UpdatesVersion` in `updates-main.ps1` match the release version.
 3. Run `./scripts/lint.sh` and `./scripts/test.sh`.
-4. Tag a commit on `main` and push (manual), or use `./scripts/release.sh X.Y.Z`:
-   - `git tag -a vX.Y.Z -m "vX.Y.Z"`
-   - `git push origin main --tags`
-5. GitHub Actions publishes the release assets.
+4. Push `main` and wait until CI passes. The release workflow refuses a commit without a passing CI run on `main`.
+5. Tag that commit with `git tag -a vX.Y.Z -m "vX.Y.Z"`, or use `./scripts/release.sh X.Y.Z`. Then run `git push origin vX.Y.Z`.
+6. GitHub Actions publishes the release assets.

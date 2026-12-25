@@ -929,6 +929,7 @@ Invariants (enforced in CI/release):
 - Published GitHub Releases **MUST** include `updates`, `updates-windows.zip`, `updates-release.json`, and `SHA256SUMS`.
 - Published GitHub Releases **MUST** be immutable before they are eligible for runtime self-update.
 - Required release assets **MUST** expose GitHub `digest` values and pass local verification before publish.
+- The release workflow **MUST** refuse a tag whose commit has no successful CI run on `main`.
 
 Maintainer workflow:
 

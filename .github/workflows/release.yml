@@ -12,6 +12,7 @@ on:
         type: string
 
 permissions:
+  actions: read
   contents: write
   id-token: write
   attestations: write
@@ -50,11 +51,15 @@ jobs:
           ref: ${{ steps.meta.outputs.tag }}
           fetch-depth: 0
 
-      # Only ci.yml tests macOS and Windows, and it runs for main, not for tags.
-      - name: Check that the tag is on main
+      # The tests below run on Linux only. ci.yml covers macOS and Windows too.
+      - name: Check that CI passed on main
+        shell: bash
         run: |
-          if ! git merge-base --is-ancestor HEAD origin/main; then
-            echo "The release tag must point at a commit on main" >&2
+          set -euo pipefail
+          COMMIT="$(git rev-parse HEAD)"
+          PASSED="$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/ci.yml/runs?head_sha=$COMMIT&branch=main&event=push&status=success" --jq .total_count)"
+          if ! [ "$PASSED" -gt 0 ]; then
+            echo "CI has not passed on main for $COMMIT. Run this workflow again when it has." >&2
             exit 1
           fi
 
