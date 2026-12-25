@@ -992,7 +992,7 @@ if (Should-RunTest 'native node checks all npm packages at once and installs the
         $install = 'install -g --force --before=2030-01-01'
         Invoke-WithFakeNpm -Npm {
             param($Arguments)
-            if ($Arguments -match '--dry-run') { return @(0, "npm info using npm@10.8.2`n") }
+            if ($Arguments -match '--dry-run') { return @(0, "`e[1mnpm`e[22m `e[36minfo`e[39m `e[94musing`e[39m npm@10.8.2`r`n") }
             if ($Arguments -match ' b-cli@' -and $Arguments -notmatch '--legacy-peer-deps') { return @(1, "npm error code ERESOLVE`n") }
             return 0
         } -Body {
@@ -1032,7 +1032,9 @@ if (Should-RunTest 'native node checks each npm package when one check for all i
                     @(1, "npm info using npm@12.2.0`nnpm error code EBADENGINE`n"),
                     @(0, "npm info using npm@12.2.0`nnpm error code EBADENGINE`n"),
                     @(1, "npm info using npm@12.2.0`nnpm error code ERESOLVE`n"),
-                    @(0, "npm info using npm@10.8.1`n"),
+                    @(0, "npm info using npm@10.8.1`nnpm info using npm@12.0.0`n"),
+                    @(0, "npm http cache npm@12.0.0`nnpm info reusing npm@12.0.0`nnpm info using npm@10.8.1 npm@12.0.0`n"),
+                    @(0, "npm info using npm@99999999999999999999.0.0`n"),
                     @(0, '')
                 )) {
                 $script:NpmCalls.Clear()

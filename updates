@@ -1281,10 +1281,10 @@ npm_preflight_engines() {
 	debug "+ npm install -g ${check_options[*]} -- ${packages[*]}"
 	command_execute "node: checking engine compatibility for ${label}" npm install -g "${check_options[@]}" -- "${packages[@]}" >/dev/null 2>"$npm_err_log" || status=$?
 	# At this log level, npm says which version it is.
-	npm_version="$(sed -n '/using/s/.*npm@//p' "$npm_err_log" | head -n 1)"
+	npm_version="$(plain_output_lines "$npm_err_log" | sed -n 's/^npm info using npm@//p' | head -n 1)"
 	if grep -q 'EBADENGINE' "$npm_err_log"; then
 		command_outcome_set skip incompatible-engine "package is incompatible with the active Node runtime"
-	elif [ "$status" -eq 0 ] && semver_is_valid "$npm_version" && ! semver_lt "$npm_version" 10.8.2; then
+	elif [ "$status" -eq 0 ] && [[ "$npm_version" =~ ^[0-9]{1,9}\.[0-9]{1,9}\.[0-9]{1,9}$ ]] && ! semver_lt "$npm_version" 10.8.2; then
 		# Older versions can accept packages together that they refuse alone: they
 		# prefer an incompatible latest version of a dependency, unless another
 		# package in the list already provides a compatible one.

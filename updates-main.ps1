@@ -1220,8 +1220,8 @@ function Test-NpmCandidateEngine {
     # packages together that it refuses alone: it prefers an incompatible latest
     # version of a dependency, unless another package in the list already provides
     # a compatible one.
-    $version = [regex]::Match($result.Output, '(?m)using\S* npm@(\d+\.\d+\.\d+)\r?$').Groups[1].Value
-    if ($result.ExitCode -eq 0 -and $version -and [version]$version -ge [version]'10.8.2') {
+    $version = [regex]::Match(($result.Output -replace '\x1b\[[0-9;]*m', ''), '(?m)^npm info using npm@(.*?)\r?$').Groups[1].Value
+    if ($result.ExitCode -eq 0 -and $version -match '^[0-9]{1,9}\.[0-9]{1,9}\.[0-9]{1,9}\z' -and [version]$version -ge [version]'10.8.2') {
         return (ConvertTo-CommandOutcome -Status ok -Reason engines-compatible -Message '')
     }
     return (ConvertTo-CommandOutcome -Status ok -Reason command-succeeded -Message '')

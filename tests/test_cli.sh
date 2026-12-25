@@ -2639,7 +2639,7 @@ echo "NODE_NPM_INSTALL_FLAGS=--force --before=2030-01-01" >"${config_home_node_b
 write_stub npm '
 case "$1" in install) echo "npm $*" >>"$CALL_LOG" ;; esac
 case " $* " in
-*" --dry-run "*) echo "npm info using npm@10.8.2" >&2 ;;
+*" --dry-run "*) printf "\033[1mnpm\033[22m \033[36minfo\033[39m \033[94musing\033[39m npm@10.8.2\n" >&2 ;;
 *" --legacy-peer-deps "*) ;;
 *" b-cli@2.0.0 "*)
 	echo "npm error code ERESOLVE" >&2
@@ -2687,7 +2687,9 @@ case " $* " in
 	refused) printf "npm info using npm@12.2.0\nnpm error code EBADENGINE\n" >&2; exit 1 ;;
 	refused-exit-0) printf "npm info using npm@12.2.0\nnpm error code EBADENGINE\n" >&2 ;;
 	failed) printf "npm info using npm@12.2.0\nnpm error code ERESOLVE\n" >&2; exit 1 ;;
-	old) echo "npm info using npm@10.8.1" >&2 ;;
+	old) printf "npm info using npm@10.8.1\nnpm info using npm@12.0.0\n" >&2 ;;
+	other-line) printf "npm http cache npm@12.0.0\nnpm info reusing npm@12.0.0\nnpm info using npm@10.8.1 npm@12.0.0\n" >&2 ;;
+	huge) echo "npm info using npm@99999999999999999999.0.0" >&2 ;;
 	silent) ;;
 	esac
 	;;
@@ -2701,7 +2703,7 @@ case " $* " in
 	;;
 esac
 '
-for batch in refused refused-exit-0 failed old silent; do
+for batch in refused refused-exit-0 failed old other-line huge silent; do
 	: >"$CALL_LOG"
 	NPM_BATCH="$batch" "$SCRIPT" --json --only node --no-emoji --no-color >"${tmp_dir}/node-batch.jsonl" 2>"${tmp_dir}/node-batch.stderr"
 	[ "$(grep -c -- '--dry-run' "$CALL_LOG")" -eq 4 ]
