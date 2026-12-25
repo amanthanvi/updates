@@ -2450,6 +2450,24 @@ if (Should-RunTest 'native payload skips self-update when install receipt is mis
     }
 }
 
+if (Should-RunTest 'native payload skips self-update when install receipt is damaged') {
+    Invoke-TestCase 'native payload skips self-update when install receipt is damaged' {
+        Invoke-WithTempInstall {
+            param($installRoot)
+            & {
+                . (Resolve-RepoWindowsPayloadSource -RepoRoot $repoRoot)
+                $script:InstallRoot = $installRoot
+                foreach ($content in @('', 'null', '{}', '[]', '{"kind":"standalone","channel":"github-release","source_repo":"amanthanvi/updates"}')) {
+                    Write-Utf8NoBom -Path (Join-Path $installRoot 'install-source.json') -Content $content
+                    $script:RunWarnings.Clear()
+                    Assert-True -Condition ($null -eq (Get-InstallReceipt)) -Message "the receipt '$content' should not be accepted"
+                    Assert-Equal -Expected 'updates: self-update skipped because install-source.json is invalid.' -Actual ($script:RunWarnings[0].Message) -Message "the receipt '$content' should be named as the reason"
+                }
+            }
+        }
+    }
+}
+
 if (Should-RunTest 'native payload self-update skips when extracted payload manifest is invalid') {
     Invoke-TestCase 'native payload self-update skips when extracted payload manifest is invalid' {
         Invoke-WithTempInstall {

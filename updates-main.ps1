@@ -2601,28 +2601,27 @@ function Get-InstallReceipt {
 
     try {
         $receipt = (Get-Content -LiteralPath $receiptPath -Raw | ConvertFrom-Json -AsHashtable)
+        if ($receipt.kind -ne 'standalone') {
+            Write-WarnLine 'updates: self-update skipped because install-source.json kind is not standalone.'
+            return $null
+        }
+        if ($receipt.channel -ne $script:ReleaseChannel) {
+            Write-WarnLine 'updates: self-update skipped because install-source.json channel does not match github-release.'
+            return $null
+        }
+        if ($receipt.source_repo -ne $script:CanonicalRepo) {
+            Write-WarnLine 'updates: self-update skipped because the install receipt source_repo does not match the official repo.'
+            return $null
+        }
+        if ($receipt.scope -ne 'user') {
+            Write-WarnLine 'updates: self-update skipped because install-source.json scope is not user.'
+            return $null
+        }
+        return $receipt
     } catch {
         Write-WarnLine 'updates: self-update skipped because install-source.json is invalid.'
         return $null
     }
-
-    if ($receipt.kind -ne 'standalone') {
-        Write-WarnLine 'updates: self-update skipped because install-source.json kind is not standalone.'
-        return $null
-    }
-    if ($receipt.channel -ne $script:ReleaseChannel) {
-        Write-WarnLine 'updates: self-update skipped because install-source.json channel does not match github-release.'
-        return $null
-    }
-    if ($receipt.source_repo -ne $script:CanonicalRepo) {
-        Write-WarnLine 'updates: self-update skipped because the install receipt source_repo does not match the official repo.'
-        return $null
-    }
-    if ($receipt.scope -ne 'user') {
-        Write-WarnLine 'updates: self-update skipped because install-source.json scope is not user.'
-        return $null
-    }
-    return $receipt
 }
 
 function Test-GitCheckout {
