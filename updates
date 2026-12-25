@@ -3485,10 +3485,14 @@ git_without_prompts() {
 # post-pull script uses the repo, and Ctrl+C cannot stop it. The variables are
 # "git -c" for everything below; Git before 2.31 ignores them.
 git_with_maintenance() {
-	local next="${GIT_CONFIG_COUNT:-0}"
-	local -x GIT_CONFIG_COUNT="$((next + 2))" \
-		"GIT_CONFIG_KEY_${next}=gc.autoDetach" "GIT_CONFIG_VALUE_${next}=false" \
-		"GIT_CONFIG_KEY_$((next + 1))=maintenance.autoDetach" "GIT_CONFIG_VALUE_$((next + 1))=false"
+	local next="${GIT_CONFIG_COUNT:-0}" setting
+	local -x GIT_CONFIG_COUNT="$((next + 2))"
+	for setting in gc.autoDetach maintenance.autoDetach; do
+		local -x "GIT_CONFIG_KEY_${next}" "GIT_CONFIG_VALUE_${next}"
+		printf -v "GIT_CONFIG_KEY_${next}" %s "$setting"
+		printf -v "GIT_CONFIG_VALUE_${next}" %s false
+		next=$((next + 1))
+	done
 	"$@"
 }
 
