@@ -256,6 +256,32 @@ if (Should-RunTest 'install-windows.ps1 same-version reinstall preserves valid r
     }
 }
 
+if (Should-RunTest 'install-windows.ps1 succeeds when its temp folder cannot be deleted') {
+    Invoke-TestCase 'install-windows.ps1 succeeds when its temp folder cannot be deleted' {
+        Invoke-WithTempInstall {
+            param($testRoot)
+            $fixture = New-SelfUpdateFixture -Root $testRoot -Version $currentReleaseVersion
+            # Stands in for a virus scanner that still reads a file in that folder.
+            $command = @'
+function Expand-Archive {
+    param([string]$LiteralPath, [string]$DestinationPath, [switch]$Force)
+    Microsoft.PowerShell.Archive\Expand-Archive @PSBoundParameters
+    $global:held = [System.IO.File]::Open((Join-Path (Split-Path -Parent $DestinationPath) 'held'), 'Create', 'Write', 'None')
+}
+& __INSTALLER__ -SourceZip __ZIP__ -InstallRoot __ROOT__
+'@
+            $command = $command.Replace('__INSTALLER__', (Quote-PowerShellLiteral -Value (Join-Path $repoRoot 'install-windows.ps1')))
+            $command = $command.Replace('__ZIP__', (Quote-PowerShellLiteral -Value $fixture.ZipPath))
+            $command = $command.Replace('__ROOT__', (Quote-PowerShellLiteral -Value (Join-Path $testRoot 'install')))
+            $tempFolder = Join-Path $testRoot 'temp'
+            $null = New-Item -ItemType Directory -Path $tempFolder
+            $result = Invoke-ProcessCapture -FilePath (Get-PwshPath) -ArgumentList @('-NoLogo', '-NoProfile', '-ExecutionPolicy', 'Bypass', '-Command', $command) -WorkingDirectory $testRoot -Environment @{ TEMP = $tempFolder; TMP = $tempFolder }
+            Assert-Equal -Expected 1 -Actual @(Get-ChildItem -LiteralPath $tempFolder -Recurse -File -Filter 'held').Count -Message "the folder should have stayed behind`n$($result.Output)"
+            Assert-Equal -Expected 0 -Actual $result.ExitCode -Message "a finished install should succeed`n$($result.Output)"
+        }
+    }
+}
+
 if (Should-RunTest 'install-windows.ps1 replaces a corrupt existing payload') {
     Invoke-TestCase 'install-windows.ps1 replaces a corrupt existing payload' {
         Invoke-WithTempInstall {

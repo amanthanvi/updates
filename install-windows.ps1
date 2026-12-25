@@ -192,7 +192,7 @@ function Remove-TempDirectory {
         Fail-Install "updates: refusing to remove unexpected temporary path '$Path'."
     }
 
-    Remove-Item -LiteralPath $Path -Recurse -Force
+    Remove-Item -LiteralPath $Path -Recurse -Force -ErrorAction SilentlyContinue
 }
 
 function New-LayoutFromSourceRoot {
