@@ -2946,6 +2946,13 @@ if (Should-RunTest 'native modules continue after one part fails') {
             function Write-WarnLine { param([string]$Message) $script:IndexWarning = $Message }
             Assert-Equal -Expected 0 -Actual (Invoke-ModulePython) -Message 'one unreachable index of several should not fail the module'
             Assert-Equal -Expected 'python: pip could not read one of its package indexes: connection error: no route' -Actual $script:IndexWarning -Message 'an index that was left out should be mentioned'
+            $script:IndexWarning = ''
+            function Invoke-LoggedProcess {
+                param([string]$FilePath, [string[]]$ArgumentList, [switch]$Capture)
+                return [pscustomobject]@{ ExitCode = 0; Stdout = $(if ($ArgumentList -contains '--outdated') { '[{"name":"one","version":"1","latest_version":"2"}]' } else { '[]' }); Stderr = ''; Output = '' }
+            }
+            Assert-Equal -Expected 0 -Actual (Invoke-ModulePython) -Message 'the updates from the other index should be installed'
+            Assert-Match -Text $script:IndexWarning -Pattern 'one of its package indexes' -Message 'an index that was left out should be mentioned next to updates too'
         }
     }
 }
@@ -3067,6 +3074,7 @@ if (Should-RunTest 'native check reads what each tool prints') {
                 'gh extension list' = @(0, "gh stack`tgithub/gh-stack`tv0.1.1`n", '')
                 'gh extension upgrade --all --dry-run' = @(0, "[stack]: would have upgraded from v0.1.1 to v0.3.0`n", '')
                 'python -m pip --disable-pip-version-check list --outdated --format=json --exclude-editable --no-input' = @(0, '[{"name":"idna","version":"3.1","latest_version":"3.2"}]', '')
+                'python -m pip --disable-pip-version-check index versions pip -vv --no-input' = @(1, "  Could not fetch URL https://corp/simple/pip/: connection error: no route - skipping`r`n", '')
             }
             # This machine's own Volta settings must not matter here.
             $script:VoltaFound = $false
@@ -3102,6 +3110,9 @@ if (Should-RunTest 'native check reads what each tool prints') {
                 Assert-Equal -Expected 0 -Actual (Invoke-ModuleCheck -ModuleName $moduleName) -Message ('{0} check should succeed: {1}' -f $moduleName, $script:CheckNote)
                 $rows = @($script:CheckRows | ForEach-Object { '{0} {1}>{2}' -f $_.Package, $_.From, $_.To } | Sort-Object) -join '|'
                 Assert-Equal -Expected (@($expected[$moduleName] -split '\|' | Sort-Object) -join '|') -Actual $rows -Message ('{0} rows' -f $moduleName)
+                if ($moduleName -eq 'python') {
+                    Assert-Equal -Expected 'pip could not read one of its package indexes: connection error: no route' -Actual $script:CheckNote -Message 'a list that may be incomplete should say so'
+                }
             }
             Assert-Equal -Expected 3 -Actual (Invoke-ModuleCheck -ModuleName 'claude') -Message 'claude cannot tell'
 

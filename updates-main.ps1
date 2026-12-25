@@ -1597,18 +1597,18 @@ function Write-PythonEnvironmentWarning {
 
 # pip lists nothing as outdated, and succeeds, when it cannot read its package
 # index. So ask the index for pip itself. Returns why that failed, and whether
-# another index did answer, or nothing.
+# another index did answer, or nothing. Found says that pip listed something.
 # --no-input also makes pip ignore a login from keyring, so NoInput has to match
 # the list. Nobody would see pip ask for a login, so its input is always closed.
 function Get-PipIndexProblem {
-    param([switch]$NoInput)
+    param([switch]$NoInput, [bool]$Found)
 
     $arguments = $script:PythonTarget.Prefix + @('-m', 'pip', '--disable-pip-version-check', 'index', 'versions', 'pip', '-vv')
     if ($NoInput) { $arguments += '--no-input' }
     $result = Invoke-Query -FilePath $script:PythonTarget.FilePath -ArgumentList $arguments -NoInput
     # An index answers 403 or 404 for a package that it does not have.
     if ($result.Stdout -match '(?m)Could not fetch URL \S+: (?!40[34] Client Error)(.+?)(?: - skipping)?\r?$') {
-        $partial = $result.ExitCode -eq 0
+        $partial = $Found -or $result.ExitCode -eq 0
         return [pscustomobject]@{
             Partial = $partial
             Message = 'pip could not read {0}: {1}' -f $(if ($partial) { 'one of its package indexes' } else { 'its package index' }), $Matches[1]
@@ -1666,18 +1666,17 @@ function Invoke-ModulePython {
         return 1
     }
 
+    $problem = Get-PipIndexProblem -NoInput:$script:NonInteractive -Found ($packages.Count -gt 0)
+    if ($problem -and -not $problem.Partial) {
+        Write-ErrorLine ('python: {0}' -f $problem.Message)
+        return 1
+    }
+    if ($problem) {
+        # Not a failure: a private index may be reachable only at work.
+        Write-WarnLine ('python: {0}' -f $problem.Message)
+    }
     if ($packages.Count -eq 0) {
-        $problem = Get-PipIndexProblem -NoInput:$script:NonInteractive
-        if ($problem -and $problem.Partial) {
-            # Not a failure: a private index may be reachable only at work.
-            Write-WarnLine ('python: {0}' -f $problem.Message)
-            return 0
-        }
-        if ($problem) {
-            Write-ErrorLine ('python: {0}' -f $problem.Message)
-            return 1
-        }
-        Write-LogLine 'All Python packages are up-to-date.'
+        if (-not $problem) { Write-LogLine 'All Python packages are up-to-date.' }
         return 0
     }
 
@@ -2247,12 +2246,11 @@ function Get-CheckPython {
         $script:CheckNote = 'could not parse the pip output'
         return 1
     }
-    if ($script:CheckRows.Count -eq 0) {
-        $problem = Get-PipIndexProblem -NoInput
-        if ($problem) {
-            $script:CheckNote = $problem.Message
-            return $(if ($problem.Partial) { 3 } else { 1 })
-        }
+    $problem = Get-PipIndexProblem -NoInput -Found ($script:CheckRows.Count -gt 0)
+    if ($problem) {
+        $script:CheckNote = $problem.Message
+        if (-not $problem.Partial) { return 1 }
+        if ($script:CheckRows.Count -eq 0) { return 3 }
     }
     return 0
 }
