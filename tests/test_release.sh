@@ -172,6 +172,17 @@ printf '#!/bin/sh\nexit 1\n' >"$build_stubs/sha256sum"
 chmod +x "$build_stubs/sha256sum"
 expect_failure "release build stops when a checksum fails" build_release
 
+lint_stubs="$TMP_ROOT/lint-stubs"
+mkdir "$lint_stubs"
+for tool in pwsh shellcheck shfmt; do
+	printf '#!/bin/sh\nexit 0\n' >"$lint_stubs/$tool"
+done
+printf '#!/bin/sh\nexit 1\n' >"$lint_stubs/powershell.exe"
+printf '#!/bin/sh\necho Linux\n' >"$lint_stubs/uname"
+chmod +x "$lint_stubs"/*
+expect_success "lint runs in WSL when powershell.exe fails" \
+	env WSL_INTEROP=1 PATH="$lint_stubs:$PATH" bash "$ROOT/scripts/lint.sh"
+
 if command -v make >/dev/null 2>&1; then
 	expect_success "make install creates the bin folder" make -C "$ROOT" install BINDIR="$TMP_ROOT/prefix/bin"
 fi
