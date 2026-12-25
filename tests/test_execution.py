@@ -51,6 +51,8 @@ elif name == 'brew':
         (root / 'brew-no-ask').write_text(os.environ.get('HOMEBREW_NO_ASK', '<unset>'))
         if mode == 'brew130':
             sys.exit(130)
+        if mode == 'terminated':
+            os.kill(os.getpid(), 15)
         if mode == 'pty':
             print('Type confirmation:', flush=True)
             (root / 'ready').touch()
@@ -121,6 +123,8 @@ elif name in ('python', 'python3'):
             elif mode == 'pip-scheduler' and args[-1] != 'first':
                 (root / (args[-1] + '.started')).touch()
                 print('scheduler ' + args[-1] + ' complete', flush=True)
+            elif mode == 'terminated':
+                os.kill(os.getpid(), 15)
             else:
                 pause()
         else:
@@ -200,7 +204,7 @@ class ExecutionTests(unittest.TestCase):
             return False
         try:
             # Without an init process, an exited orphan stays as a zombie.
-            return Path(f'/proc/{pid}/stat').read_text().rpartition(')')[2].split()[0] != 'Z'
+            return Path(f'/proc/{pid}/stat').read_text(errors='replace').rpartition(')')[2].split()[0] != 'Z'
         except OSError:
             return Path('/proc/self').exists() is False
 
@@ -211,7 +215,7 @@ class ExecutionTests(unittest.TestCase):
             found = []
             for path in Path('/proc').glob('[0-9]*/stat'):
                 try:
-                    if path.read_text().rpartition(')')[2].split()[1] == str(process.pid):
+                    if path.read_text(errors='replace').rpartition(')')[2].split()[1] == str(process.pid):
                         found.append(int(path.parent.name))
                 except OSError:
                     pass
@@ -352,6 +356,22 @@ class ExecutionTests(unittest.TestCase):
         self.until(lambda: not any(self.alive(timer) for timer in self.timer_pids()))
         self.assertNotIn('"ncu"', self.output('calls'))
 
+    def test_log_file_keeps_the_end_of_a_cancelled_run(self):
+        log = self.root / 'cancelled.log'
+        for sig, status in ((signal.SIGINT, 130), (signal.SIGTERM, 143)):
+            for extra in ((), ('--json',)):
+                with self.subTest(signal=sig, extra=extra):
+                    for name in ('ready', 'cancelled.log'):
+                        (self.root / name).unlink(missing_ok=True)
+                    # For npm, the output of a whole function is redirected.
+                    process = self.start('npm', 'node', ('--log-file', str(log)) + extra)
+                    self.until(lambda: (self.root / 'ready').exists())
+                    pauses = len(self.timer_pids())
+                    os.killpg(process.pid, sig)
+                    self.assertEqual(process.wait(timeout=5), status)
+                    self.assertIn('ERROR: Interrupted', self.output('cancelled.log'))
+                    self.assertLess(len(self.timer_pids()) - pauses, 20, 'Waited for tee until the limit')
+
     @staticmethod
     def wait_reading(process, master, timeout):
         """Wait for a process while reading its terminal: output that nobody
@@ -434,11 +454,45 @@ class ExecutionTests(unittest.TestCase):
                 self.until(lambda: not self.alive(int(self.output('child.pid'))), timeout=1)
                 self.assertFalse((self.root / 'worker.finished').exists())
 
+    def test_sigterm_reaches_a_tool_whose_name_the_kernel_cut_short(self):
+        # Linux keeps 15 bytes of a name, here with half of the last character.
+        tool = self.root / 'aaaaaaaaaaaaaa\u00e9'
+        tool.write_text('#!/bin/sh\necho $$ >"$PROBE_DIR/child.pid"\ntouch "$PROBE_DIR/ready"\n/bin/sleep 15\n')
+        tool.chmod(0o755)
+        brew = self.bin / 'brew'
+        brew.unlink()
+        brew.write_text('#!/bin/sh\nexec "$PROBE_DIR/' + tool.name + '"\n')
+        brew.chmod(0o755)
+        self.env['LC_ALL'] = 'C.UTF-8'
+        process = self.start('cut-name', 'brew')
+        self.until(lambda: (self.root / 'ready').exists())
+        process.send_signal(signal.SIGTERM)
+        self.assertEqual(process.wait(timeout=5), 143)
+        self.assertFalse(self.alive(int(self.output('child.pid'))))
+
+    def test_sigterm_waits_for_a_tool_it_cannot_signal(self):
+        # For a command that sudo started, every kill fails.
+        self.script.write_text('#!/bin/bash\nkill() {\n\tcase " $* " in\n'
+                               '\t*" $(cat "$PROBE_DIR/child.pid" 2>/dev/null) "*) return 1 ;;\n\tesac\n'
+                               '\tbuiltin kill "$@"\n}\n' + self.script.read_text())
+        process = self.start('brew', 'brew')
+        self.until(lambda: (self.root / 'ready').exists())
+        process.send_signal(signal.SIGTERM)
+        with self.assertRaises(subprocess.TimeoutExpired):
+            process.wait(timeout=1)
+        (self.root / 'release').touch()
+        self.assertEqual(process.wait(timeout=5), 143)
+
     def test_child_interrupt_status_stops_later_modules(self):
         process = self.start('brew130', 'brew,node')
         self.assertEqual(process.wait(timeout=5), 130)
         self.assertNotIn('"ncu"', self.output('calls'))
         self.assertNotIn('"upgrade"', self.output('calls'))
+
+    def test_a_terminated_tool_fails_only_its_own_module(self):
+        process = self.start('terminated', 'brew,python')
+        self.assertEqual(process.wait(timeout=5), 1)
+        self.assertIn('==> SUMMARY ok=0 skip=0 fail=2 ', self.output('stdout'))
 
     def test_brew_no_ask_is_scoped_to_noninteractive_mode(self):
         for extra, expected in (((), '<unset>'), (('-n',), '1')):
@@ -631,6 +685,21 @@ class ExecutionTests(unittest.TestCase):
                 self.assertTrue(self.alive(descendant), 'The background process ended too early')
                 os.kill(descendant, signal.SIGTERM)
                 marker.unlink()
+
+    def test_a_deleted_temporary_directory_does_not_stall_the_run(self):
+        npm = self.bin / 'npm'
+        npm.unlink()
+        npm.write_text('#!/bin/sh\n[ "$1" = install ] || exit 0\n'
+                       'case "$*" in *--dry-run*) exit 0 ;; esac\n'
+                       'echo "first words" >&2\n'
+                       'while [ ! -e "$PROBE_DIR/release" ]; do /bin/sleep 0.02; done\n'
+                       'rm -rf "$TMPDIR"/*\necho "last words" >&2\n')
+        npm.chmod(0o755)
+        process = self.start('deleted-tmp', 'node')
+        self.until(lambda: 'first words' in self.output('stderr'))
+        (self.root / 'release').touch()
+        self.assertEqual(process.wait(timeout=5), 0, self.output('stderr'))
+        self.assertIn('last words', self.output('stderr'))
 
     def test_parallel_pip_reuses_finished_worker_before_first_completes(self):
         process = self.start('pip-scheduler', 'python', ('--parallel', '2'))
