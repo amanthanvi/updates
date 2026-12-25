@@ -804,6 +804,8 @@ if (Should-RunTest 'native payload falls back from incapable ncu to engine-aware
                 'echo incapable ncu query should not run 1>&2',
                 'exit /b 1'
             )
+            # npm writes this next to ncu.cmd; it cannot be started as a process.
+            Write-Utf8NoBom -Path (Join-Path $stubDir 'ncu.ps1') -Content 'exit 1'
             Write-CmdStub -Path (Join-Path $stubDir 'npx.cmd') -Lines @(
                 'echo npx %*>>"%NODE_MARKER%"',
                 'echo {"example-cli":"2.0.0"}'
@@ -1281,6 +1283,8 @@ if (Should-RunTest 'native payload treats empty Bun globals as up to date') {
                 'echo %BUN_STUB_ERROR% 1>&2',
                 'exit /b 1'
             )
+            # npm writes this next to bun.cmd; it cannot be started as a process.
+            Write-Utf8NoBom -Path (Join-Path $stubDir 'bun.ps1') -Content 'exit 1'
             $environment = @{
                 PATH           = $stubDir
                 HOME           = $installRoot

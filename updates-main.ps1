@@ -1071,7 +1071,8 @@ function Resolve-NcuRunner {
             continue
         }
 
-        $probe = Invoke-CapturedProcess -FilePath $path -ArgumentList @('--help', 'enginesNode')
+        # A bare ncu can be npm's ncu.ps1, which cannot be started as a process.
+        $probe = Invoke-Query -FilePath $path -ArgumentList @('--help', 'enginesNode')
         if ($probe.ExitCode -eq 0 -and $probe.Output -match '--enginesNode') {
             return [pscustomobject]@{
                 FilePath = $path
@@ -1515,7 +1516,7 @@ function Invoke-ModuleNode {
 }
 
 function Invoke-ModuleBun {
-    $bun = Resolve-ApplicationCommand @('bun.exe', 'bun')
+    $bun = Resolve-ApplicationCommand @('bun.exe', 'bun.cmd', 'bun')
     if (-not $bun) {
         return (Resolve-MissingDependency -ModuleName 'bun' -Detail 'bun not found.')
     }
@@ -2144,7 +2145,7 @@ function Get-CheckNode {
 }
 
 function Get-CheckBun {
-    $bun = Resolve-ApplicationCommand @('bun.exe', 'bun')
+    $bun = Resolve-ApplicationCommand @('bun.exe', 'bun.cmd', 'bun')
     if (-not $bun) { return (Resolve-MissingDependency -ModuleName 'bun' -Detail 'bun not found.') }
     $result = Invoke-Query -FilePath $bun -ArgumentList @('outdated', '-g')
     if ($result.ExitCode -ne 0) {
