@@ -2381,7 +2381,8 @@ doctor_record() {
 	if json_enabled; then
 		json_emit_doctor_check "$check" "$status" "$message"
 	else
-		printf '%-5s %-20s %s\n' "$(printf '%s' "$status" | tr '[:lower:]' '[:upper:]')" "$check" "$message"
+		# LC_ALL=C, because in Turkish the capital of i is not I.
+		printf '%-5s %-20s %s\n' "$(printf '%s' "$status" | LC_ALL=C tr '[:lower:]' '[:upper:]')" "$check" "$message"
 	fi
 }
 

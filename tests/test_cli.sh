@@ -479,6 +479,11 @@ assert rows[-1]["event"] == "doctor_summary"
 assert rows[-1]["fail"] == 1
 assert any(row.get("check") == "self_update_cache" and row["status"] == "fail" for row in rows)
 PY
+		# In Turkish, the capital of i is not I. Without this locale, skip.
+		if localedef -i tr_TR -f UTF-8 "${tmp_dir}/tr_TR.UTF-8" 2>/dev/null; then
+			out="$(LOCPATH="$tmp_dir" LC_ALL=tr_TR.UTF-8 HOME="$doctor_home" XDG_CACHE_HOME="$bad_cache_home" "$SCRIPT" --doctor)" || true
+			grep -q '^FAIL  self_update_cache' <<<"$out"
+		fi
 	fi
 }
 
