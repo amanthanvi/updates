@@ -2919,22 +2919,29 @@ if (Should-RunTest 'native payload refuses an option as the --log-file path') {
     }
 }
 
-if (Should-RunTest 'native JSON lines do not depend on the code page') {
-    Invoke-TestCase 'native JSON lines do not depend on the code page' {
+if (Should-RunTest 'native JSON lines do not depend on the code page or regional format') {
+    Invoke-TestCase 'native JSON lines do not depend on the code page or regional format' {
         & {
             . (Resolve-RepoWindowsPayloadSource -RepoRoot $repoRoot)
             $script:JsonMode = $true
+            $savedCulture = [cultureinfo]::CurrentCulture
             $savedOut = [Console]::Out
             $writer = [System.IO.StringWriter]::new()
+            # A Buddhist calendar, and a time separator as in Finland.
+            $culture = [cultureinfo]::new('th-TH', $false)
+            $culture.DateTimeFormat.TimeSeparator = '.'
             try {
+                [cultureinfo]::CurrentCulture = $culture
                 [Console]::SetOut($writer)
                 Write-JsonEvent @{ event = 'log'; message = "J$([char]0xFC)rgen" }
             } finally {
                 [Console]::SetOut($savedOut)
+                [cultureinfo]::CurrentCulture = $savedCulture
             }
             $line = $writer.ToString()
             Assert-NotMatch -Text $line -Pattern '[^\x00-\x7F]' -Message 'a code page can lose any other character'
             Assert-Equal -Expected "J$([char]0xFC)rgen" -Actual ($line | ConvertFrom-Json).message -Message 'the message should survive'
+            Assert-Match -Text $line -Pattern '"timestamp":"20\d\d-\d\d-\d\dT\d\d:\d\d:\d\dZ"' -Message 'the timestamp should be ISO 8601'
         }
     }
 }
