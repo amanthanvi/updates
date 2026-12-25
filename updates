@@ -869,6 +869,8 @@ command_heartbeat() {
 	# starting can be lost, which left the run waiting for it, sometimes forever.
 	# A line in the pipe waits to be read.
 	while ! IFS= read -r -t "$interval" -u 8; do
+		# A killed run cannot ask its helper to stop.
+		process_running "$$" || return 0
 		ticks=$((ticks + 1))
 		# A command can also wait on a prompt that its own output capture
 		# hides. Say so every five minutes (every tenth interval), on the next
@@ -989,7 +991,8 @@ command_follow_log() {
 	trap '[ -z "$timer" ] || { kill "$timer" 2>/dev/null; wait "$timer" 2>/dev/null; }; exit 0' TERM INT
 	exec 7<"$log_path" || return 1
 	while :; do
-		[ ! -e "$done_path" ] || finished=1
+		# A killed run cannot create the file that says the command is done.
+		{ [ ! -e "$done_path" ] && process_running "$$"; } || finished=1
 		line=""
 		while IFS= read -r -u7 line; do
 			printf '%s\n' "$line" >&2
