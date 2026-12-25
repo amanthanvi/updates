@@ -121,7 +121,7 @@ $script:ModuleRegistry = @(
 )
 
 function Get-Timestamp {
-    return (Get-Date).ToUniversalTime().ToString('yyyy-MM-ddTHH:mm:ssZ')
+    return (Get-Date).ToUniversalTime().ToString('yyyy-MM-ddTHH:mm:ssZ', [cultureinfo]::InvariantCulture)
 }
 
 function Write-HumanLine {
