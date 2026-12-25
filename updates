@@ -3467,10 +3467,19 @@ git_repo_preflight() {
 	command_outcome_set ok eligible ""
 }
 
+# Run a command, or a function of ours, whose Git must not ask for anything on
+# the terminal or in a password dialog. An empty GIT_ASKPASS also overrides
+# core.askPass and SSH_ASKPASS. The last two are for the dialogs of SSH itself
+# and of Git Credential Manager. Stored credentials and SSH agents still work.
+git_without_prompts() {
+	local -x GIT_TERMINAL_PROMPT=0 GIT_ASKPASS="" SSH_ASKPASS_REQUIRE=never GCM_INTERACTIVE=never
+	"$@"
+}
+
 run_git_pull() {
 	local repo="$1"
 	if [ "$NON_INTERACTIVE" -eq 1 ]; then
-		run_keeping_stderr env GIT_TERMINAL_PROMPT=0 git -C "$repo" pull --ff-only
+		git_without_prompts run_keeping_stderr git -C "$repo" pull --ff-only
 		return $?
 	fi
 	run_keeping_stderr git -C "$repo" pull --ff-only
@@ -4813,11 +4822,10 @@ check_brew() {
 git_fetch_quietly() {
 	# shellcheck disable=SC2034 # fetch prints nothing useful to keep
 	local repo="$1" unused=""
-	local -a settings=(GIT_TERMINAL_PROMPT=0)
 	if [ -z "${GIT_SSH_COMMAND:-}${GIT_SSH:-}" ] && ! git -C "$repo" config core.sshCommand >/dev/null 2>&1; then
-		settings+=("GIT_SSH_COMMAND=ssh -o BatchMode=yes")
+		local -x GIT_SSH_COMMAND="ssh -o BatchMode=yes"
 	fi
-	query unused env "${settings[@]}" git -C "$repo" fetch --quiet
+	git_without_prompts query unused git -C "$repo" fetch --quiet
 }
 
 check_git_repos() {

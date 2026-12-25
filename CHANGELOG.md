@@ -27,6 +27,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 - `node` always looks at npm's own packages. When npm-check-updates was installed with Bun or pnpm, it listed that manager's packages, so `updates` installed them into npm and missed npm's own updates.
 - On macOS and Linux, stopping a run at the moment it starts a tool no longer leaves that tool or a progress helper running. The helper could go on printing `still running` and keep a pipeline open.
 - On macOS and Linux, a run that is killed outright, for example with `kill -9`, no longer leaves its helper processes behind. One kept printing `still running` messages and another kept reading a log file, both forever.
+- On macOS and Linux, `--check` and `--non-interactive` no longer open a password dialog for a Git repo. Git asked through `GIT_ASKPASS`, `core.askPass`, or `SSH_ASKPASS` even with its terminal prompts off. Stored credentials and SSH agents still work, but a password that only `GIT_ASKPASS` supplies is no longer used there.
 
 ## [2.5.0] - 2026-12-23
 
