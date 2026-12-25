@@ -1204,7 +1204,8 @@ if (Should-RunTest 'native payload uses --user for externally managed Python env
             Write-CmdStub -Path (Join-Path $stubDir 'py.cmd') -Lines @(
                 'if "%~1"=="-3" shift',
                 'if "%~1"=="-c" (echo 1 & exit /b 0)',
-                'if "%~1"=="-m" if "%~2"=="pip" if "%~3"=="--version" echo pip 25.0 from py-stub'
+                'if "%~1"=="-m" if "%~2"=="pip" if "%~3"=="--version" echo pip 25.0 from py-stub',
+                'if "%~1"=="-m" if "%~3"=="install" if "%~4"=="--help" echo --break-system-packages'
             )
 
             $result = Invoke-Bootstrap -InstallRoot $installRoot -ArgumentList @(
@@ -1222,10 +1223,7 @@ if (Should-RunTest 'native payload uses --user for externally managed Python env
             Assert-Equal -Expected 0 -Actual $result.ExitCode -Message 'externally managed Python dry-run should still succeed'
             Assert-Match -Text $result.Output -Pattern '(?i)externally-managed environment detected; upgrading user-site packages\.' -Message 'PEP 668 detection should be explicit'
             Assert-Match -Text $result.Output -Pattern '(?i)DRY RUN: .*py(\.cmd)? -3 -m pip --disable-pip-version-check list --outdated --format=json --exclude-editable --user' -Message 'externally managed Python should query user-site packages'
-            Assert-Match -Text $result.Output -Pattern '(?i)DRY RUN: .*py(\.cmd)? -3 -m pip --disable-pip-version-check install -U --user <package>' -Message 'externally managed Python should install into the user site'
-            if ($result.Output -match '--break-system-packages') {
-                throw 'externally managed Python dry-run should not add --break-system-packages without --pip-force'
-            }
+            Assert-Match -Text $result.Output -Pattern '(?i)DRY RUN: .*py(\.cmd)? -3 -m pip --disable-pip-version-check install -U --user --break-system-packages <package>' -Message 'externally managed Python should install into the user site, which pip refuses without the second flag'
         }
     }
 }
@@ -2818,7 +2816,7 @@ if (Should-RunTest 'native modules continue after one part fails') {
                 param([string]$FilePath, [string[]]$ArgumentList = @(), [string]$WorkingDirectory, [switch]$Capture)
                 $command = (@($FilePath) + $ArgumentList) -join ' '
                 $script:Calls.Add($command)
-                $stdout = if ($command -match 'list --outdated') { '[{"name":"one","version":"1","latest_version":"2"},{"name":"two","version":"1","latest_version":"2"}]' } elseif ($command -match 'list --editable') { '[{"name":"mylib","version":"1.0.dev1+g1a2b"}]' } elseif ($command -match 'list --exclude-editable') { '[{"name":"one","version":"1"},{"name":"torch","version":"2.9.1.post1+cu130"},{"name":"beta","version":"2.0rc1"},{"name":"old","version":"1.1build1"}]' } else { '' }
+                $stdout = if ($command -match 'list --outdated') { '[{"name":"one","version":"1","latest_version":"2"},{"name":"two","version":"1","latest_version":"2"}]' } elseif ($command -match 'list --user') { '[{"name":"one","version":"1"},{"name":"two","version":"1"}]' } elseif ($command -match 'list --editable') { '[{"name":"mylib","version":"1.0.dev1+g1a2b"}]' } elseif ($command -match 'list --exclude-editable') { '[{"name":"one","version":"1"},{"name":"torch","version":"2.9.1.post1+cu130"},{"name":"beta","version":"2.0rc1"},{"name":"old","version":"1.1build1"}]' } else { '' }
                 if ($command -match ' -c (\S+) ') { $script:Constraints = (Get-Content -LiteralPath $Matches[1]) -join ' ' }
                 return [pscustomobject]@{ ExitCode = (& $script:Reply $command); Stdout = $stdout; Stderr = ''; Output = $script:ReplyText }
             }
@@ -2853,6 +2851,12 @@ if (Should-RunTest 'native modules continue after one part fails') {
             Assert-Equal -Expected 'mylib==1.0.dev1+g1a2b one>=1 torch>=2.9.1.post1' -Actual $script:Constraints -Message 'editable installs should be held at their version'
             $null = $script:Calls[-1] -match ' -c (\S+) '
             Assert-Equal -Expected $false -Actual (Test-Path -LiteralPath $Matches[1]) -Message 'the constraints file should be removed'
+
+            function Test-ExternallyManagedPython { return $true }
+            $script:Reply = { param($Command) 0 }
+            Assert-Equal -Expected 0 -Actual (Invoke-ModulePython) -Message 'user-site upgrades should succeed'
+            Assert-Equal -Expected 'mylib==1.0.dev1+g1a2b one>=1 torch===2.9.1.post1+cu130 beta===2.0rc1 old===1.1build1' -Actual $script:Constraints -Message 'packages outside the user site should be held at their version'
+            function Test-ExternallyManagedPython { return $false }
 
             $script:Calls.Clear()
             $script:ClaudeChannel = 'stable'

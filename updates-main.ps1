@@ -1634,6 +1634,9 @@ function Invoke-ModulePython {
     if ($useUser) {
         $listArgs += '--user'
         $installPrefix += '--user'
+        # pip refuses an externally managed Python even for the user site.
+        $help = Invoke-CapturedProcess -FilePath $python.FilePath -ArgumentList ($python.Prefix + @('-m', 'pip', 'install', '--help'))
+        if ($help.Stdout -match '--break-system-packages') { $installPrefix += '--break-system-packages' }
     }
     if ($script:PipForce) {
         $installPrefix += '--break-system-packages'
@@ -1671,23 +1674,33 @@ function Invoke-ModulePython {
     # pip would also replace an editable install when another package's new release
     # needs a newer version of it, so hold each one at the version it has. The
     # minimums stop pip from going back to older releases that fit it instead.
+    # A newer copy in the user site would hide a package of the distribution from
+    # every program that uses this Python, so hold those as well.
     $constraints = @()
+    $userPackages = @()
+    $kinds = @('--editable', '--exclude-editable')
+    if ($useUser) { $kinds = @('--user') + $kinds }
     try {
-        foreach ($kind in @('--editable', '--exclude-editable')) {
+        foreach ($kind in $kinds) {
             $result = Invoke-LoggedProcess -FilePath $python.FilePath -ArgumentList ($python.Prefix + @('-m', 'pip', '--disable-pip-version-check', 'list', $kind, '--format=json', '--no-input')) -Capture
             if ($result.ExitCode -ne 0) { throw 'pip list failed' }
             foreach ($item in @($result.Stdout | ConvertFrom-Json)) {
-                if ($kind -eq '--editable') {
+                if ($kind -eq '--user') {
+                    $userPackages += $item.name
+                } elseif ($kind -eq '--editable') {
                     $constraints += '{0}=={1}' -f $item.name, $item.version
+                } elseif ($useUser -and $item.name -notin $userPackages) {
+                    # A distribution may use version numbers that pip accepts only after ===.
+                    $constraints += '{0}==={1}' -f $item.name, $item.version
                 } elseif ($item.version -match '^((\d+!)?\d+(\.\d+)*(\.post\d+)?)(\+|$)') {
                     # Not for a prerelease, which would allow others, or a version pip cannot compare.
                     $constraints += '{0}>={1}' -f $item.name, $Matches[1]
                 }
             }
-            if ($constraints.Count -eq 0) { break }
+            if (-not $useUser -and $constraints.Count -eq 0) { break }
         }
     } catch {
-        Write-ErrorLine 'python: failed to list editable installs'
+        Write-ErrorLine 'python: failed to list installed packages'
         return 1
     }
     $constraintsFile = ''
