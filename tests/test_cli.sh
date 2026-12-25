@@ -3686,6 +3686,17 @@ grep -Fxq 'bun saw [1] [my trace]' "$CALL_LOG"
 
 UPDATES_TEST_CASE
 
+run_test "a full disk does not hide the modules" <<'UPDATES_TEST_CASE'
+# Bash 5.1 and later need the older behavior to write here-strings to a file.
+out="$(
+	trap '' XFSZ
+	ulimit -f 0
+	BASH_COMPAT=5.0 "$SCRIPT" --only brew --dry-run --no-color 2>&1
+)"
+grep -q '^==> SUMMARY ok=1 ' <<<"$out"
+
+UPDATES_TEST_CASE
+
 run_test "a tool's background process does not hold our output open" <<'UPDATES_TEST_CASE'
 daemon_bin="${tmp_dir}/daemon-bin"
 mkdir -p "$daemon_bin"
