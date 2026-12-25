@@ -3522,6 +3522,12 @@ if (Should-RunTest 'native doctor writability check uses ACLs without writes') {
                 } finally {
                     Set-Acl -LiteralPath $installRoot -AclObject $originalAcl
                 }
+
+                # Only in memory: Set-Acl may be unable to restore a folder that grants nothing but reading.
+                $readOnlyAcl = [System.Security.AccessControl.DirectorySecurity]::new()
+                $readOnlyAcl.AddAccessRule([System.Security.AccessControl.FileSystemAccessRule]::new($sid, [System.Security.AccessControl.FileSystemRights]::ReadAndExecute, [System.Security.AccessControl.AccessControlType]::Allow))
+                function Get-Acl { $readOnlyAcl }
+                Assert-Equal -Expected $false -Actual (Get-PathEffectiveWriteAccess -Path $installRoot) -Message 'a read-only ACL should be reported as non-writable'
             }
             $afterNames = @(Get-ChildItem -LiteralPath $installRoot -Force | ForEach-Object Name)
             Assert-Equal -Expected ($beforeNames -join "`n") -Actual ($afterNames -join "`n") -Message 'ACL writability check must not create probe files'

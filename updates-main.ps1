@@ -2575,10 +2575,8 @@ function Get-PathEffectiveWriteAccess {
         $null = $principals.Add($identity.User.Value)
         foreach ($group in @($identity.Groups)) { $null = $principals.Add($group.Value) }
         $rules = (Get-Acl -LiteralPath $Path -ErrorAction Stop).GetAccessRules($true, $true, [System.Security.Principal.SecurityIdentifier])
-        $writeMask = [System.Security.AccessControl.FileSystemRights]::Write -bor
-            [System.Security.AccessControl.FileSystemRights]::Modify -bor
-            [System.Security.AccessControl.FileSystemRights]::FullControl -bor
-            [System.Security.AccessControl.FileSystemRights]::CreateFiles -bor
+        # Not Modify or FullControl: they contain the read rights, so a read-only entry would match.
+        $writeMask = [System.Security.AccessControl.FileSystemRights]::CreateFiles -bor
             [System.Security.AccessControl.FileSystemRights]::CreateDirectories
         $allowed = $false
         foreach ($rule in $rules) {
