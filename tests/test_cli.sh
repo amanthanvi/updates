@@ -1650,6 +1650,8 @@ case "$1 $2" in
 	;;
 "list -m")
 	[ "$PWD" = / ] || exit 9
+	# After a failed lookup, go list -e puts the query into .Version.
+	case "$*" in *"{{if not .Error}}{{.Version}}{{end}}"*) unknown="" ;; *) unknown=latest ;; esac
 	printf "example.com/tools v1.10.0\nexample.com/current v2.0.0\nexample.com/tagged v0.2.0\nexample.com/ahead v2.9.0\nexample.com/major/v2 v2.1.0\n"
 	;;
 esac'
@@ -1687,11 +1689,15 @@ out="$(go_detect --check)"
 grep -q "^  go        can't tell (what GO_BINARIES lists is pinned or not installed yet)$" <<<"$out"
 rm "${go_detect_home}/.updatesrc"
 # An unknown newest version is an error, not a silent skip.
-sed -i.bak 's/example.com\/ahead v2.9.0/example.com\/ahead /' "${go_detect_bin}/go"
+sed -i.bak 's/example.com\/ahead v2.9.0/example.com\/ahead $unknown/' "${go_detect_bin}/go"
 rc=0
 out="$(go_detect)" || rc=$?
 [ "$rc" -eq 1 ]
 grep -q '^ERROR: go: could not find the latest version of example.com/ahead$' <<<"$out"
+rc=0
+out="$(go_detect --check)" || rc=$?
+[ "$rc" -eq 1 ]
+grep -q '^  go        failed (could not find the newest version of example.com/ahead)$' <<<"$out"
 
 UPDATES_TEST_CASE
 

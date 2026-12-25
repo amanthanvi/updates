@@ -4594,9 +4594,10 @@ go_latest_versions() {
 	for module in "$@"; do
 		queries+=("${module}@latest")
 	done
-	# From /, so a go.mod in the current directory cannot affect the answer.
+	# From /, so a go.mod in the current directory cannot affect the answer. For
+	# a failed lookup, .Version is the word "latest".
 	command_capture "$destination" "go: checking ${#queries[@]} installed binaries for updates" \
-		sh -c 'cd / && GOWORK=off exec go list -m -e -f "{{.Path}} {{.Version}}" "$@"' sh "${queries[@]}"
+		sh -c 'cd / && GOWORK=off exec go list -m -e -f "{{.Path}} {{if not .Error}}{{.Version}}{{end}}" "$@"' sh "${queries[@]}"
 }
 
 # go_version_is_newer <installed> <latest>
