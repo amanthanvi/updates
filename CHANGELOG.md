@@ -7,12 +7,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [2.6.0] - 2026-12-25
+
 ### Changed
 
 - On macOS and Linux, self-update uses `sudo` only when you pass `--self-update`, and says so before the password prompt. A copy in a directory you cannot write to, such as `/usr/local/bin`, is no longer replaced on ordinary runs; they say that a new version is available. For a scheduled run that should keep replacing it, add `--self-update`.
 - `--only python` upgrades the virtual environment that is active, after a warning that names it. Runs without `--only` still skip it.
 - `--dry-run` opens and ends by saying that nothing is changed, and marks modules `would run`. It used to end with `Done` and a 🎉, like a real run.
 - The retry hint leaves out a module that failed only because `--require` or `REQUIRE_MODULES` needs it and it was skipped.
+- Native Windows runs start faster when some tools are not installed. `updates` checks `PATH` before asking PowerShell for a tool, because PowerShell searches every installed module for a name it cannot find.
+- `--json` runs use less CPU, because `date` starts at most once a second and not once for every event.
 
 ### Fixed
 
