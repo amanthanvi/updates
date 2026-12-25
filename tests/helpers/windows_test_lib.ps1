@@ -1133,7 +1133,7 @@ function Invoke-RegisteredCases {
                 if ([System.IO.File]::Exists($endedPath)) {
                     $unit.Ended = $true
                     $quiet.Restart()
-                    $unit.Seconds = [double]::Parse([System.IO.File]::ReadAllText($endedPath), [cultureinfo]::InvariantCulture)
+                    $unit.Seconds = [double]::Parse([System.IO.File]::ReadAllText((Join-Path $unit.Root 'seconds')), [cultureinfo]::InvariantCulture)
                     $donePath = Join-Path $unit.Root 'done'
                     if (-not [System.IO.File]::Exists($donePath) -or [System.IO.File]::ReadAllText($donePath) -cne $unit.Name) {
                         $unit.Problem = 'failed'
@@ -1143,12 +1143,11 @@ function Invoke-RegisteredCases {
                         # Windows refuses this while the worker still writes it.
                         try { $holder = [System.IO.File]::ReadAllText($claimPath) } catch [System.IO.IOException] { $holder = '' }
                         $unit.Worker = $workers | Where-Object { [string]$_.Process.Id -eq $holder } | Select-Object -First 1
-                        $quiet.Restart()
-                        # Look again before the end, now that its worker is known.
-                        $isOver = $false
-                        continue
+                        if ($unit.Worker) { $quiet.Restart() }
                     }
-                    $hasCrashed = $unit.Worker.Process.HasExited
+                    # A worker that crashed as it took the case never gave its name.
+                    # Its case then waits for the limit, or for the last worker.
+                    $hasCrashed = if ($unit.Worker) { $unit.Worker.Process.HasExited } else { $isOver }
                     $age = ([DateTime]::UtcNow - [System.IO.File]::GetCreationTimeUtc($claimPath)).TotalSeconds
                     if (-not $hasCrashed -and $age -le $CaseLimitSeconds) { continue }
                     # Whoever creates this file ends the case. If that is the worker,
@@ -1158,7 +1157,7 @@ function Invoke-RegisteredCases {
                     $unit.Ended = $true
                     $unit.Seconds = $age
                     $quiet.Restart()
-                    if ($hasCrashed) {
+                    if ($hasCrashed -or -not $unit.Worker) {
                         $unit.Problem = 'its worker ended before the case did'
                     } else {
                         $unit.Problem = 'still running after {0} seconds' -f $CaseLimitSeconds

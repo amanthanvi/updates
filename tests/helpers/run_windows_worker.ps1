@@ -76,11 +76,9 @@ for ($index = 0; $index -lt $cases.Count; $index++) {
         Set-Location -LiteralPath $startFolder
     }
 
-    # Written elsewhere first, so that nobody reads half of it.
-    $endedPath = Join-Path $caseRoot 'ended'
-    [System.IO.File]::WriteAllText("$endedPath.new", $stopwatch.Elapsed.TotalSeconds.ToString([cultureinfo]::InvariantCulture))
+    [System.IO.File]::WriteAllText((Join-Path $caseRoot 'seconds'), $stopwatch.Elapsed.TotalSeconds.ToString([cultureinfo]::InvariantCulture))
     try {
-        [System.IO.File]::Move("$endedPath.new", $endedPath)
+        [System.IO.FileStream]::new((Join-Path $caseRoot 'ended'), 'CreateNew', 'Write').Dispose()
     } catch [System.IO.IOException] {
         # The case took too long, and its end has been recorded. This worker is
         # about to be stopped, so it must not take another case.
