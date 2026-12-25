@@ -543,7 +543,7 @@ while (`$true) {
             Set-VersionPointers -InstallRoot $installRoot -CurrentVersion '2.0.0'
             $result = Invoke-WindowsSignalCase -InstallRoot $installRoot -SignalType CtrlC -ReadyPath $readyPath
 
-            Assert-Equal -Expected 0 -Actual $result.helper_exit -Message 'signal helper should succeed for Ctrl+C'
+            Assert-Equal -Expected 0 -Actual $result.helper_exit -Message ('signal helper should succeed for Ctrl+C: {0}' -f $result.message)
             Assert-Equal -Expected 'ok' -Actual $result.status -Message 'Ctrl+C signal helper status mismatch'
             Assert-Equal -Expected 130 -Actual $result.child_exit -Message 'bootstrap should exit 130 on Ctrl+C'
         }
@@ -571,7 +571,7 @@ while (`$true) {
             Set-VersionPointers -InstallRoot $installRoot -CurrentVersion '2.0.0'
             $result = Invoke-WindowsSignalCase -InstallRoot $installRoot -SignalType CtrlBreak -ReadyPath $readyPath
 
-            Assert-Equal -Expected 0 -Actual $result.helper_exit -Message 'signal helper should succeed for Ctrl+Break'
+            Assert-Equal -Expected 0 -Actual $result.helper_exit -Message ('signal helper should succeed for Ctrl+Break: {0}' -f $result.message)
             Assert-Equal -Expected 'ok' -Actual $result.status -Message 'Ctrl+Break signal helper status mismatch'
             Assert-Equal -Expected 130 -Actual $result.child_exit -Message 'bootstrap should exit 130 on Ctrl+Break'
         }

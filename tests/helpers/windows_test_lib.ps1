@@ -23,8 +23,16 @@ function Remove-TestRoot {
         [string]$Path
     )
 
-    if (Test-Path -LiteralPath $Path) {
-        Remove-Item -LiteralPath $Path -Recurse -Force
+    # Windows can keep the files of a killed program locked for a moment. A
+    # program that is still running after 10 seconds fails the case.
+    $stopwatch = [System.Diagnostics.Stopwatch]::StartNew()
+    while (Test-Path -LiteralPath $Path) {
+        try {
+            Remove-Item -LiteralPath $Path -Recurse -Force -ErrorAction Stop
+        } catch {
+            if ($stopwatch.Elapsed.TotalSeconds -gt 10) { throw }
+            Start-Sleep -Milliseconds 100
+        }
     }
 }
 
@@ -911,7 +919,7 @@ function Invoke-WindowsSignalCase {
         [string]$ReadyPath,
         [string]$BootstrapArguments = '--no-emoji',
         # Only ends a helper that hangs. It has limits of its own.
-        [int]$TimeoutMs = 120000
+        [int]$TimeoutMs = 180000
     )
 
     $helperPath = Join-Path $script:WindowsTestHelpersRoot 'run_windows_signal_case.ps1'

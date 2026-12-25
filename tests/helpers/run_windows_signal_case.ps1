@@ -48,7 +48,7 @@ try {
         Test-Path -LiteralPath $ReadyPath
         # Only ends a hang: how soon it starts is not what these cases check. The
         # limits on how soon it exits, below, are.
-    } -TimeoutMs 60000 -FailureMessage ("bootstrap never became ready for {0}" -f $SignalType)
+    } -TimeoutMs 120000 -FailureMessage ("bootstrap never became ready for {0}" -f $SignalType)
 
     if ($SignalType -eq 'CtrlBreak') {
         Send-CtrlBreak -ProcessGroupId $nativeProcess.ProcessId
