@@ -1286,9 +1286,9 @@ npm_preflight_engines() {
 	done
 	# npm ignores these without a value. Here, they would take the value below, and
 	# npm would fail on a folder that does not exist before it checks any engine.
-	case "${check_options[*]: -1}" in
-	--prefix | -C | --cache | --userconfig | --globalconfig) unset "check_options[${#check_options[@]} - 1]" ;;
-	esac
+	while [[ "${check_options[*]: -1}" =~ ^(--(prefix|cache|logs-dir|userconfig|globalconfig)|-[^-]*C)$ ]]; do
+		unset "check_options[${#check_options[@]} - 1]"
+	done
 	# The last flag wins, also over npmrc files and variables, which npm reads in
 	# any mix of cases. A configured flag that lacks its value takes the next
 	# argument instead, so the first --dry-run is a spare: without it, this check

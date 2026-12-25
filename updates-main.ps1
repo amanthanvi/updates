@@ -1227,7 +1227,7 @@ function Test-NpmCandidateEngine {
     $checkOptions = @(foreach ($option in $Options) { if ($option -match '^--+$') { break }; $option })
     # npm ignores these without a value. Here, they would take the value below, and
     # npm would fail on a folder that does not exist before it checks any engine.
-    if ($checkOptions.Count -gt 0 -and $checkOptions[-1] -cin @('--prefix', '-C', '--cache', '--userconfig', '--globalconfig')) {
+    while ($checkOptions.Count -gt 0 -and $checkOptions[-1] -cmatch '^(--(prefix|cache|logs-dir|userconfig|globalconfig)|-[^-]*C)\z') {
         $checkOptions = @($checkOptions | Select-Object -SkipLast 1)
     }
     # The last flag wins, also over npmrc files and variables. A configured flag

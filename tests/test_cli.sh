@@ -2543,7 +2543,7 @@ write_ncu_stub '{"bad-cli":"2.0.0","good-cli":"2.0.0"}'
 write_stub npm '
 echo "npm $*" >>"$CALL_LOG"
 [ "$1" = install ] || exit 0
-dry=false strict=false force=false level=notice prefix="" packages=()
+dry=false strict=false force=false level=notice prefix="" folder="" packages=()
 if env | grep -qi "^npm_config_force=true$"; then force=true; fi
 shift
 while [ "$#" -gt 0 ]; do
@@ -2554,11 +2554,11 @@ while [ "$#" -gt 0 ]; do
 		break
 	fi
 	case "$arg" in --*=*) set -- "${arg#*=}" "$@"; arg="${arg%%=*}" ;; esac
-	case "$arg" in --no-*) arg="--${arg#--no-}" on=false off=true ;; esac
+	case "$arg" in --no-*) arg="--${arg#--no-}" on=false off=true ;; -fC) force=true arg=--prefix ;; esac
 	case "$arg" in
-	--prefix | --registry | --node-options | --loglevel)
+	--prefix | --cache | --logs-dir | --registry | --node-options | --loglevel)
 		if [ "$#" -gt 0 ] && ! [[ "$1" =~ ^--+$ ]]; then
-			case "$arg" in --loglevel) level="$1" ;; --prefix) prefix="$1" ;; esac
+			case "$arg" in --loglevel) level="$1" ;; --prefix) prefix="$1" ;; --cache | --logs-dir) folder="$1" ;; esac
 			shift
 		fi
 		continue
@@ -2577,6 +2577,7 @@ done
 [ "$level" != info ] || echo "npm info using npm@12.2.0" >&2
 # A dry run fails before the engine check when the prefix does not exist.
 [ "$prefix" != --dry-run ] || exit 254
+[ "$folder" != --dry-run ] || echo "wrote ./--dry-run" >>"$CALL_LOG"
 for package in "${packages[@]}"; do
 	if [ "$dry" = false ]; then
 		echo "installed $package" >>"$CALL_LOG"
@@ -2594,7 +2595,7 @@ while IFS= read -r flags; do
 	: >"$CALL_LOG"
 	HOME="$config_home_node_any_flags" "$SCRIPT" --only node --no-emoji --no-color >/dev/null 2>&1 </dev/null
 	# Only the real install of the compatible package may install anything.
-	if [ "$(grep '^installed .*-cli@' "$CALL_LOG")" != "installed good-cli@2.0.0" ]; then
+	if [ "$(grep '^installed .*-cli@\|^wrote ' "$CALL_LOG")" != "installed good-cli@2.0.0" ]; then
 		echo "Expected one install, of good-cli, with NODE_NPM_INSTALL_FLAGS=${flags}:" >&2
 		cat "$CALL_LOG" >&2
 		exit 1
@@ -2606,6 +2607,9 @@ done <<'EOF'
 --node-options --use-system-ca
 --no-dry-run --prefix
 --force --prefix
+-fC
+--logs-dir
+--cache --prefix
 --prefix --force --legacy-peer-deps
 --no-dry-run
 --no-dry

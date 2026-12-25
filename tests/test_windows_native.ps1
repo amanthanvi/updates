@@ -970,6 +970,9 @@ if (Should-RunTest 'native node engine check keeps its own flags last, whatever 
             $lists = [ordered]@{
                 '--prefix'                             = ''
                 '--force -C'                           = '--force '
+                '-fC'                                  = ''
+                '--logs-dir'                           = ''
+                '--cache --prefix'                     = ''
                 '--registry'                           = '--registry '
                 '--node-options --use-system-ca'       = '--node-options --use-system-ca '
                 '--prefix --force --legacy-peer-deps'  = '--prefix --force --legacy-peer-deps '
