@@ -1498,7 +1498,12 @@ function Invoke-ModuleNode {
     }
 
     $packages = New-Object System.Collections.Generic.List[string]
+    $linked = if ($data.Count -gt 0) { Get-InventoryNode -Options '--link' }
     foreach ($entry in $data.GetEnumerator()) {
+        if ($linked -and $linked.Contains($entry.Key)) {
+            Write-LogLine ('node: leaving {0} alone, because npm link ties it to a local folder.' -f $entry.Key)
+            continue
+        }
         $packages.Add(('{0}@{1}' -f $entry.Key, $entry.Value))
     }
 
@@ -2138,7 +2143,9 @@ function Get-CheckNode {
         return 1
     }
     $installed = Get-InventoryNode
+    $linked = if ($latest.Count -gt 0) { Get-InventoryNode -Options '--link' }
     foreach ($name in $latest.Keys) {
+        if ($linked -and $linked.Contains($name)) { continue }
         Add-CheckRow -Package $name -From $(if ($installed -and $installed.Contains($name)) { $installed[$name] } else { '' }) -To ([string]$latest[$name])
     }
     return 0
@@ -2389,9 +2396,11 @@ function ConvertTo-Inventory {
 }
 
 function Get-InventoryNode {
+    param([string[]]$Options = @())
+
     $npm = Resolve-ApplicationCommand @('npm.cmd', 'npm')
     if (-not $npm) { return $null }
-    $result = Invoke-Query -FilePath $npm -ArgumentList @('ls', '-g', '--depth=0', '--parseable', '--long')
+    $result = Invoke-Query -FilePath $npm -ArgumentList (@('ls', '-g', '--depth=0', '--parseable', '--long') + $Options)
     # npm exits 1 after a complete list when a package has a problem, such as a
     # missing peer dependency.
     if ($result.ExitCode -ne 0 -and -not $result.Stdout) { return $null }

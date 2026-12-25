@@ -846,10 +846,12 @@ if (Should-RunTest 'native payload isolates npm packages and does not retry EBAD
             $stubDir = Join-Path $installRoot 'stub-bin'
             $null = New-Item -ItemType Directory -Path $stubDir -Force
             Write-CmdStub -Path (Join-Path $stubDir 'npx.cmd') -Lines @(
-                'echo {"npm":"12.0.1","example-cli":"2.0.0"}'
+                'echo {"npm":"12.0.1","example-cli":"2.0.0","linked":"9.0.0"}'
             )
             Write-CmdStub -Path (Join-Path $stubDir 'npm.cmd') -Lines @(
                 'echo npm %*>>"%NODE_MARKER%"',
+                'echo %* | "%SystemRoot%\System32\findstr.exe" /C:"--link" >nul',
+                'if not errorlevel 1 (echo C:\npm\node_modules\linked:linked@1.0.0:C:\src\linked& exit /b 0)',
                 'echo %* | "%SystemRoot%\System32\findstr.exe" /C:"--dry-run" >nul',
                 'if not errorlevel 1 exit /b 0',
                 'echo %* | "%SystemRoot%\System32\findstr.exe" /C:"npm@12.0.1" >nul',
@@ -879,6 +881,7 @@ if (Should-RunTest 'native payload isolates npm packages and does not retry EBAD
             $marker = Get-Content -LiteralPath $markerPath -Raw
             Assert-Match -Text $marker -Pattern '(?im)^npm install -g -- npm@12\.0\.1\r?$' -Message 'incompatible package should be attempted once'
             Assert-Match -Text $marker -Pattern '(?im)^npm install -g -- example-cli@2\.0\.0\r?$' -Message 'later compatible package should still be attempted'
+            Assert-NotMatch -Text $marker -Pattern '(?im)^npm install .*linked@' -Message 'a package that npm link ties to a checkout should be left alone'
             Assert-Equal -Expected 1 -Actual ([regex]::Matches($marker, '(?im)^npm install -g -- npm@12\.0\.1\r?$').Count) -Message 'EBADENGINE must not retry'
             Assert-Match -Text $result.Output -Pattern 'npm@12\.0\.1 is incompatible with the active Node runtime' -Message 'engine failure should be actionable'
         }
@@ -2963,7 +2966,8 @@ if (Should-RunTest 'native check reads what each tool prints') {
             $script:Replies = @{
                 'winget upgrade --accept-source-agreements' = @(0, "`r   - `r                     `rName           Id          Version   Available  Source`r`n-----------------------------------------------------`r`nFoo Bar        Foo.Bar     1.0       1.1        winget`r`nQuite Long N.. Long.Name   2.0-beta  2.0        winget`r`n3 upgrades available.`r`n`r`nThe following packages have an upgrade available, but require explicit targeting for upgrade:`r`nName   Id     Version Available Source`r`n--------------------------------------`r`nPinned Pin.Me 1.0     2.0       winget`r`n", '')
                 'npm ls -g --depth=0 --parseable --long' = @(0, "C:\npm:`r`nC:\npm\node_modules\@scope\tool:@scope/tool@1.0.0`r`nC:\npm\node_modules\plain:plain@1.0.0`r`n", '')
-                'ncu -g --enginesNode --jsonUpgraded' = @(0, '{"@scope/tool":"2.0.0","plain":"1.1.0"}', '')
+                'ncu -g --enginesNode --jsonUpgraded' = @(0, '{"@scope/tool":"2.0.0","plain":"1.1.0","linked":"9.0.0"}', '')
+                'npm ls -g --depth=0 --parseable --long --link' = @(0, "C:\npm:`r`nC:\npm\node_modules\linked:linked@1.0.0:C:\src\linked`r`n", '')
                 'bun outdated -g' = @(0, "bun outdated v1.4.5`n| Package | Current | Update | Latest |`n|---|---|---|---|`n$([char]0x2502) @s/a (dev) $([char]0x2502) 1.0.0 $([char]0x2502) 1.1.0 $([char]0x2502) 2.0.0 $([char]0x2502)`n| same | 1.0.0 | 1.0.0 | 2.0.0 |`n", '')
                 'uv tool list --outdated' = @(0, "ruff v0.1.0 [latest: 0.2.0]`n- ruff`n", '')
                 'uv self update --dry-run' = @(0, '', "info: Checking`nWould update uv from v0.13.0 to v0.14.0`n")
