@@ -17,6 +17,10 @@ permissions:
   id-token: write
   attestations: write
 
+# Two runs for one tag would replace each other's draft assets.
+concurrency:
+  group: release-${{ inputs.tag || github.ref_name }}
+
 jobs:
   release:
     runs-on: ubuntu-latest

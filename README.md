@@ -29,7 +29,7 @@ sudo mkdir -p /usr/local/bin
 sudo install -m 0755 ./updates /usr/local/bin/updates
 ```
 
-Native Windows (`v2.6.0`, PowerShell 7):
+Native Windows (PowerShell 7):
 
 ```powershell
 $version = '2.6.0'

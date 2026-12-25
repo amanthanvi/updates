@@ -20,7 +20,7 @@ ensure_windows_cli_aliases_on_path() {
 			local localappdata_win=""
 			# WSL needs the Windows LOCALAPPDATA path translated into /mnt/<drive>/...
 			# shellcheck disable=SC2016
-			localappdata_win="$(powershell.exe -NoLogo -NoProfile -Command '[Console]::Write($env:LOCALAPPDATA)' 2>/dev/null | tr -d '\r')"
+			localappdata_win="$(powershell.exe -NoLogo -NoProfile -Command '[Console]::Write($env:LOCALAPPDATA)' 2>/dev/null | tr -d '\r' || true)"
 			if [ -n "$localappdata_win" ]; then
 				links_dir="/mnt/$(printf '%s' "${localappdata_win}\\Microsoft\\WinGet\\Links" | sed -E 's#^([A-Za-z]):#\L\1#; s#\\#/#g')"
 			fi
