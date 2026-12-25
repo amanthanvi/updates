@@ -2923,6 +2923,26 @@ if (Should-RunTest 'native payload refuses an option as the --log-file path') {
     }
 }
 
+if (Should-RunTest 'native payload writes one log file wherever the session started') {
+    Invoke-TestCase 'native payload writes one log file wherever the session started' {
+        $root = New-TestRoot -Prefix 'updates-native-log'
+        Push-Location -LiteralPath $root
+        try {
+            & {
+                . (Resolve-RepoWindowsPayloadSource -RepoRoot $repoRoot)
+                $script:LogFile = 'u.log'
+                Ensure-LogFileReady
+                Write-HumanLine 'from updates'
+                Write-ProcessResultOutput ([pscustomobject]@{ Stdout = "from the tool`n"; Stderr = ''; Output = "from the tool`n" })
+                Assert-Match -Text (Get-Content -LiteralPath (Join-Path $root 'u.log') -Raw) -Pattern '^from updates\r?\nfrom the tool\n$' -Message 'a relative --log-file should get everything'
+            }
+        } finally {
+            Pop-Location
+            Remove-TestRoot -Path $root
+        }
+    }
+}
+
 if (Should-RunTest 'native JSON lines do not depend on the code page or regional format') {
     Invoke-TestCase 'native JSON lines do not depend on the code page or regional format' {
         & {
