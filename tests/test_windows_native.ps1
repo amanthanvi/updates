@@ -2770,7 +2770,8 @@ if (Should-RunTest 'native modules continue after one part fails') {
                 param([string]$FilePath, [string[]]$ArgumentList = @(), [string]$WorkingDirectory, [switch]$Capture)
                 $command = (@($FilePath) + $ArgumentList) -join ' '
                 $script:Calls.Add($command)
-                $stdout = if ($command -match 'list --outdated') { '[{"name":"one","version":"1","latest_version":"2"},{"name":"two","version":"1","latest_version":"2"}]' } else { '' }
+                $stdout = if ($command -match 'list --outdated') { '[{"name":"one","version":"1","latest_version":"2"},{"name":"two","version":"1","latest_version":"2"}]' } elseif ($command -match 'list --editable') { "mylib==1.0`r`n" } else { '' }
+                if ($command -match ' -c (\S+) ') { $script:Constraints = (Get-Content -LiteralPath $Matches[1] -Raw).Trim() }
                 return [pscustomobject]@{ ExitCode = (& $script:Reply $command); Stdout = $stdout; Stderr = ''; Output = $script:ReplyText }
             }
 
@@ -2800,7 +2801,10 @@ if (Should-RunTest 'native modules continue after one part fails') {
             $script:Reply = { param($Command) if ($Command -match ' one$') { 1 } else { 0 } }
             Assert-Equal -Expected 1 -Actual (Invoke-ModulePython) -Message 'a failed pip upgrade should fail the module'
             Assert-Match -Text $script:Calls[0] -Pattern 'list --outdated --format=json --exclude-editable --no-input$' -Message '-n should keep pip list from prompting'
-            Assert-Match -Text $script:Calls[-1] -Pattern ' two$' -Message 'later packages should still be upgraded'
+            Assert-Match -Text $script:Calls[-1] -Pattern ' -c (\S+) two$' -Message 'later packages should still be upgraded'
+            Assert-Equal -Expected 'mylib==1.0' -Actual $script:Constraints -Message 'editable installs should be held at their version'
+            $null = $script:Calls[-1] -match ' -c (\S+) '
+            Assert-Equal -Expected $false -Actual (Test-Path -LiteralPath $Matches[1]) -Message 'the constraints file should be removed'
 
             $script:Calls.Clear()
             $script:ClaudeChannel = 'stable'

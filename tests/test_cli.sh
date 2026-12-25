@@ -516,7 +516,10 @@ if [ "\${1:-}" = "-m" ] && [ "\${2:-}" = "pip" ]; then
 		echo 'pip 25.0 from /dev/null (python 3.12)'
 		;;
 	list)
-		echo '[{"name":"interrupt-probe","version":"1.0","latest_version":"2.0"}]'
+		case "\$*" in
+		*--editable*) ;;
+		*) echo '[{"name":"interrupt-probe","version":"1.0","latest_version":"2.0"}]' ;;
+		esac
 		;;
 	install)
 		printf '%s\n' "\$\$" >"$pid_file"
@@ -1001,6 +1004,11 @@ if [ "${1:-}" = "-m" ] && [ "${2:-}" = "pip" ]; then
 		case "$cmd" in
 		list)
 			echo "python -m pip list $*" >>"$CALL_LOG"
+			case "$*" in *--editable*)
+				printf '%s' "${PYTHON_STUB_EDITABLE:-}"
+				exit 0
+				;;
+			esac
 			if [ "${PYTHON_GUARD_PLANNED_OWNER_CONFLICT:-0}" = "1" ]; then
 				echo "[{\"name\":\"legacyowner\",\"version\":\"1.0\",\"latest_version\":\"2.0\"},{\"name\":\"legacydep\",\"version\":\"1.0\",\"latest_version\":\"2.0\"}]"
 				exit 0
@@ -1022,6 +1030,10 @@ if [ "${1:-}" = "-m" ] && [ "${2:-}" = "pip" ]; then
 				;;
 			--report)
 				report="$2"
+				shift 2
+				;;
+			-c)
+				echo "constraints: $(cat "$2")" >>"$CALL_LOG"
 				shift 2
 				;;
 			-*)
@@ -1326,6 +1338,20 @@ grep -q '^python -m pip list --outdated --format=json --exclude-editable$' "$CAL
 grep -q '^python -m pip install -U --break-system-packages --no-input idna$' "$CALL_LOG"
 grep -q '^python -m pip install -U --break-system-packages --no-input pyelftools$' "$CALL_LOG"
 grep -q '^python -m pip install -U --break-system-packages --no-input unicorn$' "$CALL_LOG"
+
+UPDATES_TEST_CASE
+
+run_test "python holds editable installs at their version" <<'UPDATES_TEST_CASE'
+setup_python_guard_fixture
+: >"$CALL_LOG"
+PYTHON_STUB_EDITABLE="mylib==1.0" "$SCRIPT" --only python --pip-force --no-emoji >/dev/null
+grep -Eq '^python -m pip install -U --break-system-packages -c [^ ]+/constraints.txt --no-input idna$' "$CALL_LOG"
+[ "$(grep -c '^constraints: mylib==1.0$' "$CALL_LOG")" -eq 3 ]
+# The guarded path plans with them too.
+: >"$CALL_LOG"
+PYTHON_STUB_EDITABLE="mylib==1.0" PYTHONUSERBASE="$python_user_base" PYTHONPATH="$python_path" "$SCRIPT" --only python --no-emoji >/dev/null
+grep -Eq '^python -m pip install -U --user --break-system-packages --only-binary=:all: -c [^ ]+/constraints.txt --dry-run --report .+ idna pyelftools$' "$CALL_LOG"
+grep -Eq '^python -m pip install -U --user --break-system-packages --only-binary=:all: -c [^ ]+/constraints.txt idna pyelftools$' "$CALL_LOG"
 
 UPDATES_TEST_CASE
 

@@ -1616,15 +1616,32 @@ function Invoke-ModulePython {
         return 0
     }
 
+    # pip would also replace an editable install when another package's new release
+    # needs a newer version of it, so hold each one at the version it has.
+    $editables = Invoke-LoggedProcess -FilePath $python.FilePath -ArgumentList ($python.Prefix + @('-m', 'pip', '--disable-pip-version-check', 'list', '--editable', '--format=freeze', '--no-input')) -Capture
+    if ($editables.ExitCode -ne 0) {
+        Write-ErrorLine 'python: failed to list editable installs'
+        return 1
+    }
+    $constraints = ''
     $failed = $false
-    foreach ($package in $packages) {
-        if ($package.name) {
-            $installResult = Invoke-LoggedProcess -FilePath $python.FilePath -ArgumentList ($installPrefix + @([string]$package.name))
-            if ($installResult.ExitCode -ne 0) {
-                Write-ErrorLine ("python: pip upgrade failed: {0}" -f $package.name)
-                $failed = $true
+    try {
+        if ($editables.Stdout.Trim()) {
+            $constraints = [System.IO.Path]::GetTempFileName()
+            [System.IO.File]::WriteAllText($constraints, $editables.Stdout)
+            $installPrefix += @('-c', $constraints)
+        }
+        foreach ($package in $packages) {
+            if ($package.name) {
+                $installResult = Invoke-LoggedProcess -FilePath $python.FilePath -ArgumentList ($installPrefix + @([string]$package.name))
+                if ($installResult.ExitCode -ne 0) {
+                    Write-ErrorLine ("python: pip upgrade failed: {0}" -f $package.name)
+                    $failed = $true
+                }
             }
         }
+    } finally {
+        if ($constraints) { Remove-Item -LiteralPath $constraints -Force -ErrorAction SilentlyContinue }
     }
     return [int]$failed
 }

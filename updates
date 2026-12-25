@@ -4038,6 +4038,22 @@ module_python() {
 		return 0
 	fi
 
+	# pip would also replace an editable install when another package's new release
+	# needs a newer version of it, so hold each one at the version it has.
+	local editables="" editable_dir=""
+	if ! python_capture editables "python: listing editable installs" -m pip --disable-pip-version-check list --editable --format=freeze --no-input; then
+		err "python: failed to list editable installs"
+		return 1
+	fi
+	if [ -n "$editables" ]; then
+		if ! command_temp_dir editable_dir || ! printf '%s\n' "$editables" >"${editable_dir}/constraints.txt"; then
+			err "python: failed to create the pip constraints file"
+			return 1
+		fi
+		pip_install_args+=(-c "${editable_dir}/constraints.txt")
+		pip_guard_install_args+=(-c "${editable_dir}/constraints.txt")
+	fi
+
 	if [ "$use_user" -eq 1 ]; then
 		log "python: guarded user-site mode; dry-running wheel-only plans before installing."
 
