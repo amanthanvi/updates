@@ -1025,12 +1025,13 @@ function Get-TestJobCount {
 }
 
 function Start-TestWorker {
-    param([string]$ScriptPath, [string]$RunRoot)
+    param([string]$ScriptPath, [string]$RunRoot, [switch]$KeepTemp)
 
-    $psi = [System.Diagnostics.ProcessStartInfo]::new([Environment]::ProcessPath)
+    $psi = [System.Diagnostics.ProcessStartInfo]::new((Get-PwshPath))
     foreach ($argument in @('-NoLogo', '-NoProfile', '-File', (Join-Path $script:WindowsTestHelpersRoot 'run_windows_worker.ps1'), '-ScriptPath', $ScriptPath, '-RunRoot', $RunRoot)) {
         $null = $psi.ArgumentList.Add($argument)
     }
+    if ($KeepTemp) { $null = $psi.ArgumentList.Add('-KeepTemp') }
     $psi.WorkingDirectory = (Get-Location).Path
     $psi.UseShellExecute = $false
     $psi.RedirectStandardOutput = $true
@@ -1102,7 +1103,7 @@ function Invoke-RegisteredCases {
             $null = New-Item -ItemType Directory -Path $units[$index].Root
         }
         Write-JsonFile -Path (Join-Path $runRoot 'cases.json') -Data @($units | Select-Object Name, Part, Parts)
-        $workers = @(for ($count = [Math]::Min($Jobs, $units.Count); $count -gt 0; $count--) { Start-TestWorker -ScriptPath $ScriptPath -RunRoot $runRoot })
+        $workers = @(for ($count = [Math]::Min($Jobs, $units.Count); $count -gt 0; $count--) { Start-TestWorker -ScriptPath $ScriptPath -RunRoot $runRoot -KeepTemp:$KeepTemp })
 
         $waiting = [System.Collections.Generic.List[object]]::new()
         for ($number = 1; $number -le $cases.Count; $number++) {

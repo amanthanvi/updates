@@ -4,7 +4,9 @@ param(
     [Parameter(Mandatory = $true)]
     [string]$ScriptPath,
     [Parameter(Mandatory = $true)]
-    [string]$RunRoot
+    [string]$RunRoot,
+    # Tells the cases to leave the files they made in their temp folders.
+    [switch]$KeepTemp
 )
 
 Set-StrictMode -Version Latest
@@ -38,7 +40,8 @@ for ($index = 0; $index -lt $cases.Count; $index++) {
     } catch [System.IO.IOException] {
         continue
     }
-    $claim.Write([System.Text.Encoding]::ASCII.GetBytes([string]$PID))
+    $claimedBy = [System.Text.Encoding]::ASCII.GetBytes([string]$PID)
+    $claim.Write($claimedBy, 0, $claimedBy.Length)
     $claim.Dispose()
 
     # Nothing that updates or a case writes may be shared with another case. The
@@ -57,7 +60,7 @@ for ($index = 0; $index -lt $cases.Count; $index++) {
         [Console]::SetOut($output)
         [Console]::SetError($output)
         $donePath = Join-Path $caseRoot 'done'
-        & $ScriptPath -RunCase $case.Name -RunPart $case.Part -RunParts $case.Parts -DoneFile $donePath *>&1 |
+        & $ScriptPath -RunCase $case.Name -RunPart $case.Part -RunParts $case.Parts -DoneFile $donePath -KeepTemp:$KeepTemp *>&1 |
             ForEach-Object { $output.WriteLine([string]$_) }
         if (-not [System.IO.File]::Exists($donePath)) {
             $output.WriteLine('The script stopped before the end of the case.')
