@@ -1167,12 +1167,26 @@ run_npm_global_install() {
 		return 0
 	fi
 
-	local failed=0
-	local package
+	local failed=0 NPM_ENGINES_CHECKED=0
+	local package member
+	local -a group=()
 	for package in "$@"; do
-		if ! run_npm_global_install_one "$package" "${npm_extra_flags[@]}"; then
-			failed=1
+		group+=("$package")
+		# npm checks its own version too, so the packages after npm itself wait
+		# for the new one.
+		[[ "$package" = npm@* || "$package" = "${*: -1}" ]] || continue
+		# A clean check of the whole group saves one check for each package.
+		NPM_ENGINES_CHECKED=0
+		if [ "${#group[@]}" -gt 1 ]; then
+			npm_preflight_engines "${group[@]}" -- "${npm_extra_flags[@]}"
+			[ "$COMMAND_OUTCOME_REASON" != engines-compatible ] || NPM_ENGINES_CHECKED=1
 		fi
+		for member in "${group[@]}"; do
+			if ! run_npm_global_install_one "$member" "${npm_extra_flags[@]}"; then
+				failed=1
+			fi
+		done
+		group=()
 	done
 	return "$failed"
 }
@@ -1230,8 +1244,14 @@ npm_classify_install_outcome() {
 	command_outcome_set fail command-failed "npm install failed"
 }
 
-npm_preflight_candidate_engine() {
-	local package="$1"
+# Ask npm whether the packages before "--" support the active Node runtime. The
+# configured flags follow it.
+npm_preflight_engines() {
+	local -a packages=()
+	while [ "$1" != "--" ]; do
+		packages+=("$1")
+		shift
+	done
 	shift
 
 	local -a preflight_options=()
@@ -1279,20 +1299,24 @@ npm_preflight_candidate_engine() {
 		esac
 	fi
 
-	local npm_log_dir="" npm_err_log=""
-	command_temp_dir npm_log_dir || {
-		command_outcome_set ok command-succeeded ""
-		return 0
-	}
+	command_outcome_set ok command-succeeded ""
+	local npm_log_dir="" npm_err_log="" npm_version="" status=0 label="${packages[0]}"
+	[ "${#packages[@]}" -eq 1 ] || label="${#packages[@]} packages"
+	command_temp_dir npm_log_dir || return 0
 
 	npm_err_log="$npm_log_dir/stderr"
-	debug "+ npm install -g ${preflight_options[*]} --dry-run --ignore-scripts --engine-strict --no-force --loglevel=error ${last_option:+${last_option} }-- ${package}"
+	debug "+ npm install -g ${preflight_options[*]} --dry-run --ignore-scripts --engine-strict --no-force --loglevel=info ${last_option:+${last_option} }-- ${packages[*]}"
 	# Flags win over npmrc files and variables, which npm reads in any mix of cases.
-	command_execute "node: checking engine compatibility for ${package}" npm install -g "${preflight_options[@]}" --dry-run --ignore-scripts --engine-strict --no-force --loglevel=error ${last_option:+"$last_option"} -- "$package" >/dev/null 2>"$npm_err_log"
+	command_execute "node: checking engine compatibility for ${label}" npm install -g "${preflight_options[@]}" --dry-run --ignore-scripts --engine-strict --no-force --loglevel=info ${last_option:+"$last_option"} -- "${packages[@]}" >/dev/null 2>"$npm_err_log" || status=$?
+	# At this log level, npm says which version it is.
+	npm_version="$(sed -n '/using/s/.*npm@//p' "$npm_err_log" | head -n 1)"
 	if grep -q 'EBADENGINE' "$npm_err_log"; then
 		command_outcome_set skip incompatible-engine "package is incompatible with the active Node runtime"
-	else
-		command_outcome_set ok command-succeeded ""
+	elif [ "$status" -eq 0 ] && semver_is_valid "$npm_version" && ! semver_lt "$npm_version" 10.8.2; then
+		# Older versions can accept packages together that they refuse alone: they
+		# prefer an incompatible latest version of a dependency, unless another
+		# package in the list already provides a compatible one.
+		command_outcome_set ok engines-compatible ""
 	fi
 	command_remove_temp "$npm_log_dir"
 }
@@ -1302,10 +1326,12 @@ run_npm_global_install_one() {
 	shift
 
 	local -a install_options=("$@")
-	npm_preflight_candidate_engine "$package" "${install_options[@]}"
-	if [ "$COMMAND_OUTCOME_STATUS:$COMMAND_OUTCOME_REASON" = "skip:incompatible-engine" ]; then
-		warn "node: skipping ${package} because it is incompatible with the active Node runtime"
-		return 0
+	if [ "$NPM_ENGINES_CHECKED" -eq 0 ]; then
+		npm_preflight_engines "$package" -- "${install_options[@]}"
+		if [ "$COMMAND_OUTCOME_STATUS:$COMMAND_OUTCOME_REASON" = "skip:incompatible-engine" ]; then
+			warn "node: skipping ${package} because it is incompatible with the active Node runtime"
+			return 0
+		fi
 	fi
 
 	local peer_retried=0

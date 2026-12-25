@@ -921,7 +921,7 @@ if (Should-RunTest 'native payload rejects an engine-incompatible candidate retu
             )
             Write-CmdStub -Path (Join-Path $stubDir 'npm.cmd') -Lines @(
                 'echo npm %*>>"%NODE_MARKER%"',
-                'echo %* | "%SystemRoot%\System32\findstr.exe" /C:"--dry-run --ignore-scripts --engine-strict --no-force --loglevel=error -- npm@12.0.1" >nul',
+                'echo %* | "%SystemRoot%\System32\findstr.exe" /C:"--dry-run --ignore-scripts --engine-strict --no-force --loglevel=info -- npm@12.0.1" >nul',
                 'if not errorlevel 1 (',
                 '  echo npm error code EBADENGINE 1>&2',
                 '  exit /b 1',
@@ -950,7 +950,7 @@ if (Should-RunTest 'native payload rejects an engine-incompatible candidate retu
 
             Assert-Equal -Expected 0 -Actual $result.ExitCode -Message 'engine-incompatible ncu candidate should warn and skip'
             $marker = Get-Content -LiteralPath $markerPath -Raw
-            Assert-Match -Text $marker -Pattern '(?im)^npm install -g --registry=https://registry\.example\.invalid --dry-run --ignore-scripts --engine-strict --no-force --loglevel=error -- npm@12\.0\.1\r?$' -Message 'candidate should receive a diagnostic engine-strict preflight without force'
+            Assert-Match -Text $marker -Pattern '(?im)^npm install -g --registry=https://registry\.example\.invalid --dry-run --ignore-scripts --engine-strict --no-force --loglevel=info -- npm@12\.0\.1\r?$' -Message 'candidate should receive a diagnostic engine-strict preflight without force'
             Assert-Equal -Expected 1 -Actual ([regex]::Matches($marker, '(?im)^npm .*npm@12\.0\.1\r?$').Count) -Message 'engine-incompatible candidate should only receive the preflight'
             Assert-Match -Text $marker -Pattern '(?im)^npm install -g --registry=https://registry\.example\.invalid --force false -f=true -fg --silent -- example-cli@2\.0\.0\r?$' -Message 'later compatible package should retain configured install flags'
             Assert-Match -Text $result.Output -Pattern 'skipping npm@12\.0\.1 because it is incompatible with the active Node runtime' -Message 'engine skip should be actionable'
@@ -966,13 +966,70 @@ if (Should-RunTest 'native node engine check keeps --dry-run when a configured f
                 $script:NpmCalls.Clear()
                 $script:NodeNpmInstallFlags = "--legacy-peer-deps $flag"
                 Assert-Equal -Expected 0 -Actual (Invoke-NpmGlobalInstall -Npm 'npm' -Packages @('example-cli@2.0.0')) -Message 'the install should succeed'
-                Assert-Equal -Expected "install -g --legacy-peer-deps --dry-run --ignore-scripts --engine-strict --no-force --loglevel=error $flag -- example-cli@2.0.0|install -g --legacy-peer-deps $flag -- example-cli@2.0.0" -Actual ($script:NpmCalls -join '|') -Message 'the check must stay a dry run'
+                Assert-Equal -Expected "install -g --legacy-peer-deps --dry-run --ignore-scripts --engine-strict --no-force --loglevel=info $flag -- example-cli@2.0.0|install -g --legacy-peer-deps $flag -- example-cli@2.0.0" -Actual ($script:NpmCalls -join '|') -Message 'the check must stay a dry run'
             }
             # A flag that needs no value must not get the last word.
             $script:NpmCalls.Clear()
             $script:NodeNpmInstallFlags = '--no-dry-run'
             $null = Invoke-NpmGlobalInstall -Npm 'npm' -Packages @('example-cli@2.0.0')
-            Assert-Equal -Expected 'install -g --no-dry-run --dry-run --ignore-scripts --engine-strict --no-force --loglevel=error -- example-cli@2.0.0' -Actual $script:NpmCalls[0] -Message 'the check must stay a dry run'
+            Assert-Equal -Expected 'install -g --no-dry-run --dry-run --ignore-scripts --engine-strict --no-force --loglevel=info -- example-cli@2.0.0' -Actual $script:NpmCalls[0] -Message 'the check must stay a dry run'
+        }
+    }
+}
+
+if (Should-RunTest 'native node checks all npm packages at once and installs them one by one') {
+    Invoke-TestCase 'native node checks all npm packages at once and installs them one by one' {
+        $check = 'install -g --before=2030-01-01 --dry-run --ignore-scripts --engine-strict --no-force --loglevel=info --'
+        $install = 'install -g --force --before=2030-01-01'
+        Invoke-WithFakeNpm -Npm {
+            param($Arguments)
+            if ($Arguments -match '--dry-run') { return @(0, "npm info using npm@10.8.2`n") }
+            if ($Arguments -match ' b-cli@' -and $Arguments -notmatch '--legacy-peer-deps') { return @(1, "npm error code ERESOLVE`n") }
+            return 0
+        } -Body {
+            $script:NodeNpmInstallFlags = '--force --before=2030-01-01'
+            Assert-Equal -Expected 0 -Actual (Invoke-NpmGlobalInstall -Npm 'npm' -Packages @('a-cli@2.0.0', 'b-cli@2.0.0', 'npm@12.3.0', 'y-cli@2.0.0', 'z-cli@2.0.0')) -Message 'the installs should succeed'
+            # npm checks its own version too, so the packages after npm wait for the new one.
+            Assert-Equal -Actual ($script:NpmCalls -join '|') -Message 'npm calls' -Expected (@(
+                    "$check a-cli@2.0.0 b-cli@2.0.0 npm@12.3.0"
+                    "$install -- a-cli@2.0.0"
+                    "$install -- b-cli@2.0.0"
+                    "$install --legacy-peer-deps -- b-cli@2.0.0"
+                    "$install -- npm@12.3.0"
+                    "$check y-cli@2.0.0 z-cli@2.0.0"
+                    "$install -- y-cli@2.0.0"
+                    "$install -- z-cli@2.0.0"
+                ) -join '|')
+            # One package needs one check.
+            $script:NpmCalls.Clear()
+            $null = Invoke-NpmGlobalInstall -Npm 'npm' -Packages @('a-cli@2.0.0')
+            Assert-Equal -Expected "$check a-cli@2.0.0|$install -- a-cli@2.0.0" -Actual ($script:NpmCalls -join '|') -Message 'one package'
+        }
+    }
+}
+
+if (Should-RunTest 'native node checks each npm package when one check for all is not clear') {
+    Invoke-TestCase 'native node checks each npm package when one check for all is not clear' {
+        Invoke-WithFakeNpm -Npm {
+            param($Arguments)
+            if ($Arguments -match '--dry-run.* a-cli@2\.0\.0 bad-cli@2\.0\.0 z-cli@2\.0\.0$') { return $script:NpmBatch }
+            if ($Arguments -match '--dry-run.* bad-cli@') { return @(1, "npm info using npm@12.2.0`nnpm error code EBADENGINE`n") }
+            return 0
+        } -Body {
+            foreach ($script:NpmBatch in @(
+                    @(1, "npm info using npm@12.2.0`nnpm error code EBADENGINE`n"),
+                    @(0, "npm info using npm@12.2.0`nnpm error code EBADENGINE`n"),
+                    @(1, "npm info using npm@12.2.0`nnpm error code ERESOLVE`n"),
+                    @(0, "npm info using npm@10.8.1`n"),
+                    @(0, '')
+                )) {
+                $script:NpmCalls.Clear()
+                $script:NpmMessages.Clear()
+                Assert-Equal -Expected 0 -Actual (Invoke-NpmGlobalInstall -Npm 'npm' -Packages @('a-cli@2.0.0', 'bad-cli@2.0.0', 'z-cli@2.0.0')) -Message 'a skipped package is not a failure'
+                Assert-Equal -Expected 4 -Actual @($script:NpmCalls | Where-Object { $_ -match '--dry-run' }).Count -Message 'every package should get its own check'
+                Assert-Equal -Expected 'install -g -- a-cli@2.0.0|install -g -- z-cli@2.0.0' -Actual (@($script:NpmCalls | Where-Object { $_ -notmatch '--dry-run' }) -join '|') -Message 'only compatible packages should be installed'
+                Assert-Equal -Expected 'node: skipping bad-cli@2.0.0 because it is incompatible with the active Node runtime' -Actual ($script:NpmMessages -join '|') -Message 'the skip should be reported once'
+            }
         }
     }
 }

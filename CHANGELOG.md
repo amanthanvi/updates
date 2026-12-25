@@ -17,6 +17,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 - A module that fails always prints an `ERROR:` line and emits a JSONL `error` event. For npm, Bun, pip, `git pull`, `go install`, and most tools on native Windows, it includes the tool's own reason, such as `bun update -g exited 1: error: ConnectionRefused`.
 - `--log-level warn` keeps the failed modules and the retry hint at the end of a run. It used to drop both.
 - `macos` says in the recap that it only listed updates. `python` no longer suggests the dangerous `--pip-force` on every run with a system-managed Python.
+- `node` asks npm once whether all packages support your Node version, instead of once for each package. It checks each package on its own only when that answer is not a clear yes, or when npm is older than 10.8.2.
 - The retry hint leaves out a module that failed only because `--require` or `REQUIRE_MODULES` needs it and it was skipped.
 
 ### Fixed

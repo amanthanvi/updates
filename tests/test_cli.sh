@@ -2450,7 +2450,7 @@ write_ncu_stub '{"npm":"12.0.1","example-cli":"2.0.0"}'
 write_stub npm '
 echo "npm $*" >>"$CALL_LOG"
 case " $* " in
-*" --dry-run --ignore-scripts --engine-strict --no-force --loglevel=error -- npm@12.0.1 "*)
+*" --dry-run --ignore-scripts --engine-strict --no-force --loglevel=info -- npm@12.0.1 "*)
 	echo "npm error code EBADENGINE" >&2
 	echo "npm error notsup Required: {\"node\":\"^24.15.0\"}" >&2
 	echo "npm error notsup Actual: {\"node\":\"v24.13.0\"}" >&2
@@ -2466,7 +2466,7 @@ esac
 node_filter_stderr="${tmp_dir}/node-filter-stderr.log"
 out="$("$SCRIPT" --only node --no-emoji --no-color 2>"$node_filter_stderr")"
 echo "$out" | grep -q '^==> node END (OK)'
-grep -q '^npm install -g --dry-run --ignore-scripts --engine-strict --no-force --loglevel=error -- npm@12.0.1$' "$CALL_LOG"
+grep -q '^npm install -g --dry-run --ignore-scripts --engine-strict --no-force --loglevel=info -- npm@12.0.1$' "$CALL_LOG"
 grep -q '^npm install -g -- example-cli@2.0.0$' "$CALL_LOG"
 if grep -q '^npm install -g -- npm@12.0.1$' "$CALL_LOG"; then
 	echo "Expected engine-incompatible npm candidate to be skipped" >&2
@@ -2507,7 +2507,7 @@ EOF
 write_stub npm '
 echo "npm $*" >>"$CALL_LOG"
 case " $* " in
-*" --dry-run --ignore-scripts --engine-strict --no-force --loglevel=error -- bad-cli@2.0.0 "*)
+*" --dry-run --ignore-scripts --engine-strict --no-force --loglevel=info -- bad-cli@2.0.0 "*)
 	echo "npm error code EBADENGINE" >&2
 	exit 1
 	;;
@@ -2525,7 +2525,7 @@ esac
 : >"$CALL_LOG"
 out="$(npm_config_force=true npm_config_loglevel=silent HOME="$config_home_node_engine_flags" "$SCRIPT" --only node --no-emoji --no-color)"
 echo "$out" | grep -q '^==> node END (OK)'
-grep -q '^npm install -g --registry=https://registry.example.invalid --dry-run --ignore-scripts --engine-strict --no-force --loglevel=error -- example-cli@2.0.0$' "$CALL_LOG"
+grep -q '^npm install -g --registry=https://registry.example.invalid --dry-run --ignore-scripts --engine-strict --no-force --loglevel=info -- example-cli@2.0.0$' "$CALL_LOG"
 grep -q '^npm install -g --registry=https://registry.example.invalid --force false -f=true -fg --silent -- example-cli@2.0.0$' "$CALL_LOG"
 if grep 'bad-cli@2.0.0$' "$CALL_LOG" | grep -qv -- '--dry-run'; then
 	echo "Expected the engine check to skip bad-cli whatever the configuration says" >&2
@@ -2553,14 +2553,104 @@ for flag in --prefix --registry; do
 	echo "NODE_NPM_INSTALL_FLAGS=--legacy-peer-deps ${flag}" >"${config_home_node_flag_value}/.updatesrc"
 	: >"$CALL_LOG"
 	HOME="$config_home_node_flag_value" "$SCRIPT" --only node --no-emoji --no-color >/dev/null 2>&1
-	grep -q -- "^npm install -g --legacy-peer-deps --dry-run --ignore-scripts --engine-strict --no-force --loglevel=error ${flag} -- example-cli@2.0.0$" "$CALL_LOG"
+	grep -q -- "^npm install -g --legacy-peer-deps --dry-run --ignore-scripts --engine-strict --no-force --loglevel=info ${flag} -- example-cli@2.0.0$" "$CALL_LOG"
 	grep -q -- "^npm install -g --legacy-peer-deps ${flag} -- example-cli@2.0.0$" "$CALL_LOG"
 done
 # A flag that needs no value must not get the last word.
 echo "NODE_NPM_INSTALL_FLAGS=--no-dry-run" >"${config_home_node_flag_value}/.updatesrc"
 : >"$CALL_LOG"
 HOME="$config_home_node_flag_value" "$SCRIPT" --only node --no-emoji --no-color >/dev/null 2>&1
-grep -q -- '^npm install -g --no-dry-run --dry-run --ignore-scripts --engine-strict --no-force --loglevel=error -- example-cli@2.0.0$' "$CALL_LOG"
+grep -q -- '^npm install -g --no-dry-run --dry-run --ignore-scripts --engine-strict --no-force --loglevel=info -- example-cli@2.0.0$' "$CALL_LOG"
+
+UPDATES_TEST_CASE
+
+run_test "node checks all npm packages at once and installs them one by one" <<'UPDATES_TEST_CASE'
+write_ncu_stub '{"a-cli":"2.0.0","b-cli":"2.0.0","npm":"12.3.0","y-cli":"2.0.0","z-cli":"2.0.0"}'
+config_home_node_batch="${tmp_dir}/home-node-batch"
+mkdir -p "$config_home_node_batch"
+echo "NODE_NPM_INSTALL_FLAGS=--force --before=2030-01-01" >"${config_home_node_batch}/.updatesrc"
+# shellcheck disable=SC2016
+write_stub npm '
+case "$1" in install) echo "npm $*" >>"$CALL_LOG" ;; esac
+case " $* " in
+*" --dry-run "*) echo "npm info using npm@10.8.2" >&2 ;;
+*" --legacy-peer-deps "*) ;;
+*" b-cli@2.0.0 "*)
+	echo "npm error code ERESOLVE" >&2
+	exit 1
+	;;
+esac
+'
+: >"$CALL_LOG"
+out="$(HOME="$config_home_node_batch" "$SCRIPT" --only node --no-emoji --no-color 2>/dev/null)"
+grep -q '^==> node END (OK)' <<<"$out"
+# npm checks its own version too, so the packages after npm wait for the new one.
+diff - "$CALL_LOG" <<'EOF'
+ncu --help enginesNode
+ncu -g --enginesNode --jsonUpgraded --packageManager npm
+npm install -g --before=2030-01-01 --dry-run --ignore-scripts --engine-strict --no-force --loglevel=info -- a-cli@2.0.0 b-cli@2.0.0 npm@12.3.0
+npm install -g --force --before=2030-01-01 -- a-cli@2.0.0
+npm install -g --force --before=2030-01-01 -- b-cli@2.0.0
+npm install -g --force --before=2030-01-01 --legacy-peer-deps -- b-cli@2.0.0
+npm install -g --force --before=2030-01-01 -- npm@12.3.0
+npm install -g --before=2030-01-01 --dry-run --ignore-scripts --engine-strict --no-force --loglevel=info -- y-cli@2.0.0 z-cli@2.0.0
+npm install -g --force --before=2030-01-01 -- y-cli@2.0.0
+npm install -g --force --before=2030-01-01 -- z-cli@2.0.0
+EOF
+# One package needs one check.
+write_ncu_stub '{"a-cli":"2.0.0"}'
+: >"$CALL_LOG"
+"$SCRIPT" --only node --no-emoji --no-color >/dev/null 2>&1
+[ "$(grep -c '^npm install ' "$CALL_LOG")" -eq 2 ]
+
+UPDATES_TEST_CASE
+
+run_test "node checks each npm package when one check for all is not clear" <<'UPDATES_TEST_CASE'
+write_ncu_stub '{"a-cli":"2.0.0","bad-cli":"2.0.0","z-cli":"2.0.0"}'
+# NPM_BATCH decides what the check for all three does. npm before 10.8.2 can pass
+# it with a package that it refuses alone.
+# shellcheck disable=SC2016
+write_stub npm '
+case "$1" in install) echo "npm $*" >>"$CALL_LOG" ;; esac
+case " $* " in
+*" --dry-run "*" a-cli@2.0.0 bad-cli@2.0.0 z-cli@2.0.0 "*)
+	case "$NPM_BATCH" in
+	refused) printf "npm info using npm@12.2.0\nnpm error code EBADENGINE\n" >&2; exit 1 ;;
+	refused-exit-0) printf "npm info using npm@12.2.0\nnpm error code EBADENGINE\n" >&2 ;;
+	failed) printf "npm info using npm@12.2.0\nnpm error code ERESOLVE\n" >&2; exit 1 ;;
+	old) echo "npm info using npm@10.8.1" >&2 ;;
+	silent) ;;
+	esac
+	;;
+*" --dry-run "*" bad-cli@2.0.0 "*)
+	printf "npm info using npm@12.2.0\nnpm error code EBADENGINE\n" >&2
+	exit 1
+	;;
+*" bad-cli@2.0.0 "*)
+	echo "npm error must not install" >&2
+	exit 1
+	;;
+esac
+'
+for batch in refused refused-exit-0 failed old silent; do
+	: >"$CALL_LOG"
+	NPM_BATCH="$batch" "$SCRIPT" --json --only node --no-emoji --no-color >"${tmp_dir}/node-batch.jsonl" 2>"${tmp_dir}/node-batch.stderr"
+	[ "$(grep -c -- '--dry-run' "$CALL_LOG")" -eq 4 ]
+	grep -q '^npm install -g -- a-cli@2.0.0$' "$CALL_LOG"
+	grep -q '^npm install -g -- z-cli@2.0.0$' "$CALL_LOG"
+	if grep -q '^npm install -g -- bad-cli@2.0.0$' "$CALL_LOG" || grep -q 'npm error' "${tmp_dir}/node-batch.stderr"; then
+		echo "Expected bad-cli to be skipped without npm's own errors (${batch})" >&2
+		exit 1
+	fi
+	"$SYSTEM_PYTHON3" - "${tmp_dir}/node-batch.jsonl" <<'PY'
+import json, sys
+
+events = [json.loads(line) for line in open(sys.argv[1], encoding="utf-8")]
+warnings = [event["message"] for event in events if event["event"] in ("warn", "error")]
+assert warnings == ["node: skipping bad-cli@2.0.0 because it is incompatible with the active Node runtime"], warnings
+assert [event["status"] for event in events if event["event"] == "module_end"] == ["ok"]
+PY
+done
 
 UPDATES_TEST_CASE
 

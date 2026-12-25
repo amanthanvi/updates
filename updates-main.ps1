@@ -1189,12 +1189,13 @@ function Resolve-NpmInstallOutcome {
     return (ConvertTo-CommandOutcome -Status fail -Reason command-failed -Message 'npm install failed')
 }
 
+# Ask npm whether these packages support the active Node runtime.
 function Test-NpmCandidateEngine {
     param(
         [Parameter(Mandatory = $true)]
         [string]$Npm,
         [Parameter(Mandatory = $true)]
-        [string]$Package,
+        [string[]]$Packages,
         [AllowEmptyCollection()]
         [string[]]$Options = @()
     )
@@ -1237,11 +1238,19 @@ function Test-NpmCandidateEngine {
     }
     $preflightOptions = @($preflightOptionList)
     # Flags win over npmrc files and variables.
-    $preflightOptions += @('--dry-run', '--ignore-scripts', '--engine-strict', '--no-force', '--loglevel=error') + $lastOption
-    $preflightArgs = New-NpmInstallArguments -Options $preflightOptions -Packages @($Package)
+    $preflightOptions += @('--dry-run', '--ignore-scripts', '--engine-strict', '--no-force', '--loglevel=info') + $lastOption
+    $preflightArgs = New-NpmInstallArguments -Options $preflightOptions -Packages $Packages
     $result = Invoke-LoggedProcess -FilePath $Npm -ArgumentList $preflightArgs -Capture
     if ($result.Output -match 'EBADENGINE') {
         return (ConvertTo-CommandOutcome -Status skip -Reason incompatible-engine -Message 'package is incompatible with the active Node runtime')
+    }
+    # At this log level, npm says which version it is. Before 10.8.2, it can accept
+    # packages together that it refuses alone: it prefers an incompatible latest
+    # version of a dependency, unless another package in the list already provides
+    # a compatible one.
+    $version = [regex]::Match($result.Output, '(?m)using\S* npm@(\d+\.\d+\.\d+)\r?$').Groups[1].Value
+    if ($result.ExitCode -eq 0 -and $version -and [version]$version -ge [version]'10.8.2') {
+        return (ConvertTo-CommandOutcome -Status ok -Reason engines-compatible -Message '')
     }
     return (ConvertTo-CommandOutcome -Status ok -Reason command-succeeded -Message '')
 }
@@ -1253,14 +1262,17 @@ function Invoke-NpmGlobalInstallOne {
         [Parameter(Mandatory = $true)]
         [string]$Package,
         [AllowEmptyCollection()]
-        [string[]]$InitialOptions = @()
+        [string[]]$InitialOptions = @(),
+        [switch]$EnginesChecked
     )
 
     $options = @($InitialOptions)
-    $preflightOutcome = Test-NpmCandidateEngine -Npm $Npm -Package $Package -Options $options
-    if ($preflightOutcome.Status -eq 'skip' -and $preflightOutcome.Reason -eq 'incompatible-engine') {
-        Write-WarnLine ("node: skipping {0} because it is incompatible with the active Node runtime" -f $Package)
-        return 0
+    if (-not $EnginesChecked) {
+        $preflightOutcome = Test-NpmCandidateEngine -Npm $Npm -Packages @($Package) -Options $options
+        if ($preflightOutcome.Status -eq 'skip' -and $preflightOutcome.Reason -eq 'incompatible-engine') {
+            Write-WarnLine ("node: skipping {0} because it is incompatible with the active Node runtime" -f $Package)
+            return 0
+        }
     }
 
     $peerRetried = $false
@@ -1331,10 +1343,22 @@ function Invoke-NpmGlobalInstall {
 
     $extraFlags = @(Get-NpmInstallExtraFlags)
     $failed = $false
+    $group = @()
     foreach ($package in $Packages) {
-        if ((Invoke-NpmGlobalInstallOne -Npm $Npm -Package $package -InitialOptions $extraFlags) -ne 0) {
-            $failed = $true
+        $group += $package
+        # npm checks its own version too, so the packages after npm itself wait for
+        # the new one.
+        if ($package -notlike 'npm@*' -and $package -ne $Packages[-1]) {
+            continue
         }
+        # A clean check of the whole group saves one check for each package.
+        $enginesChecked = $group.Count -gt 1 -and (Test-NpmCandidateEngine -Npm $Npm -Packages $group -Options $extraFlags).Reason -eq 'engines-compatible'
+        foreach ($member in $group) {
+            if ((Invoke-NpmGlobalInstallOne -Npm $Npm -Package $member -InitialOptions $extraFlags -EnginesChecked:$enginesChecked) -ne 0) {
+                $failed = $true
+            }
+        }
+        $group = @()
     }
     if ($failed) {
         return 1
