@@ -1,6 +1,9 @@
 #!/usr/bin/env python3
 """Subprocess regressions using isolated, marker-controlled command stubs."""
+import base64
 import fcntl
+import functools
+import http.server
 import json
 import os
 from pathlib import Path
@@ -11,6 +14,7 @@ import subprocess
 import sys
 import tempfile
 import termios
+import threading
 import time
 import unittest
 
@@ -583,6 +587,91 @@ class ExecutionTests(unittest.TestCase):
                     self.assertTrue(all('--no-input' in call for call in queries))
                 (self.root / 'release').touch()
                 self.assertEqual(process.wait(timeout=5), 0)
+
+    def git(self, *args, cwd=None):
+        return subprocess.run(('git',) + args, cwd=cwd or self.root, env=self.env, check=True,
+                              stdin=subprocess.DEVNULL, capture_output=True, text=True).stdout.strip()
+
+    def make_repos(self, *names):
+        """Clone aman-<name>-setup for each name, each from a remote of its own."""
+        config = self.root / 'gitconfig'
+        config.write_text('[user]\n\tname = Updates-Test\n\temail = updates-test@example.invalid\n'
+                          '[init]\n\tdefaultBranch = main\n')
+        self.env.update(GIT_CONFIG_GLOBAL=str(config), GIT_CONFIG_NOSYSTEM='1')
+        for name in ('GIT_ASKPASS', 'SSH_ASKPASS', 'GIT_SSH', 'GIT_SSH_COMMAND', 'GIT_TERMINAL_PROMPT'):
+            self.env.pop(name, None)
+        seed = self.root / 'seed'
+        if not seed.exists():
+            self.git('init', '-q', str(seed))
+            (seed / 'file').write_text('1\n')
+            self.git('add', '.', cwd=seed)
+            self.git('commit', '-q', '-m', 'first', cwd=seed)
+        for name in names:
+            self.git('clone', '-q', '--bare', str(seed), str(self.root / (name + '.git')))
+            self.git('clone', '-q', str(self.root / (name + '.git')), str(self.repo(name)))
+
+    def repo(self, name):
+        return self.root / 'home' / 'GitRepos' / f'aman-{name}-setup'
+
+    def run_updates(self, module, *extra, timeout=20):
+        for name in ('stdout', 'stderr'):
+            (self.root / name).unlink(missing_ok=True)
+        return self.start('git', module, extra).wait(timeout=timeout)
+
+    def test_check_and_n_open_no_password_dialog(self):
+        self.make_repos('web')
+        self.git('update-server-info', cwd=self.root / 'web.git')
+        password = 'Basic ' + base64.b64encode(b'user:good').decode()
+
+        class Handler(http.server.SimpleHTTPRequestHandler):
+            def do_GET(self):
+                if self.headers.get('Authorization') == password:
+                    return super().do_GET()
+                self.send_response(401)
+                self.send_header('WWW-Authenticate', 'Basic realm="test"')
+                self.send_header('Content-Length', '0')
+                self.end_headers()
+
+            def log_message(self, *args):
+                pass
+
+        server = http.server.ThreadingHTTPServer(
+            ('127.0.0.1', 0), functools.partial(Handler, directory=str(self.root)))
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        self.addCleanup(server.server_close)
+        self.addCleanup(server.shutdown)
+        self.git('remote', 'set-url', 'origin', f'http://127.0.0.1:{server.server_port}/web.git',
+                 cwd=self.repo('web'))
+        dialog = self.root / 'dialog'
+        dialog.write_text('#!/bin/sh\necho "$1" >>"$PROBE_DIR/asked"\n'
+                          'case "$1" in User*) echo user ;; *) echo good ;; esac\n')
+        dialog.chmod(0o755)
+        asked = self.root / 'asked'
+        plain, config = dict(self.env, no_proxy='127.0.0.1'), self.root / 'gitconfig'
+        for route in ('GIT_ASKPASS', 'SSH_ASKPASS', 'core.askPass'):
+            self.env = dict(plain)
+            if route == 'core.askPass':
+                self.git('config', '--global', route, str(dialog))
+            else:
+                self.env[route] = str(dialog)
+            for extra in (['--check'], ['-n']):
+                with self.subTest(route=route, extra=extra):
+                    self.assertEqual(self.run_updates('repos', *extra), 1)
+                    self.assertFalse(asked.exists(), 'A password dialog opened')
+                    self.assertIn('terminal prompts disabled',
+                                  self.output('stdout') + self.output('stderr'))
+            with self.subTest(route=route, extra='interactive'):
+                self.assertEqual(self.run_updates('repos'), 0, self.output('stderr'))
+                self.assertTrue(asked.exists(), 'An interactive run could not ask')
+                asked.unlink()
+        # Stored credentials work without a dialog.
+        with config.open('a') as stream:
+            stream.write('[credential]\n\thelper = "!f() { test $1 != get || '
+                         'printf \'username=user\\\\npassword=good\\\\n\'; }; f"\n')
+        for extra in (['--check'], ['-n']):
+            with self.subTest(extra=extra, credentials='stored'):
+                self.assertEqual(self.run_updates('repos', *extra), 0, self.output('stdout') + self.output('stderr'))
+                self.assertFalse(asked.exists())
 
 
 if __name__ == '__main__':
