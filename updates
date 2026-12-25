@@ -5068,18 +5068,24 @@ check_mise() {
 
 check_go() {
 	ensure_cmd_or_skip go go || return $?
-	local installed="" newest="" listed="" missing=""
+	local installed="" newest="" listed="" known="" entry unchecked="" missing=""
 	listed=" $(normalize_module_list "$GO_BINARIES") "
+	listed="${listed//@latest/}"
 	if ! installed="$(go_installed_binaries)"; then
 		module_unavailable go "go env failed"
 		return $?
 	fi
 	# With GO_BINARIES, check only what it lists without a pinned version.
 	if [ -n "$GO_BINARIES" ]; then
-		installed="$(awk -v listed="${listed//@latest/}" 'index(listed, " " $2 " ")' <<<"$installed")"
+		known="$(awk '{ print " " $2 " " $2 "@" $4 " " }' <<<"$installed")"
+		for entry in $listed; do
+			[[ "$known" = *" ${entry} "* ]] || unchecked="${unchecked}${unchecked:+, }${entry}"
+		done
+		[ -z "$unchecked" ] || CHECK_NOTE="cannot compare ${unchecked}"
+		installed="$(awk -v listed="$listed" 'index(listed, " " $2 " ")' <<<"$installed")"
 		if [ -z "$installed" ]; then
-			CHECK_NOTE="what GO_BINARIES lists is pinned or not installed yet"
-			return 3
+			[ -z "$unchecked" ] || return 3
+			return 0
 		fi
 	fi
 	if [ -z "$installed" ]; then
@@ -5103,6 +5109,7 @@ check_go() {
 		CHECK_NOTE="could not find the newest version of ${missing}"
 		return 1
 	}
+	[ -z "$unchecked" ] || [ "${#CHECK_ROWS[@]}" -gt 0 ] || return 3
 }
 
 check_macos() {

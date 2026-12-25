@@ -1727,9 +1727,18 @@ if grep -q '^go version' "$CALL_LOG"; then
 	exit 1
 fi
 # A run would install these, which a check cannot foresee.
-echo 'GO_BINARIES=example.com/new,example.com/current@v1.0.0' >"${go_detect_home}/.updatesrc"
-out="$(go_detect --check)"
-grep -q "^  go        can't tell (what GO_BINARIES lists is pinned or not installed yet)$" <<<"$out"
+unchecked='(cannot compare example.com/new, example.com/current@v1.0.0)'
+for case in "example.com/new,example.com/current@v1.0.0|can't tell ${unchecked}|0" \
+	"example.com/new,example.com/current@v1.0.0,example.com/ahead|can't tell ${unchecked}|0" \
+	"example.com/new,example.com/current@v1.0.0,example.com/major/v2@latest|1 outdated ${unchecked}|3" \
+	"example.com/current@v2.0.0,example.com/ahead|up to date|0" "example.com/current@v2.0.0|up to date|0"; do
+	IFS='|' read -r binaries expected expected_rc <<<"$case"
+	echo "GO_BINARIES=${binaries}" >"${go_detect_home}/.updatesrc"
+	rc=0
+	out="$(go_detect --check)" || rc=$?
+	[ "$rc" -eq "$expected_rc" ]
+	grep -Fxq "  go        ${expected}" <<<"$out"
+done
 rm "${go_detect_home}/.updatesrc"
 # An unknown newest version is an error, not a silent skip.
 sed -i.bak 's/example.com\/ahead v2.9.0/example.com\/ahead $unknown/' "${go_detect_bin}/go"
