@@ -2175,9 +2175,9 @@ function Read-WingetTable {
             if ($null -ne $main -or $after -notmatch '^\D*(\d{1,6})\D*$') { return $false }
             $main = $rows
             $expected = [int]$Matches[1]
-        } elseif ($null -eq $main -and $after -and -not $after.Contains('--include-unknown')) {
+        } elseif ($null -eq $main -and $after -and $after -notmatch '--include-(unknown|pinned)') {
             # On its own, such a table ends with nothing or with a note about
-            # unknown versions, which names this option in any language.
+            # unknown versions or pins, which names an option in any language.
             return $false
         }
         $total += $rows.Count
