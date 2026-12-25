@@ -1038,6 +1038,41 @@ function Get-TestJobCount {
     return $Jobs
 }
 
+# A job holds all that a worker and its cases start, even what has lost its
+# parent, and can end it together.
+function New-WorkerJob {
+    param([System.Diagnostics.Process]$Process)
+
+    if (-not ('UpdatesTests.Job' -as [type])) {
+        Add-Type -Namespace UpdatesTests -Name Job -MemberDefinition @'
+[DllImport("kernel32.dll")]
+public static extern IntPtr CreateJobObject(IntPtr attributes, IntPtr name);
+[DllImport("kernel32.dll")]
+public static extern bool AssignProcessToJobObject(IntPtr job, IntPtr process);
+[DllImport("kernel32.dll")]
+public static extern bool TerminateJobObject(IntPtr job, uint exitCode);
+'@
+    }
+    $job = [UpdatesTests.Job]::CreateJobObject([IntPtr]::Zero, [IntPtr]::Zero)
+    if (-not [UpdatesTests.Job]::AssignProcessToJobObject($job, $Process.Handle) -and -not $Process.HasExited) {
+        $Process.Kill($true)
+        throw 'Windows did not let this script control its worker.'
+    }
+    return $job
+}
+
+# Ends a worker, and whatever its cases left running.
+function Stop-TestWorker {
+    param([Parameter(Mandatory = $true)]$Worker)
+
+    if ($Worker.Job) {
+        $null = [UpdatesTests.Job]::TerminateJobObject($Worker.Job, 1)
+    } elseif (-not $Worker.Process.HasExited) {
+        $Worker.Process.Kill($true)
+    }
+    $null = $Worker.Process.WaitForExit(10000)
+}
+
 function Start-TestWorker {
     param([string]$ScriptPath, [string]$RunRoot, [switch]$KeepTemp)
 
@@ -1057,6 +1092,7 @@ function Start-TestWorker {
     $process = [System.Diagnostics.Process]::Start($psi)
     return [pscustomobject]@{
         Process = $process
+        Job     = $(if ($IsWindows) { New-WorkerJob -Process $process })
         Output  = @($process.StandardOutput.ReadToEndAsync(), $process.StandardError.ReadToEndAsync())
     }
 }
@@ -1169,9 +1205,8 @@ function Invoke-RegisteredCases {
                         $unit.Problem = 'its worker ended before the case did'
                     } else {
                         $unit.Problem = 'still running after {0} seconds' -f $CaseLimitSeconds
-                        $unit.Worker.Process.Kill($true)
                         # Until it is gone, Windows keeps the output of the case locked.
-                        $null = $unit.Worker.Process.WaitForExit(10000)
+                        Stop-TestWorker -Worker $unit.Worker
                     }
                     # Another worker takes over the cases that are left.
                     $workers.Add((Start-TestWorker -ScriptPath $ScriptPath -RunRoot $runRoot -KeepTemp:$KeepTemp))
@@ -1192,7 +1227,7 @@ function Invoke-RegisteredCases {
             # there after more than that hangs without having taken a case.
             if (-not $isOver -and $quiet.Elapsed.TotalSeconds -gt $CaseLimitSeconds + 30) {
                 Write-Host 'Stopping the workers: they do not take the cases that are left.'
-                $workers | Where-Object { -not $_.Process.HasExited } | ForEach-Object { $_.Process.Kill($true) }
+                $workers | Where-Object { -not $_.Process.HasExited } | ForEach-Object { Stop-TestWorker -Worker $_ }
             }
         } until ($isOver)
 
@@ -1216,10 +1251,7 @@ function Invoke-RegisteredCases {
         }
     } finally {
         foreach ($worker in $workers) {
-            if (-not $worker.Process.HasExited) {
-                $worker.Process.Kill($true)
-                $null = $worker.Process.WaitForExit(10000)
-            }
+            Stop-TestWorker -Worker $worker
         }
         if ($KeepTemp) {
             Write-Host ('Kept {0}' -f $runRoot)

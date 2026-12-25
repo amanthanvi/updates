@@ -35,6 +35,9 @@ if ON_WINDOWS:
     import ctypes
     from ctypes import wintypes
     KERNEL32 = ctypes.WinDLL('kernel32')
+    NTDLL = ctypes.WinDLL('ntdll')
+    NTDLL.NtResumeProcess.argtypes = [wintypes.HANDLE]
+    CREATE_SUSPENDED = 4
     KERNEL32.CreateJobObjectW.argtypes = [wintypes.LPVOID, wintypes.LPCWSTR]
     KERNEL32.CreateJobObjectW.restype = wintypes.HANDLE
     KERNEL32.AssignProcessToJobObject.argtypes = [wintypes.HANDLE, wintypes.HANDLE]
@@ -84,16 +87,21 @@ class Case:
         env = {key: value for key, value in os.environ.items() if not key.startswith('XDG_')}
         env.update(HOME=str(home), TMPDIR=str(temp))
         self.started = time.monotonic()
+        options = {}
         if ON_WINDOWS:
             self.job = KERNEL32.CreateJobObjectW(None, None)
+            # It must not start anything before it is in its job.
+            options['creationflags'] = CREATE_SUSPENDED
         with (folder / 'output').open('wb') as output:
             self.process = subprocess.Popen(
                 SUITES[self.suite] + ['--case', self.name, (folder / 'done').as_posix()], cwd=ROOT, env=env,
-                stdin=subprocess.DEVNULL, stdout=output, stderr=subprocess.STDOUT, start_new_session=True)
-        # Bash takes far longer to start a program of its own than this does.
-        if (ON_WINDOWS and not KERNEL32.AssignProcessToJobObject(self.job, int(self.process._handle))
-                and self.process.poll() is None):
-            sys.exit(f'tests: Windows did not let this script control the case "{self.name}"')
+                stdin=subprocess.DEVNULL, stdout=output, stderr=subprocess.STDOUT, start_new_session=True,
+                **options)
+        if ON_WINDOWS:
+            handle = int(self.process._handle)
+            if not KERNEL32.AssignProcessToJobObject(self.job, handle):
+                sys.exit(f'tests: Windows did not let this script control the case "{self.name}"')
+            NTDLL.NtResumeProcess(handle)
 
     def finished(self):
         status = self.process.poll()
@@ -130,7 +138,8 @@ class Case:
             try:
                 os.killpg(self.process.pid, sig)
                 self.process.wait(timeout=5)
-            except (ProcessLookupError, subprocess.TimeoutExpired):
+            except (OSError, subprocess.TimeoutExpired):
+                # Already gone. macOS says "not permitted" for that.
                 pass
 
     def report(self):
@@ -187,7 +196,7 @@ def run(cases, jobs, root):
                 running.append(case)
                 case.start(root / str(len(ended) + len(running)))
             if caught:
-                raise KeyboardInterrupt if caught[0] == signal.SIGINT else SystemExit(128 + caught[0])
+                break
             time.sleep(.01)
             for case in [case for case in running if case.finished()]:
                 running.remove(case)
@@ -203,6 +212,8 @@ def run(cases, jobs, root):
             case.stop()
         for number, handler in handlers.items():
             signal.signal(number, handler)
+    if caught:
+        raise KeyboardInterrupt if caught[0] == signal.SIGINT else SystemExit(128 + caught[0])
     return ended
 
 

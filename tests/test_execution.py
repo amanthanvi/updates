@@ -146,6 +146,8 @@ class ExecutionTests(unittest.TestCase):
         self.script.write_bytes((ROOT / 'updates').read_bytes())
         self.script.chmod(0o755)
         self.processes = []
+        self.launching = False
+        self.stop_now = None
         self.handles = []
         self.env = {key: value for key, value in os.environ.items()
                     if key not in ('BASH_ENV', 'ENV', 'ZSH', 'ZSH_CUSTOM', 'NVM_DIR',
@@ -239,6 +241,18 @@ class ExecutionTests(unittest.TestCase):
         path = self.root / name
         return path.read_text() if path.exists() else ''
 
+    def launch(self, command, **options):
+        """Start a command in a session of its own, for tearDown to stop."""
+        self.launching = True
+        try:
+            process = subprocess.Popen(command, start_new_session=True, **options)
+            self.processes.append(process)
+        finally:
+            self.launching = False
+        if self.stop_now:
+            self.stop_now()
+        return process
+
     def start(self, mode, module, extra=(), tty=None, color=False, tty_streams=('stdout', 'stderr'),
               controlling=False):
         def control():
@@ -265,13 +279,9 @@ class ExecutionTests(unittest.TestCase):
             # Otherwise the kernel would end leftover workers with the session.
             command = ['/bin/sh', '-c', 'trap : INT; "$@"; echo $? >"$PROBE_DIR/status"; read -r line',
                        'sh'] + command
-        process = subprocess.Popen(command, env=env,
-                                   stdin=tty if tty is not None else subprocess.DEVNULL,
-                                   stdout=streams['stdout'], stderr=streams['stderr'],
-                                   start_new_session=True,
-                                   preexec_fn=control if tty is not None and controlling else None)
-        self.processes.append(process)
-        return process
+        return self.launch(command, env=env, stdin=tty if tty is not None else subprocess.DEVNULL,
+                           stdout=streams['stdout'], stderr=streams['stderr'],
+                           preexec_fn=control if tty is not None and controlling else None)
 
     def test_parent_signals_stop_active_commands(self):
         for mode, module in (('brew', 'brew'), ('ncu', 'node'),
@@ -411,12 +421,11 @@ class ExecutionTests(unittest.TestCase):
         self.assertLess(self.press_ctrl_c('pip-nested', 'python', ('--parallel', '2'), key=b' '), 2.5)
 
     def test_a_run_started_ignoring_ctrl_c_is_not_interrupted(self):
-        process = subprocess.Popen(
+        process = self.launch(
             ['/bin/bash', str(self.script), '--no-config', '--no-self-update', '--only', 'brew'],
             env=dict(self.env, PROBE_MODE='brew'), stdin=subprocess.DEVNULL,
-            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True,
+            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
             preexec_fn=lambda: signal.signal(signal.SIGINT, signal.SIG_IGN))
-        self.processes.append(process)
         self.until_ready()
         os.killpg(process.pid, signal.SIGINT)
         time.sleep(.3)
@@ -540,12 +549,11 @@ class ExecutionTests(unittest.TestCase):
         (self.bin / 'sleep').unlink()
         for name, extra in (('plain', ()), ('json', ('--json',))):
             with self.subTest(name):
-                process = subprocess.Popen(
+                process = self.launch(
                     ['/bin/bash', str(self.script), '--no-config', '--no-self-update', '--only', 'claude',
                      '--log-file', str(self.root / (name + '.log'))] + list(extra),
                     env=dict(self.env, PROBE_MODE='log-file'), stdin=subprocess.DEVNULL,
-                    stdout=subprocess.PIPE, stderr=subprocess.STDOUT, start_new_session=True)
-                self.processes.append(process)
+                    stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
                 # Reads until every process holding the output pipe closes it.
                 process.communicate(timeout=10)
                 self.assertEqual(process.returncode, 0)
@@ -598,7 +606,11 @@ def main(args):
         name, done_file = args[1:]
         test = ExecutionTests(name)
 
-        def stop(number, frame):
+        def stop(number=None, frame=None):
+            if number and getattr(test, 'launching', False):
+                # tearDown does not know the new process yet.
+                test.stop_now = stop
+                return
             # The commands under test have sessions of their own, and a stub
             # that waits for its test would otherwise wait forever.
             try:
