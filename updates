@@ -136,8 +136,8 @@ IS_MACOS=0
 IS_LINUX=0
 IS_WSL=0
 
-JSON_TS_CACHE_SECONDS=""
-JSON_TS_CACHE_VALUE=""
+JSON_TIMESTAMP=""
+JSON_TIMESTAMP_SECONDS=""
 
 SELF_UPDATE_CACHE_TTL=86400
 SELF_UPDATE_CACHE_CHECKED_AT=""
@@ -243,16 +243,13 @@ json_enabled() {
 	[ "$JSON" -eq 1 ]
 }
 
+# Put the current time in JSON_TIMESTAMP, starting date at most once a second.
+# It prints nothing. Call it directly: inside $(...) the saved value would be lost.
 json_timestamp() {
-	local current_seconds="$SECONDS"
-	if [ "$JSON_TS_CACHE_SECONDS" = "$current_seconds" ] && [ -n "$JSON_TS_CACHE_VALUE" ]; then
-		printf '%s' "$JSON_TS_CACHE_VALUE"
-		return 0
-	fi
-
-	JSON_TS_CACHE_VALUE="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
-	JSON_TS_CACHE_SECONDS="$current_seconds"
-	printf '%s' "$JSON_TS_CACHE_VALUE"
+	local now="$SECONDS"
+	[ "$JSON_TIMESTAMP_SECONDS" != "$now" ] || return 0
+	JSON_TIMESTAMP="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+	JSON_TIMESTAMP_SECONDS="$now"
 }
 
 json_escape() {
@@ -285,14 +282,13 @@ json_emit_message_event() {
 		return 0
 	fi
 
-	local ts
-	ts="$(json_timestamp)"
+	json_timestamp
 
 	printf '{"event":"%s","module":"%s","message":"%s","timestamp":"%s"}\n' \
 		"$event" \
 		"$(json_escape "$module")" \
 		"$(json_escape "$message")" \
-		"$ts"
+		"$JSON_TIMESTAMP"
 }
 
 json_emit_module_start() {
@@ -302,12 +298,11 @@ json_emit_module_start() {
 		return 0
 	fi
 
-	local ts
-	ts="$(json_timestamp)"
+	json_timestamp
 
 	printf '{"event":"module_start","module":"%s","timestamp":"%s"}\n' \
 		"$(json_escape "$module")" \
-		"$ts"
+		"$JSON_TIMESTAMP"
 }
 
 json_emit_module_end() {
@@ -319,14 +314,13 @@ json_emit_module_end() {
 		return 0
 	fi
 
-	local ts
-	ts="$(json_timestamp)"
+	json_timestamp
 
 	printf '{"event":"module_end","module":"%s","status":"%s","seconds":%s,"timestamp":"%s"}\n' \
 		"$(json_escape "$module")" \
 		"$(json_escape "$status")" \
 		"$seconds" \
-		"$ts"
+		"$JSON_TIMESTAMP"
 }
 
 json_array() {
@@ -354,8 +348,7 @@ json_emit_summary() {
 		return 0
 	fi
 
-	local ts
-	ts="$(json_timestamp)"
+	json_timestamp
 	local failures_json="[]"
 	if [ "$fail" -gt 0 ]; then
 		failures_json="$(json_array "$@")"
@@ -367,37 +360,37 @@ json_emit_summary() {
 		"$fail" \
 		"$total_seconds" \
 		"$failures_json" \
-		"$ts"
+		"$JSON_TIMESTAMP"
 }
 
 # json_emit_package <event> <module> <package> <from> <to>
 json_emit_package() {
 	json_enabled || return 0
+	json_timestamp
 	printf '{"event":"%s","module":"%s","package":"%s","from":"%s","to":"%s","timestamp":"%s"}\n' \
-		"$1" "$2" "$(json_escape "$3")" "$(json_escape "$4")" "$(json_escape "$5")" "$(json_timestamp)"
+		"$1" "$2" "$(json_escape "$3")" "$(json_escape "$4")" "$(json_escape "$5")" "$JSON_TIMESTAMP"
 }
 
 json_emit_check_result() {
 	local module="$1" status="$2" count="$3" message="$4"
 	json_enabled || return 0
+	json_timestamp
 	printf '{"event":"check_result","module":"%s","status":"%s","count":%s,"message":"%s","timestamp":"%s"}\n' \
-		"$module" "$status" "$count" "$(json_escape "$message")" "$(json_timestamp)"
+		"$module" "$status" "$count" "$(json_escape "$message")" "$JSON_TIMESTAMP"
 }
 
 json_emit_doctor_check() {
 	local check="$1" status="$2" message="$3"
-	local ts
-	ts="$(json_timestamp)"
+	json_timestamp
 	printf '{"event":"doctor_check","check":"%s","status":"%s","message":"%s","timestamp":"%s"}\n' \
-		"$(json_escape "$check")" "$(json_escape "$status")" "$(json_escape "$message")" "$ts"
+		"$(json_escape "$check")" "$(json_escape "$status")" "$(json_escape "$message")" "$JSON_TIMESTAMP"
 }
 
 json_emit_doctor_summary() {
 	local ok="$1" warn_count="$2" fail="$3"
-	local ts
-	ts="$(json_timestamp)"
+	json_timestamp
 	printf '{"event":"doctor_summary","ok":%s,"warn":%s,"fail":%s,"timestamp":"%s"}\n' \
-		"$ok" "$warn_count" "$fail" "$ts"
+		"$ok" "$warn_count" "$fail" "$JSON_TIMESTAMP"
 }
 
 progress() {
@@ -3043,20 +3036,6 @@ python_externally_managed() {
 	[ "$out" = "1" ]
 }
 
-python_pip_supports_break_system_packages() {
-	local help=""
-	python_capture help "python: checking pip capabilities" -m pip install --help 2>/dev/null || return 1
-	[[ "$help" = *--break-system-packages* ]]
-}
-
-python_pip_supports_guard_reports() {
-	local help
-	if ! python_capture help "python: checking pip report support" -m pip install --help 2>/dev/null; then
-		return 1
-	fi
-	[[ "$help" = *--dry-run* && "$help" = *--report* ]]
-}
-
 file_lines_subset_of() {
 	local subset_file="$1"
 	local superset_file="$2"
@@ -3996,7 +3975,9 @@ module_python() {
 	local -a pip_guard_install_args=()
 	local -a pip_check_args=()
 	if [ "$use_user" -eq 1 ]; then
-		if ! python_pip_supports_guard_reports; then
+		local pip_help=""
+		python_capture pip_help "python: checking pip capabilities" -m pip install --help 2>/dev/null || pip_help=""
+		if [[ "$pip_help" != *--dry-run* || "$pip_help" != *--report* ]]; then
 			if missing_dependency_is_error; then
 				err "python: pip is too old for guarded user-site upgrades (--dry-run --report required)"
 				return 1
@@ -4005,7 +3986,7 @@ module_python() {
 			return 2
 		fi
 		pip_guard_install_args=("${pip_install_args[@]}")
-		if python_pip_supports_break_system_packages; then
+		if [[ "$pip_help" = *--break-system-packages* ]]; then
 			pip_guard_install_args+=(--break-system-packages)
 		fi
 		pip_guard_install_args+=(--only-binary=:all:)
@@ -5168,8 +5149,9 @@ run_check() {
 	CURRENT_MODULE="main"
 
 	if json_enabled; then
+		json_timestamp
 		printf '{"event":"check_summary","packages":%s,"outdated":%s,"current":%s,"unknown":%s,"skip":%s,"fail":%s,"timestamp":"%s"}\n' \
-			"$total" "$outdated" "$current" "$unknown" "$skipped_modules" "$failed" "$(json_timestamp)"
+			"$total" "$outdated" "$current" "$unknown" "$skipped_modules" "$failed" "$JSON_TIMESTAMP"
 	fi
 	progress "==> CHECK packages=${total} outdated=${outdated} current=${current} unknown=${unknown} skip=${skipped_modules} fail=${failed}"
 	[ "$failed" -eq 0 ] || return 1
@@ -5913,6 +5895,7 @@ main() {
 		log "Starting updates..."
 	fi
 	SECONDS=0
+	JSON_TIMESTAMP_SECONDS=""
 
 	local rc=0
 	if run_selected_modules; then
