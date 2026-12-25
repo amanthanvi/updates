@@ -7,6 +7,9 @@ Set-Location $repoRoot
 $targets = @(
     'install-windows.ps1',
     'updates',
+    'updates.cmd',
+    'updates.ps1',
+    'updates-main.ps1',
     '.github/workflows',
     'scripts',
     'tests'
