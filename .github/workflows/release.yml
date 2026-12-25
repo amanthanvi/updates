@@ -12,6 +12,7 @@ on:
         type: string
 
 permissions:
+  actions: read
   contents: write
   id-token: write
   attestations: write
@@ -49,6 +50,18 @@ jobs:
         with:
           ref: ${{ steps.meta.outputs.tag }}
           fetch-depth: 0
+
+      # The tests below run on Linux only. ci.yml covers macOS and Windows too.
+      - name: Check that CI passed on main
+        shell: bash
+        run: |
+          set -euo pipefail
+          COMMIT="$(git rev-parse HEAD)"
+          PASSED="$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/ci.yml/runs?head_sha=$COMMIT&branch=main&event=push&status=success" --jq .total_count)"
+          if ! [ "$PASSED" -gt 0 ]; then
+            echo "CI has not passed on main for $COMMIT. Run this workflow again when it has." >&2
+            exit 1
+          fi
 
       - name: Validate release invariants
         shell: bash
