@@ -598,6 +598,7 @@ Purpose: upgrade global Python packages with `pip`.
 - pip prints an empty list and succeeds when it cannot read its package index. On native Windows, an empty list therefore counts as up to date only if the index also answers for `pip` itself (`pip index versions pip`, pip 21.2 or later; 403 and 404 are answers). Otherwise the module, or its check, fails. When one of several indexes cannot be read and another answers, the module warns, and its check says so next to the updates it found, or is "can't tell" without any. With `-n` and in `--check`, pip does not use a login from keyring unless `PIP_KEYRING_PROVIDER` (pip 23.1 or later) is set, so an index that needs one cannot be read.
 - With `-n`: disables pip input, including Unix discovery and planning calls. Unix background pip installations always disable input, even without `-n`; foreground interactive commands retain input otherwise.
 - On Unix, guarded pip installation output streams live. Parallel workers retain separate package logs, identify active packages, and replay each package log when that worker completes, preserving its exit status.
+- pip prints an empty list and succeeds when it cannot read its package index. On Unix, `updates` therefore reads pip's log of that call (`PIP_LOG`, a temporary file) when the list is empty: if a page could not be fetched and no release was found, the module, or its check, fails. An index that answers 403 or 404 only does not have the package.
 - Side effects: upgrades Python packages; does not upgrade the Python interpreter itself.
 
 ### 8.9 `uv`
