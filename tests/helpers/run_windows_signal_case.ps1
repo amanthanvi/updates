@@ -50,13 +50,9 @@ try {
         Wait-ForNativeProcessExit -Process $nativeProcess -FailureMessage ("bootstrap did not exit after {0}" -f $SignalType)
         $result.child_exit = Get-NativeProcessExitCode -Process $nativeProcess
     } else {
-        try {
-            Set-IgnoreCtrlC $true
-            Send-CtrlC
-        }
-        finally {
-            Set-IgnoreCtrlC $false
-        }
+        # Stays on: the event can reach this process after Send-CtrlC has returned.
+        Set-IgnoreCtrlC $true
+        Send-CtrlC
 
         Wait-ForProcessExit -Process $process -FailureMessage ("bootstrap did not exit after {0}" -f $SignalType)
         $result.child_exit = $process.ExitCode
