@@ -2715,27 +2715,22 @@ function Test-VersionedPayloadManifest {
             if ($item.PSIsContainer -or ($item.Attributes -band [System.IO.FileAttributes]::ReparsePoint) -ne 0) { return $false }
         }
         $manifest = (Get-Content -LiteralPath $manifestPath -Raw | ConvertFrom-Json -AsHashtable)
-    } catch {
-        return $false
-    }
+        if ($manifest.version -ne $ExpectedVersion) {
+            return $false
+        }
 
-    if ($manifest.version -ne $ExpectedVersion) {
-        return $false
-    }
+        if ([string]$manifest.bootstrap_min -notmatch '^\d+$') {
+            return $false
+        }
 
-    if ([string]$manifest.bootstrap_min -notmatch '^\d+$') {
-        return $false
-    }
+        if ([int]$manifest.bootstrap_min -gt 1) {
+            return $false
+        }
 
-    if ([int]$manifest.bootstrap_min -gt 1) {
-        return $false
-    }
+        if ($manifest.entry_script -ne 'updates-main.ps1') {
+            return $false
+        }
 
-    if ($manifest.entry_script -ne 'updates-main.ps1') {
-        return $false
-    }
-
-    try {
         $payloadText = [System.IO.File]::ReadAllText($payloadPath)
         $assignments = [regex]::Matches($payloadText, '(?m)^\s*\$script:UpdatesVersion\s*=.*$')
         $canonical = [regex]::Matches($payloadText, '(?m)^\$script:UpdatesVersion = ''(\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?)''$')

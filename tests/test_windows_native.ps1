@@ -1581,6 +1581,9 @@ if (Should-RunTest 'native payload self-update applies a verified Windows releas
             $payloadSource = Resolve-RepoWindowsPayloadSource -RepoRoot $repoRoot
             $localAppData = Join-Path $installRoot 'localappdata'
             $null = New-Item -ItemType Directory -Path $localAppData -Force
+            # A damaged folder of the new version must be replaced.
+            New-MatchedVersionedPayload -InstallRoot $installRoot -Version $currentReleaseVersion
+            Write-Utf8NoBom -Path (Join-Path $installRoot "versions/$currentReleaseVersion/manifest.json") -Content '{}'
 
             & {
                 . $payloadSource
