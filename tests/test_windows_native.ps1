@@ -2628,7 +2628,7 @@ if (Should-RunTest 'native payload runs Skills update module') {
             Assert-Equal -Expected 0 -Actual $fallback.ExitCode -Message "Skills npx fallback should succeed`n$($fallback.Output)"
             $npxCalls = Get-Content -LiteralPath $npxLog -Raw
             Assert-Match -Text $npxCalls -Pattern '(?m)^npx:--yes skills update --project --global\s*$' -Message 'npx fallback should update both scopes, and never approve flagged updates with --yes'
-            Assert-Match -Text $npxCalls -Pattern '(?m)^input:none\s*$' -Message 'skills should get no input, because its questions would stay hidden'
+            Assert-Match -Text $npxCalls -Pattern '(?m)^input:none\s*$' -Message 'skills should get no input'
             Assert-Equal -Expected $projectDir -Actual (Get-Content -LiteralPath $cwdLog -Raw).Trim() -Message 'npx skills should retain the caller project directory'
         }
     }
@@ -2798,6 +2798,30 @@ if (Should-RunTest 'native durations ignore clock changes') {
             function Invoke-Module { return 0 }
             Assert-Equal -Expected 0 -Actual (Invoke-SelectedModules) -Message 'the run should succeed'
             Assert-True -Condition ($script:ModuleResults[0].Seconds -lt 60) -Message ('a quick module took {0}s' -f $script:ModuleResults[0].Seconds)
+        }
+    }
+}
+
+if (Should-RunTest 'native payload shows what a tool prints while it runs') {
+    Invoke-TestCase 'native payload shows what a tool prints while it runs' {
+        $root = New-TestRoot -Prefix 'updates-native-live'
+        try {
+            & {
+                . (Resolve-RepoWindowsPayloadSource -RepoRoot $repoRoot)
+                $script:LogLevelNum = 0
+                $answer = Join-Path $root 'answer.txt'
+                function Write-ProcessText {
+                    param([string]$Text, [switch]$IsError)
+                    if ($Text.Contains('Continue?')) { Write-Utf8NoBom -Path $answer -Content 'y' }
+                    throw 'a full disk, for example, must not cut the tool off'
+                }
+                $tool = "[Console]::Out.Write('Continue?'); foreach (`$i in 1..100) { if (Test-Path -LiteralPath '$answer') { ' yes'; exit 7 }; Start-Sleep -Milliseconds 100 }; ' no answer'"
+                $result = Invoke-LoggedProcess -FilePath (Get-PwshPath) -ArgumentList @('-NoLogo', '-NoProfile', '-Command', $tool)
+                Assert-Equal -Expected 'Continue? yes' -Actual $result.Stdout.Trim() -Message 'a question should be visible while the tool waits'
+                Assert-Equal -Expected 7 -Actual $result.ExitCode -Message 'the exit code should come back'
+            }
+        } finally {
+            Remove-TestRoot -Path $root
         }
     }
 }

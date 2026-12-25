@@ -879,6 +879,8 @@ public static class UpdatesConsoleGuard
         if ((ctrlType == 0 || ctrlType == 1) && batch != null)
         {
             s_cancelled = true;
+            // cmd.exe now asks "Terminate batch job (Y/N)?", which needs no answer.
+            Console.SetOut(System.IO.TextWriter.Null);
             try
             {
                 // The program in the batch file got Ctrl+C too. Let it clean up.
@@ -914,7 +916,8 @@ function Invoke-CapturedProcess {
         [string]$FilePath,
         [string[]]$ArgumentList = @(),
         [string]$WorkingDirectory = $script:InstallRoot,
-        [switch]$NoInput
+        [switch]$NoInput,
+        [switch]$Show
     )
 
     $psi = [System.Diagnostics.ProcessStartInfo]::new()
@@ -934,13 +937,37 @@ function Invoke-CapturedProcess {
     $process = [System.Diagnostics.Process]::Start($psi)
     if ($NoInput) { $process.StandardInput.Close() }
     if ($isGuardedBatch) { [UpdatesConsoleGuard]::BatchStarted($process) }
-    $stdoutTask = $process.StandardOutput.ReadToEndAsync()
-    $stderrTask = $process.StandardError.ReadToEndAsync()
+    $streams = @(foreach ($reader in $process.StandardOutput, $process.StandardError) {
+        $buffer = [char[]]::new(4096)
+        @{ Reader = $reader; Buffer = $buffer; Read = $reader.ReadAsync($buffer, 0, 4096); Text = [System.Text.StringBuilder]::new() }
+    })
+    $open = $streams
+    while ($open) {
+        # What the tool left running can hold the streams open after it exited.
+        if ($isGuardedBatch -and $process.HasExited) {
+            [UpdatesConsoleGuard]::BatchFinished()
+            $isGuardedBatch = $false
+        }
+        $index = [System.Threading.Tasks.Task]::WaitAny([System.Threading.Tasks.Task[]]@($open.Read), 200)
+        if ($index -lt 0) { continue }
+        $stream = $open[$index]
+        $count = $stream.Read.GetAwaiter().GetResult()
+        if ($count -eq 0) {
+            $open = @($open | Where-Object { $_ -ne $stream })
+            continue
+        }
+        $text = [string]::new($stream.Buffer, 0, $count)
+        $null = $stream.Text.Append($text)
+        if ($Show) {
+            # The tool must not be cut off when its output cannot be shown.
+            try { Write-ProcessText -Text $text -IsError:($stream -eq $streams[1]) } catch { $Show = $false }
+        }
+        $stream.Read = $stream.Reader.ReadAsync($stream.Buffer, 0, 4096)
+    }
     $process.WaitForExit()
     if ($isGuardedBatch) { [UpdatesConsoleGuard]::BatchFinished() }
-    [System.Threading.Tasks.Task]::WaitAll(@($stdoutTask, $stderrTask))
-    $stdout = $stdoutTask.GetAwaiter().GetResult()
-    $stderr = $stderrTask.GetAwaiter().GetResult()
+    $stdout = $streams[0].Text.ToString()
+    $stderr = $streams[1].Text.ToString()
 
     return [pscustomobject]@{
         ExitCode = $process.ExitCode
@@ -950,24 +977,29 @@ function Invoke-CapturedProcess {
     }
 }
 
+function Write-ProcessText {
+    param([string]$Text, [switch]$IsError)
+
+    if ($IsError -or $script:JsonMode) {
+        [Console]::Error.Write($Text)
+    } else {
+        [Console]::Out.Write($Text)
+    }
+}
+
 function Write-ProcessResultOutput {
     param($Result)
 
-    if ($Result.Stdout) {
-        if ($script:JsonMode) {
-            [Console]::Error.Write($Result.Stdout)
-        } else {
-            [Console]::Out.Write($Result.Stdout)
-        }
-        if ($script:LogFile) {
-            [System.IO.File]::AppendAllText($script:LogFile, $Result.Stdout, [System.Text.UTF8Encoding]::new($false))
-        }
-    }
-    if ($Result.Stderr) {
-        [Console]::Error.Write($Result.Stderr)
-        if ($script:LogFile) {
-            [System.IO.File]::AppendAllText($script:LogFile, $Result.Stderr, [System.Text.UTF8Encoding]::new($false))
-        }
+    Write-ProcessText -Text $Result.Stdout
+    Write-ProcessText -Text $Result.Stderr -IsError
+    Add-ProcessLog -Result $Result
+}
+
+function Add-ProcessLog {
+    param($Result)
+
+    if ($script:LogFile) {
+        [System.IO.File]::AppendAllText($script:LogFile, $Result.Output, [System.Text.UTF8Encoding]::new($false))
     }
 }
 
@@ -1009,9 +1041,9 @@ function Invoke-LoggedProcess {
         return [pscustomobject]@{ ExitCode = 0; Stdout = ''; Stderr = ''; Output = '' }
     }
 
-    $result = Invoke-CapturedProcess -FilePath $FilePath -ArgumentList $ArgumentList -WorkingDirectory $WorkingDirectory -NoInput:$NoInput
+    $result = Invoke-CapturedProcess -FilePath $FilePath -ArgumentList $ArgumentList -WorkingDirectory $WorkingDirectory -NoInput:$NoInput -Show:(-not $Capture)
     if (-not $Capture) {
-        Write-ProcessResultOutput -Result $result
+        Add-ProcessLog -Result $result
     }
     return $result
 }
@@ -2085,9 +2117,8 @@ function Invoke-ModuleSkills {
     }
     $arguments += '--global'
 
-    # A question would stay hidden until the command ends. Without input, skills
-    # asks nothing and refuses updates with critical security findings, which
-    # --yes would install.
+    # Without input, skills asks nothing and refuses updates with critical security
+    # findings, which --yes would install.
     $result = Invoke-LoggedProcess -FilePath $filePath -ArgumentList $arguments @location -NoInput
     if ($result.ExitCode -ne 0) {
         Write-CommandError 'skills: update failed' -Result $result
