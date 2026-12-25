@@ -1509,6 +1509,24 @@ grep -q 'bun END (FAIL)' "$bun_fail_out"
 
 UPDATES_TEST_CASE
 
+run_test "bun updates itself only where its own installer put it" <<'UPDATES_TEST_CASE'
+own_bun_home="${tmp_dir}/home-own-bun"
+mkdir -p "${own_bun_home}/.bun/bin"
+# shellcheck disable=SC2016
+write_stub_to_dir "${own_bun_home}/.bun/bin" bun 'echo "bun $*" >>"$CALL_LOG"
+[ "$*" != "outdated -g" ] || { echo "error: missing package.json, nothing outdated" >&2; exit 1; }'
+run_own_bun() { PATH="${own_bun_home}/.bun/bin:${PATH}" "$SCRIPT" --only bun --no-emoji --no-color "$@" 2>&1; }
+: >"$CALL_LOG"
+HOME="$own_bun_home" run_own_bun >/dev/null
+grep -q '^bun upgrade$' "$CALL_LOG"
+# Bun cannot say whether it would update itself, so a check does not either.
+out="$(HOME="$own_bun_home" run_own_bun --check)"
+grep -q "^  bun       can't tell (bun cannot check for its own update)$" <<<"$out"
+out="$(run_own_bun --check)"
+grep -q '^  bun       up to date$' <<<"$out"
+
+UPDATES_TEST_CASE
+
 run_test "closing recap explains failures and skips and suggests a retry" <<'UPDATES_TEST_CASE'
 recap_skip=(--skip "brew,shell,repos,linux,winget,node,python,uv,mas,pipx,rustup,gh,claude,codex,opencode,cursor,pi,skills,mise,macos")
 recap_out="${tmp_dir}/recap.log"
@@ -3663,7 +3681,9 @@ check_stub rustup '"check") printf "stable-x - Update available : 1.99.0 (aaa 20
 check_stub mas '"outdated") printf " 497799835  Microsoft Outlook  (27.2     -> 27.3)\n" ;;'
 check_stub gh '"extension list") printf "gh stack\tgithub/gh-stack\tv0.1.1\n" ;;
 "extension upgrade --all --dry-run") echo "[     stack]: would have upgraded from v0.1.1 to v0.3.0" ;;'
-check_stub mise '"outdated --no-header") printf "jq  1  1.7  1.8.2 ~/.config/mise/config.toml\nnew  1  [MISSING]  2 x\n" ;;'
+check_stub mise '"outdated --no-header") printf "jq  1  1.7  1.8.2 ~/.config/mise/config.toml\nnew  1  [MISSING]  2 x\n" ;;
+"version --json") printf "{\n  \"version\": \"2026.11.0 linux-x64 (2026-11-03)\",\n  \"latest\": \"2026.12.16\"\n}\n" ;;
+doctor) echo "self_update_available: yes"; exit 1 ;;'
 check_stub claude '"never") ;;'
 check_stub softwareupdate '"-l") printf "* Label: macOS 27.3.1-26C91\n\tTitle: macOS 27.3.1, Version: 27.3.1, Size: 6277347KiB, Recommended: YES,\n" ;;'
 write_stub_to_dir "$check_bin" uname 'echo Darwin'
@@ -3695,11 +3715,12 @@ diff - <(grep -v '^Checking' <<<"$out") <<'EXPECTED'
   gh        1 outdated
               stack v0.1.1 -> v0.3.0
   claude    can't tell (claude has no command that only checks)
-  mise      1 outdated
+  mise      2 outdated
               jq 1.7 -> 1.8.2
+              mise 2026.11.0 -> 2026.12.16
   macos     1 outdated
               macOS 27.3.1 27.3.1
-==> CHECK packages=14 outdated=10 current=0 unknown=1 skip=0 fail=0
+==> CHECK packages=15 outdated=10 current=0 unknown=1 skip=0 fail=0
 EXPECTED
 
 # JSONL carries every package and one result per module.
@@ -3708,12 +3729,12 @@ run_check_cli --json --only "$check_modules" 2>/dev/null >"${tmp_dir}/check.json
 import json, sys
 events = [json.loads(line) for line in open(sys.argv[1])]
 outdated = [e for e in events if e["event"] == "outdated"]
-assert len(outdated) == 14, outdated
+assert len(outdated) == 15, outdated
 assert {k: outdated[1][k] for k in ("module", "package", "from", "to")} == {"module": "brew", "package": "python@3.13", "from": "3.13.2", "to": "3.13.3"}
 results = {e["module"]: (e["status"], e["count"]) for e in events if e["event"] == "check_result"}
 assert results["brew"] == ("outdated", 2) and results["claude"] == ("unknown", 0), results
 summary = events[-1]
-assert summary["event"] == "check_summary" and summary["packages"] == 14 and summary["unknown"] == 1, summary
+assert summary["event"] == "check_summary" and summary["packages"] == 15 and summary["unknown"] == 1, summary
 assert not any(e["event"].startswith("module_") for e in events)
 PYTHON
 
@@ -3746,6 +3767,16 @@ out="$(run_check_cli --only uv 2>&1)" || rc=$?
 grep -q '^  uv        failed (error: no network)$' <<<"$out"
 grep -q '^              ruff 0.1.0 -> 0.2.0$' <<<"$out"
 grep -q '^==> CHECK packages=1 outdated=0 current=0 unknown=0 skip=0 fail=1$' <<<"$out"
+
+# mise: a package manager updates its own copy, and a failed lookup is no answer.
+for case in '\"2026.12.16\"|no|up to date' '\"2026.11.0\"|yes|up to date' "null|yes|can't tell (could not find the newest version of mise)"; do
+	IFS='|' read -r latest available expected <<<"$case"
+	check_stub mise '"outdated --no-header") ;;
+"version --json") echo "{\"version\": \"2026.11.0 linux-x64\", \"latest\": '"$latest"'}" ;;
+doctor) echo "self_update_available: '"$available"'"; exit 1 ;;'
+	out="$(run_check_cli --only mise 2>&1)"
+	grep -Fxq "  mise      ${expected}" <<<"$out"
+done
 
 # npm-check-updates fails without a word when it finds VOLTA_HOME, and gh needs
 # a login. A run skips both, unless --only asks for them.

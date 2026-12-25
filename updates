@@ -4893,7 +4893,7 @@ check_bun() {
 	local raw=""
 	if ! query raw bun outdated -g; then
 		case "$COMMAND_STDERR" in
-		*'missing package.json'* | *MissingPackageJSON*) return 0 ;;
+		*'missing package.json'* | *MissingPackageJSON*) ;;
 		*) check_failed || return 1 ;;
 		esac
 	fi
@@ -4901,6 +4901,9 @@ check_bun() {
 	check_add "$(awk -F ' *[|] *' '
 		NF >= 6 && $2 != "Package" && $2 !~ /^-*$/ && $3 != $4 { sub(/ .*/, "", $2); print $2 "\t" $3 "\t" $4 }
 	' <<<"${raw//│/|}")"
+	bun_is_standalone_install || return 0
+	CHECK_NOTE="bun cannot check for its own update"
+	[ "${#CHECK_ROWS[@]}" -gt 0 ] || return 3
 }
 
 check_python() {
@@ -5031,6 +5034,22 @@ check_mise() {
 	query raw mise outdated --no-header || check_failed || return 1
 	# "jq 1 1.7 1.8.2 ~/.config/mise/config.toml": tool, requested, installed, newest
 	check_add "$(awk 'NF >= 4 && $3 !~ /^\[/ { print $1 "\t" $3 "\t" $4 }' <<<"$raw")"
+	local version="" latest=""
+	query raw mise version --json || :
+	# "version": "2026.11.0 linux-x64 (2026-11-03)", "latest": "2026.12.16", or
+	# null when mise could not find out
+	version="$(sed -n 's/.*"version": *"\([^" ]*\).*/\1/p' <<<"$raw")"
+	latest="$(sed -n 's/.*"latest": *"\([^"]*\)".*/\1/p' <<<"$raw")"
+	[ -z "$latest" ] || semver_lt "$version" "$latest" || return 0
+	# A run leaves a package manager's mise to that manager.
+	query raw mise doctor || :
+	[[ "$raw" != *"self_update_available: no"* ]] || return 0
+	if [ -n "$latest" ]; then
+		check_add "mise"$'\t'"$version"$'\t'"$latest"
+		return 0
+	fi
+	CHECK_NOTE="could not find the newest version of mise"
+	[ "${#CHECK_ROWS[@]}" -gt 0 ] || return 3
 }
 
 check_go() {
