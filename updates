@@ -279,8 +279,11 @@ json_timestamp() {
 	JSON_TIMESTAMP_SECONDS="$now"
 }
 
+# Call it in $(...): it switches to byte semantics.
 json_escape() {
 	local s="$1"
+	LC_ALL=C
+	case "$s" in *[$'\x80'-$'\xff']*) s="$(utf8_head_bytes "${#s}" "$s")" ;; esac
 	s="${s//\\/\\\\}"
 	s="${s//\"/\\\"}"
 	s="${s//$'\n'/\\n}"
