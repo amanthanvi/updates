@@ -685,10 +685,34 @@ function Write-SummaryEvent {
     }
 }
 
+# False only when no file on PATH can match this name. For such a name,
+# Get-Command would search every installed module, which takes 70-90 ms.
+function Test-FileOnPath {
+    param([string]$Name)
+
+    foreach ($directory in "$env:PATH".Split([System.IO.Path]::PathSeparator)) {
+        $directory = $directory.Trim().Trim('"')
+        if (-not $directory) { continue }
+        # Get-Command knows what entries such as ~\bin or . stand for.
+        if (-not [System.IO.Path]::IsPathFullyQualified($directory)) { return $true }
+        if (-not [System.IO.Directory]::Exists($directory)) { continue }
+        try {
+            # "name.*" also finds a file without an extension.
+            if ([System.IO.Directory]::GetFiles($directory, "$Name.*").Length -gt 0) { return $true }
+        }
+        catch {
+            # Cannot list this directory, so let Get-Command decide.
+            return $true
+        }
+    }
+    return $false
+}
+
 function Resolve-ApplicationCommand {
     param([string[]]$Candidates)
 
     foreach ($candidate in $Candidates) {
+        if (-not (Test-FileOnPath -Name $candidate)) { continue }
         $command = Get-Command $candidate -ErrorAction SilentlyContinue | Where-Object {
             $_.CommandType -in @('Application', 'ExternalScript')
         } | Select-Object -First 1
