@@ -77,7 +77,7 @@ elif name == 'ncu':
             pause()
         print('{"execution-probe":"2.0.0"}')
 elif name == 'npm':
-    if args[:1] == ['ls']:
+    if args[:1] in (['ls'], ['root']):
         pass
     elif '--dry-run' in args:
         if mode == 'preflight':
