@@ -828,7 +828,7 @@ Purpose: update AI coding CLIs that a package manager does not own.
 ### 11.2 Retries/timeouts
 
 - Self-update: no automatic retries, except that native Windows tries each release asset download up to three times, one second apart. Metadata checks are throttled with a 24-hour cache; explicit `--self-update` bypasses the cache.
-- Module commands: no retries. Modules run the underlying tool once; if it fails, the module fails.
+- Module commands: no retries, except in `node` (§8.6). Other modules run the underlying tool once; if it fails, the module fails.
 - No circuit breakers (modules are independent and run sequentially).
 
 ## 12) Observability
