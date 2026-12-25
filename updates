@@ -3304,7 +3304,7 @@ shell_git_is_repo() {
 
 shell_detect_omz_dir() {
 	if [ -n "${ZSH:-}" ] && [ -d "${ZSH}" ]; then
-		stdout_print "$ZSH"
+		stdout_print "${ZSH%"${ZSH##*[!/]}"}"
 		return 0
 	fi
 	local home_dir=""

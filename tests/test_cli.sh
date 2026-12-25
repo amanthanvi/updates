@@ -1465,6 +1465,10 @@ HOME="$shell_home" "$SCRIPT" --only shell --non-interactive --no-emoji >/dev/nul
 grep -q "^GIT_TERMINAL_PROMPT=0 git -C ${omz_dir} pull --ff-only$" "$CALL_LOG"
 grep -q "^GIT_TERMINAL_PROMPT=0 git -C ${omz_dir}/custom/plugins/zsh-autosuggestions pull --ff-only$" "$CALL_LOG"
 grep -q "^GIT_TERMINAL_PROMPT=0 git -C ${omz_dir}/custom/themes/powerlevel10k pull --ff-only$" "$CALL_LOG"
+# A trailing slash would leave the package without a name in the change list.
+: >"$CALL_LOG"
+HOME="$shell_home" ZSH="${omz_dir}/" "$SCRIPT" --only shell --non-interactive --no-emoji >/dev/null
+grep -q "^GIT_TERMINAL_PROMPT=0 git -C ${omz_dir} pull --ff-only$" "$CALL_LOG"
 
 UPDATES_TEST_CASE
 
