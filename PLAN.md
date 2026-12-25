@@ -8,6 +8,13 @@
 
 ---
 
+# Fix: helpers that outlive a killed run
+
+- [x] The `still running` helper and the one that copies a tool's output end when the run they belong to is gone, for example after `kill -9`.
+- [x] Tests: each helper is gone soon after its run is killed, while the tool it was following still runs.
+
+---
+
 # Fix: flags that beat config, and dry runs that say so
 
 - [x] `--mas-upgrade`, `--macos-updates`, and `--full` run `mas` and `macos` even when `SKIP_MODULES` lists them; the README sample no longer lists them.
