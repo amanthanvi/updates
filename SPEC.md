@@ -104,7 +104,7 @@ The CLI takes no positional arguments. Unknown options or unexpected arguments *
 
 ### 3.3 Options
 
-Native Windows has no `brew`, `mas`, or `macos` module, so `--brew-mode`, `--[no-]brew-cleanup`, `--[no-]mas-upgrade`, and `--[no-]macos-updates` are unknown options there (exit `2`). It ignores the config keys for them.
+Native Windows has no `brew`, `mas`, or `macos` module, so `--brew-mode`, `--[no-]brew-cleanup`, `--[no-]mas-upgrade`, and `--[no-]macos-updates` are unknown options there (exit `2`). The config keys for them have no effect, although an invalid `MAS_UPGRADE` or `MACOS_UPDATES` still causes a warning.
 
 Information:
 
@@ -325,7 +325,7 @@ Output is intended to be stable and easy to grep.
 - Warnings and errors go to **stderr** and are prefixed:
   - `WARN: ...`
   - `ERROR: ...`
-- `--log-level warn` suppresses normal output but **MUST NOT** suppress `WARN:`/`ERROR:` messages. `--log-level error` also hides `WARN:` messages.
+- `--log-level warn` suppresses normal output but **MUST NOT** suppress `WARN:`/`ERROR:` messages. `--log-level error` also hides `WARN:` messages, except those about `~/.updatesrc`, which is read before the flags.
 - Emoji is enabled by default; `--no-emoji` removes emoji.
 - ANSI colors are enabled automatically when output is a TTY; set `NO_COLOR=1` or pass `--no-color` to disable. When `--log-file` is used, colors are disabled in the log file. Human progress and boundary lines are colored only when their own stream (stdout, or stderr under `--json`) is a TTY. On Unix, state-changing command lines are bold and internal check lines are dim.
 
@@ -833,7 +833,7 @@ Purpose: update AI coding CLIs that a package manager does not own.
 - **Metrics:** JSONL events include per-module timing (`seconds` field) and overall `total_seconds`.
 - **Alerts:** Not applicable (CLI tool, not a service). Users can parse JSONL `summary` events for CI alerting.
 - **Debugging:**
-  - `--log-level debug` prints the commands that update something before they run, prefixed with `+`, except self-update's own and non-guarded Bash pip upgrades, which show as `python: installing <package>`. Read-only queries may be missing.
+  - `--log-level debug` prints the commands that update something before they run, prefixed with `+`. It does not print the commands of self-update, and shows non-guarded Bash pip upgrades as `python: installing <package>`. Read-only queries may be missing.
   - `--json` provides structured events for programmatic analysis.
   - Self-update logs detailed skip reasons at debug level.
 
