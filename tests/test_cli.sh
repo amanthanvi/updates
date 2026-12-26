@@ -632,7 +632,7 @@ if echo "$out" | grep -q 'Homebrew'; then
 	echo "Expected module info logs to be suppressed at --log-level warn" >&2
 	exit 1
 fi
-if grep -q 'Defaulting to brew formula upgrades only on macOS' "$warn_stderr"; then
+if grep -q 'Defaulting to brew formula upgrades only' "$warn_stderr"; then
 	echo "Expected brew default reminder to be info-level, not warn-level" >&2
 	exit 1
 fi
@@ -743,8 +743,8 @@ if echo "$json_out" | grep -q '^==>'; then
 	exit 1
 fi
 grep -q '^==> brew START$' "$json_stderr"
-grep -q '^Defaulting to brew formula upgrades only on macOS\. Enable casks with --brew-mode casks (or --full)\.$' "$json_stderr"
-if grep -q '^WARN: Defaulting to brew formula upgrades only on macOS' "$json_stderr"; then
+grep -q '^Defaulting to brew formula upgrades only\. Enable casks with --brew-mode casks (or --full)\.$' "$json_stderr"
+if grep -q '^WARN: Defaulting to brew formula upgrades only' "$json_stderr"; then
 	echo "Expected brew default reminder to be logged without WARN prefix" >&2
 	exit 1
 fi
@@ -855,6 +855,25 @@ if echo "$out" | grep -q '^==> macos START$'; then
 	echo "Expected macos module to be disabled by default" >&2
 	exit 1
 fi
+
+UPDATES_TEST_CASE
+
+run_test "Linux upgrades Homebrew formulae only by default" <<'UPDATES_TEST_CASE'
+brew_linux_bin="${tmp_dir}/brew-linux-bin"
+mkdir -p "$brew_linux_bin"
+write_stub_to_dir "$brew_linux_bin" uname 'echo Linux'
+# shellcheck disable=SC2016
+write_stub_to_dir "$brew_linux_bin" brew 'echo "brew $*" >>"$CALL_LOG"'
+for args in '' '--brew-mode casks' '--check'; do
+	: >"$CALL_LOG"
+	# shellcheck disable=SC2086
+	PATH="${brew_linux_bin}:${BASE_PATH}" "$SCRIPT" --only brew $args --no-emoji --no-color >/dev/null 2>&1
+	case "$args" in
+	'') grep -q '^brew upgrade --formula$' "$CALL_LOG" ;;
+	--check) grep -q '^brew outdated --verbose --formula$' "$CALL_LOG" ;;
+	*) grep -q '^brew upgrade$' "$CALL_LOG" ;;
+	esac
+done
 
 UPDATES_TEST_CASE
 
@@ -1489,6 +1508,10 @@ HOME="$shell_home" "$SCRIPT" --only shell --non-interactive --no-emoji >/dev/nul
 grep -q "^GIT_TERMINAL_PROMPT=0 git -C ${omz_dir} pull --ff-only$" "$CALL_LOG"
 grep -q "^GIT_TERMINAL_PROMPT=0 git -C ${omz_dir}/custom/plugins/zsh-autosuggestions pull --ff-only$" "$CALL_LOG"
 grep -q "^GIT_TERMINAL_PROMPT=0 git -C ${omz_dir}/custom/themes/powerlevel10k pull --ff-only$" "$CALL_LOG"
+# A trailing slash would leave the package without a name in the change list.
+: >"$CALL_LOG"
+HOME="$shell_home" ZSH="${omz_dir}/" "$SCRIPT" --only shell --non-interactive --no-emoji >/dev/null
+grep -q "^GIT_TERMINAL_PROMPT=0 git -C ${omz_dir} pull --ff-only$" "$CALL_LOG"
 
 UPDATES_TEST_CASE
 
@@ -1879,6 +1902,16 @@ out="$(run_ai A=1)"
 grep -q '^Skipping codex: installed by npm, which updates it\.$' <<<"$out"
 grep -q '^Skipping opencode: installed by Homebrew, which updates it\.$' <<<"$out"
 [ "$(grep -v -- ' --version$' "$CALL_LOG")" = "cursor-agent update" ]
+# Homebrew leaves casks alone unless the run upgrades them.
+mkdir -p "${ai_dir}/Caskroom/codex"
+mv "${ai_dir}/lib/node_modules/codex/codex" "${ai_dir}/Caskroom/codex/codex"
+ln -sf "${ai_dir}/Caskroom/codex/codex" "${ai_dir}/bin/codex"
+cask_note='installed as a Homebrew cask; upgrade casks with --brew-mode casks or --full'
+grep -q "^Skipping codex: ${cask_note}\.$" <<<"$(run_ai A=1)"
+out="$(PATH="${ai_dir}/bin:${PATH}" "$SCRIPT" --only codex --check --no-color 2>&1)"
+grep -q "^  codex     skipped (${cask_note})$" <<<"$out"
+out="$(PATH="${ai_dir}/bin:${PATH}" "$SCRIPT" --only codex --brew-mode casks --no-emoji --no-color 2>&1)"
+grep -q '^Skipping codex: installed by Homebrew, which updates it\.$' <<<"$out"
 
 UPDATES_TEST_CASE
 
@@ -3121,6 +3154,18 @@ write_stub sudo 'echo "sudo $*" >>"$CALL_LOG"; if [ "${1:-}" = "-n" ]; then shif
 out="$(PATH="$LINUX_PM_PATH" "$SCRIPT" --only linux --non-interactive --dry-run --no-emoji --no-color)"
 echo "$out" | grep -q 'DRY RUN:.*dnf upgrade'
 
+# Without root or sudo, a default run skips the module and --only fails it.
+no_sudo_bin="${tmp_dir}/no-sudo-bin"
+mkdir -p "$no_sudo_bin"
+write_stub_to_dir "$no_sudo_bin" id 'echo 1000'
+rm -f "${stub_bin}/sudo" "${LINUX_PM_PATH#*:}/sudo"
+out="$(PATH="${no_sudo_bin}:${LINUX_PM_PATH}" "$SCRIPT" --dry-run --skip "brew,shell,repos,winget,node,bun,python,uv,mas,pipx,rustup,gh,claude,codex,opencode,cursor,pi,skills,mise,go,macos" --no-emoji --no-color 2>&1)"
+grep -q '^Skipping linux: requires root or sudo\.$' <<<"$out"
+if PATH="${no_sudo_bin}:${LINUX_PM_PATH}" "$SCRIPT" --dry-run --only linux --no-emoji --no-color >/dev/null 2>&1; then
+	echo "Expected --only linux to fail without root or sudo" >&2
+	exit 1
+fi
+
 UPDATES_TEST_CASE
 
 run_test "Linux pacman module (non-interactive dry-run)" <<'UPDATES_TEST_CASE'
@@ -3962,6 +4007,62 @@ grep -q '^              bash 5.2.15-2+b2 -> 5.2.15-2+b13$' <<<"$out"
 
 UPDATES_TEST_CASE
 
+run_test "--check lists what dnf, yum, and zypper report" <<'UPDATES_TEST_CASE'
+ensure_linux_pm_path
+pm_bin="${tmp_dir}/pm-bin"
+mkdir -p "$pm_bin"
+write_stub_to_dir "$pm_bin" uname 'echo Linux'
+write_stub_to_dir "$pm_bin" rpm 'printf "short.noarch\t1-1\nold.x86_64\t1.0-1\n"'
+# check_pm <expected exit status>: compare the lines on stdin with the output.
+check_pm() {
+	local rc=0
+	PATH="${pm_bin}:${LINUX_PM_PATH#*:}" "$SCRIPT" --only linux --check --no-color >"${pm_bin}.out" 2>&1 || rc=$?
+	[ "$rc" -eq "$1" ]
+	diff - <(grep -v -e '^Checking' -e '^==>' "${pm_bin}.out")
+}
+# A long value moves the rest of its row to indented lines. dnf 5 has a heading
+# for upgrades, and packages that replace others can be the only ones.
+write_stub_to_dir "$pm_bin" dnf 'cat <<ROWS
+Upgrades
+a-package-with-a-very-long-name.x86_64
+                         1:1.2.3-1.el7
+                                              updates
+short.noarch             2-1                  updates
+
+Obsoleting Packages
+new.x86_64               2.0-1                updates
+    old.x86_64           1.0-1                @System
+short.noarch             2-1                  updates
+    short-old.noarch     1-1                  @System
+ROWS
+exit 100'
+check_pm 3 <<'EXPECTED'
+  linux     3 outdated
+              a-package-with-a-very-long-name.x86_64 1:1.2.3-1.el7
+              short.noarch 1-1 -> 2-1
+              new.x86_64 2.0-1
+EXPECTED
+write_stub_to_dir "$pm_bin" dnf 'exit 100'
+check_pm 1 <<<'  linux     failed (could not parse the dnf output)'
+write_stub_to_dir "$pm_bin" dnf ':'
+check_pm 0 <<<'  linux     up to date'
+rm "${pm_bin}/dnf"
+
+# zypper refreshes only as root. It exits 106 when it skipped a repository.
+# shellcheck disable=SC2016
+write_stub_to_dir "$pm_bin" zypper '[ -z "${ZYPPER_ROW:-}" ] || echo "v | Main | curl | 8.0-1 | 8.1-1 | x86_64"
+[ "$ZYPPER_RC" -eq 0 ] || echo "Some of the repositories have not been refreshed because of an error." >&2
+exit "$ZYPPER_RC"'
+ZYPPER_RC=0 check_pm 0 <<<'  linux     up to date (as of the last zypper refresh)'
+ZYPPER_RC=106 ZYPPER_ROW=1 check_pm 3 <<'EXPECTED'
+  linux     1 outdated (as of the last zypper refresh; zypper skipped repositories it could not use)
+              curl 8.0-1 -> 8.1-1
+EXPECTED
+ZYPPER_RC=106 check_pm 0 <<<"  linux     can't tell (as of the last zypper refresh; zypper skipped repositories it could not use)"
+ZYPPER_RC=4 check_pm 1 <<<'  linux     failed (Some of the repositories have not been refreshed because of an error.)'
+
+UPDATES_TEST_CASE
+
 run_test "--check fetches repos and counts what a pull would bring" <<'UPDATES_TEST_CASE'
 check_repo_root="${tmp_dir}/check-repos"
 check_repo_home="${tmp_dir}/home-check-repos"
@@ -4012,8 +4113,16 @@ out="$(run_check_repos --check)" || rc=$?
 grep -q '^  repos     failed (aman-apart-setup: local and upstream histories have diverged; reconcile manually; aman-key-setup: Permission denied (publickey).)$' <<<"$out"
 grep -Eq '^              aman-behind-setup [0-9a-f]+ -> [0-9a-f]+$' <<<"$out"
 grep -q '^ssh -o BatchMode=yes ' "$CALL_LOG"
+# When git cannot read a repo at all, both give its reason.
+rm -rf "${check_repo_home}/GitRepos/"aman-{apart,key}-setup
+printf '%064d' 0 >"${check_repo_home}/GitRepos/aman-behind-setup/.git/index"
+unreadable='aman-behind-setup: failed to inspect worktree state: error: bad signature 0x30303030'
+out="$(run_check_repos --check)" && exit 1
+grep -q "^  repos     failed (${unreadable})$" <<<"$out"
+out="$(run_check_repos)" && exit 1
+grep -q "^ERROR: git: .*/${unreadable}$" <<<"$out"
 # When no repo can be pulled, a run skips the module, and so does a check.
-rm -rf "${check_repo_home}/GitRepos/"aman-{apart,key,behind}-setup
+rm -rf "${check_repo_home}/GitRepos/aman-behind-setup"
 out="$(run_check_repos --check)"
 grep -q '^  repos     skipped (Git repo not eligible)$' <<<"$out"
 
