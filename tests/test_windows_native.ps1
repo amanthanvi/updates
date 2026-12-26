@@ -825,6 +825,8 @@ if (Should-RunTest 'native payload falls back from incapable ncu to engine-aware
                 'echo incapable ncu query should not run 1>&2',
                 'exit /b 1'
             )
+            # npm writes this next to ncu.cmd; it cannot be started as a process.
+            Write-Utf8NoBom -Path (Join-Path $stubDir 'ncu.ps1') -Content 'exit 1'
             Write-CmdStub -Path (Join-Path $stubDir 'npx.cmd') -Lines @(
                 'echo npx %*>>"%NODE_MARKER%"',
                 'echo {"example-cli":"2.0.0"}'
@@ -865,10 +867,12 @@ if (Should-RunTest 'native payload isolates npm packages and does not retry EBAD
             $stubDir = Join-Path $installRoot 'stub-bin'
             $null = New-Item -ItemType Directory -Path $stubDir -Force
             Write-CmdStub -Path (Join-Path $stubDir 'npx.cmd') -Lines @(
-                'echo {"npm":"12.0.1","example-cli":"2.0.0"}'
+                'echo {"npm":"12.0.1","example-cli":"2.0.0","linked":"9.0.0"}'
             )
             Write-CmdStub -Path (Join-Path $stubDir 'npm.cmd') -Lines @(
                 'echo npm %*>>"%NODE_MARKER%"',
+                'echo %* | "%SystemRoot%\System32\findstr.exe" /C:"--link" >nul',
+                'if not errorlevel 1 (echo C:\npm\node_modules\linked:linked@1.0.0:C:\src\linked& exit /b 0)',
                 'echo %* | "%SystemRoot%\System32\findstr.exe" /C:"--dry-run" >nul',
                 'if not errorlevel 1 exit /b 0',
                 'echo %* | "%SystemRoot%\System32\findstr.exe" /C:"npm@12.0.1" >nul',
@@ -898,6 +902,7 @@ if (Should-RunTest 'native payload isolates npm packages and does not retry EBAD
             $marker = Get-Content -LiteralPath $markerPath -Raw
             Assert-Match -Text $marker -Pattern '(?im)^npm install -g -- npm@12\.0\.1\r?$' -Message 'incompatible package should be attempted once'
             Assert-Match -Text $marker -Pattern '(?im)^npm install -g -- example-cli@2\.0\.0\r?$' -Message 'later compatible package should still be attempted'
+            Assert-NotMatch -Text $marker -Pattern '(?im)^npm install .*linked@' -Message 'a package that npm link ties to a checkout should be left alone'
             Assert-Equal -Expected 1 -Actual ([regex]::Matches($marker, '(?im)^npm install -g -- npm@12\.0\.1\r?$').Count) -Message 'EBADENGINE must not retry'
             Assert-Match -Text $result.Output -Pattern 'npm@12\.0\.1 is incompatible with the active Node runtime' -Message 'engine failure should be actionable'
         }
@@ -1220,7 +1225,8 @@ if (Should-RunTest 'native payload uses --user for externally managed Python env
             Write-CmdStub -Path (Join-Path $stubDir 'py.cmd') -Lines @(
                 'if "%~1"=="-3" shift',
                 'if "%~1"=="-c" (echo 1 & exit /b 0)',
-                'if "%~1"=="-m" if "%~2"=="pip" if "%~3"=="--version" echo pip 25.0 from py-stub'
+                'if "%~1"=="-m" if "%~2"=="pip" if "%~3"=="--version" echo pip 25.0 from py-stub',
+                'if "%~1"=="-m" if "%~3"=="install" if "%~4"=="--help" echo --break-system-packages'
             )
 
             $result = Invoke-Bootstrap -InstallRoot $installRoot -ArgumentList @(
@@ -1238,10 +1244,7 @@ if (Should-RunTest 'native payload uses --user for externally managed Python env
             Assert-Equal -Expected 0 -Actual $result.ExitCode -Message 'externally managed Python dry-run should still succeed'
             Assert-Match -Text $result.Output -Pattern '(?i)externally-managed environment detected; upgrading user-site packages\.' -Message 'PEP 668 detection should be explicit'
             Assert-Match -Text $result.Output -Pattern '(?i)DRY RUN: .*py(\.cmd)? -3 -m pip --disable-pip-version-check list --outdated --format=json --exclude-editable --user' -Message 'externally managed Python should query user-site packages'
-            Assert-Match -Text $result.Output -Pattern '(?i)DRY RUN: .*py(\.cmd)? -3 -m pip --disable-pip-version-check install -U --user <package>' -Message 'externally managed Python should install into the user site'
-            if ($result.Output -match '--break-system-packages') {
-                throw 'externally managed Python dry-run should not add --break-system-packages without --pip-force'
-            }
+            Assert-Match -Text $result.Output -Pattern '(?i)DRY RUN: .*py(\.cmd)? -3 -m pip --disable-pip-version-check install -U --user --break-system-packages <package>' -Message 'externally managed Python should install into the user site, which pip refuses without the second flag'
         }
     }
 }
@@ -1302,6 +1305,8 @@ if (Should-RunTest 'native payload treats empty Bun globals as up to date') {
                 'echo %BUN_STUB_ERROR% 1>&2',
                 'exit /b 1'
             )
+            # npm writes this next to bun.cmd; it cannot be started as a process.
+            Write-Utf8NoBom -Path (Join-Path $stubDir 'bun.ps1') -Content 'exit 1'
             $environment = @{
                 PATH           = $stubDir
                 HOME           = $installRoot
@@ -1318,6 +1323,24 @@ if (Should-RunTest 'native payload treats empty Bun globals as up to date') {
             $result = Invoke-Bootstrap -InstallRoot $installRoot -ArgumentList @('--no-self-update', '--only', 'bun', '--no-color', '--no-emoji') -Environment $environment
             Assert-Equal -Expected 1 -Actual $result.ExitCode -Message 'other bun update errors should still fail'
             Assert-Match -Text $result.Stderr -Pattern '(?m)^ERROR: bun: global upgrade failed\r?$' -Message 'other bun update errors should be explicit, on stderr'
+        }
+    }
+}
+
+if (Should-RunTest 'native Bun module knows the folder in BUN_INSTALL') {
+    Invoke-TestCase 'native Bun module knows the folder in BUN_INSTALL' {
+        $savedBunInstall = $env:BUN_INSTALL
+        try {
+            & {
+                . (Resolve-RepoWindowsPayloadSource -RepoRoot $repoRoot)
+                $env:BUN_INSTALL = 'D:\tools\bun'
+                foreach ($path in @('D:\Tools\bun\bin\bun.exe', "$(Get-HomeDir)\.bun\bin\bun.exe")) {
+                    Assert-True -Condition (Test-BunStandaloneInstall -BunPath $path) -Message "Bun's installer owns $path"
+                }
+                Assert-True -Condition (-not (Test-BunStandaloneInstall -BunPath 'D:\other\bin\bun.exe')) -Message 'a Bun elsewhere is not standalone'
+            }
+        } finally {
+            $env:BUN_INSTALL = $savedBunInstall
         }
     }
 }
@@ -2598,7 +2621,7 @@ if (Should-RunTest 'native payload runs Skills update module') {
             Assert-Equal -Expected 0 -Actual $result.ExitCode -Message "Skills module should succeed`n$($result.Output)"
             $calls = Get-Content -LiteralPath $log -Raw
             Assert-Match -Text $calls -Pattern '(?m)^skills:update --global\s*$' -Message 'Skills module should update only global skills by default'
-            Assert-Equal -Expected $projectDir -Actual (Get-Content -LiteralPath $cwdLog -Raw).Trim() -Message 'Skills should run from the caller project, not the updates installation'
+            Assert-Equal -Expected $installRoot -Actual (Get-Content -LiteralPath $cwdLog -Raw).Trim() -Message 'Skills should run outside the caller project unless it updates that project'
 
             $emptyPath = Join-Path $installRoot 'empty-skills-path'
             $null = New-Item -ItemType Directory -Path $emptyPath -Force
@@ -2626,6 +2649,42 @@ if (Should-RunTest 'native payload runs Skills update module') {
             Assert-Match -Text $npxCalls -Pattern '(?m)^npx:--yes skills update --project --global\s*$' -Message 'npx fallback should update both scopes, and never approve flagged updates with --yes'
             Assert-Match -Text $npxCalls -Pattern '(?m)^input:none\s*$' -Message 'skills should get no input, because its questions would stay hidden'
             Assert-Equal -Expected $projectDir -Actual (Get-Content -LiteralPath $cwdLog -Raw).Trim() -Message 'npx skills should retain the caller project directory'
+        }
+    }
+}
+
+if (Should-RunTest 'native Skills module uses the current folder only for its project') {
+    Invoke-TestCase 'native Skills module uses the current folder only for its project' {
+        # PowerShell puts its provider in front of the path of a network folder.
+        Push-Location ('Microsoft.PowerShell.Core\FileSystem::{0}' -f $repoRoot)
+        try {
+            & {
+                . (Resolve-RepoWindowsPayloadSource -RepoRoot $repoRoot)
+                function Resolve-ApplicationCommand { return $script:SkillsCommand }
+                function Write-WarnLine { param([string]$Message) $script:SkillsWarning = $Message }
+                function Invoke-LoggedProcess {
+                    param([string]$FilePath, [string[]]$ArgumentList, [string]$WorkingDirectory = 'install folder', [switch]$NoInput)
+                    $script:SkillsRun = '{0} in {1}' -f ($ArgumentList -join ' '), $WorkingDirectory
+                    return [pscustomobject]@{ ExitCode = 0; Stdout = ''; Stderr = ''; Output = '' }
+                }
+                $script:SkillsCommand = 'skills.cmd'
+                $script:SkillsWarning = ''
+                Assert-Equal -Expected 0 -Actual (Invoke-ModuleSkills) -Message 'the Skills module should succeed'
+                Assert-Equal -Expected 'update --global in install folder' -Actual $script:SkillsRun -Message 'npx would run a copy of skills that the current folder brings along'
+                $script:SkillsProject = $true
+                Assert-Equal -Expected 0 -Actual (Invoke-ModuleSkills) -Message 'the Skills module should succeed for a project'
+                Assert-Equal -Expected "update --project --global in $repoRoot" -Actual $script:SkillsRun -Message 'skills should get a path that a process can start in'
+
+                function Get-Location { return [pscustomobject]@{ ProviderPath = '\\server\share' } }
+                Assert-Equal -Expected 0 -Actual (Invoke-ModuleSkills) -Message 'the Skills module should succeed in a network folder'
+                Assert-Equal -Expected 'update --global in install folder' -Actual $script:SkillsRun -Message 'cmd.exe would look for the project in the Windows folder'
+                Assert-Match -Text $script:SkillsWarning -Pattern 'network folder' -Message 'the project that is left out should be mentioned'
+                $script:SkillsCommand = 'skills.exe'
+                $null = Invoke-ModuleSkills
+                Assert-Equal -Expected 'update --project --global in \\server\share' -Actual $script:SkillsRun -Message 'a program that is not a batch file can start in a network folder'
+            }
+        } finally {
+            Pop-Location
         }
     }
 }
@@ -2832,7 +2891,7 @@ if (Should-RunTest 'native modules continue after one part fails') {
                 param([string]$FilePath, [string[]]$ArgumentList = @(), [string]$WorkingDirectory, [switch]$Capture)
                 $command = (@($FilePath) + $ArgumentList) -join ' '
                 $script:Calls.Add($command)
-                $stdout = if ($command -match 'list --outdated') { '[{"name":"one","version":"1","latest_version":"2"},{"name":"two","version":"1","latest_version":"2"}]' } elseif ($command -match 'list --editable') { '[{"name":"mylib","version":"1.0.dev1+g1a2b"}]' } elseif ($command -match 'list --exclude-editable') { '[{"name":"one","version":"1"},{"name":"torch","version":"2.9.1.post1+cu130"},{"name":"beta","version":"2.0rc1"},{"name":"old","version":"1.1build1"}]' } else { '' }
+                $stdout = if ($command -match 'list --outdated') { '[{"name":"one","version":"1","latest_version":"2"},{"name":"two","version":"1","latest_version":"2"}]' } elseif ($command -match 'list --user') { '[{"name":"one","version":"1"},{"name":"two","version":"1"}]' } elseif ($command -match 'list --editable') { '[{"name":"mylib","version":"1.0.dev1+g1a2b"}]' } elseif ($command -match 'list --exclude-editable') { '[{"name":"one","version":"1"},{"name":"torch","version":"2.9.1.post1+cu130"},{"name":"beta","version":"2.0rc1"},{"name":"old","version":"1.1build1"}]' } else { '' }
                 if ($command -match ' -c (\S+) ') { $script:Constraints = (Get-Content -LiteralPath $Matches[1]) -join ' ' }
                 return [pscustomobject]@{ ExitCode = (& $script:Reply $command); Stdout = $stdout; Stderr = ''; Output = $script:ReplyText }
             }
@@ -2868,11 +2927,53 @@ if (Should-RunTest 'native modules continue after one part fails') {
             $null = $script:Calls[-1] -match ' -c (\S+) '
             Assert-Equal -Expected $false -Actual (Test-Path -LiteralPath $Matches[1]) -Message 'the constraints file should be removed'
 
+            function Test-ExternallyManagedPython { return $true }
+            $script:Reply = { param($Command) 0 }
+            Assert-Equal -Expected 0 -Actual (Invoke-ModulePython) -Message 'user-site upgrades should succeed'
+            Assert-Equal -Expected 'mylib==1.0.dev1+g1a2b one>=1 torch===2.9.1.post1+cu130 beta===2.0rc1 old===1.1build1' -Actual $script:Constraints -Message 'packages outside the user site should be held at their version'
+            function Test-ExternallyManagedPython { return $false }
+
+            function Write-ProcessResultOutput { param($Result) $script:Shown = $Result.Output }
+            $script:Shown = ''
+            $script:ReplyText = 'ERROR: broken metadata'
+            $script:Reply = { param($Command) if ($Command -match 'list --editable') { 2 } else { 0 } }
+            Assert-Equal -Expected 1 -Actual (Invoke-ModulePython) -Message 'a failed list of editable installs should fail the module'
+            Assert-Equal -Expected 'ERROR: broken metadata' -Actual $script:Shown -Message 'the error from pip should be shown'
+
             $script:Calls.Clear()
             $script:ClaudeChannel = 'stable'
             $script:Reply = { param($Command) 0 }
             Assert-Equal -Expected 0 -Actual (Invoke-ModuleClaude) -Message 'claude should succeed'
             Assert-Equal -Expected 'claude install stable' -Actual ($script:Calls -join '|') -Message 'CLAUDE_CHANNEL should choose the channel'
+
+            function Invoke-LoggedProcess { return [pscustomobject]@{ ExitCode = 0; Stdout = '[]'; Stderr = ''; Output = '' } }
+            function Invoke-CapturedProcess {
+                param([string]$FilePath, [string[]]$ArgumentList, [switch]$NoInput)
+                if ($ArgumentList -contains 'index') {
+                    $script:IndexQuery = '{0} (stdin closed: {1})' -f ($ArgumentList -join ' '), $NoInput
+                    return [pscustomobject]@{ ExitCode = $script:IndexExitCode; Stdout = "  Could not fetch URL https://pypi.org/simple/pip/: connection error: no route - skipping`n"; Stderr = ''; Output = '' }
+                }
+                return [pscustomobject]@{ ExitCode = 0; Stdout = ''; Stderr = ''; Output = '' }
+            }
+            $script:IndexExitCode = 1
+            Assert-Equal -Expected 1 -Actual (Invoke-ModulePython) -Message 'an unreachable package index should fail the module'
+            Assert-Equal -Expected 'python: pip could not read its package index: connection error: no route' -Actual $script:ModuleLastError -Message 'the reason should be shown'
+            Assert-Equal -Expected '-m pip --disable-pip-version-check index versions pip -vv --no-input (stdin closed: True)' -Actual $script:IndexQuery -Message '-n should keep the index query from using a login that pip list did not'
+            $script:NonInteractive = $false
+            Assert-Equal -Expected 1 -Actual (Invoke-ModulePython) -Message 'an unreachable package index should fail the module without -n too'
+            Assert-Equal -Expected '-m pip --disable-pip-version-check index versions pip -vv (stdin closed: True)' -Actual $script:IndexQuery -Message 'without -n the index query should use a login from keyring, but never wait for one'
+            # Another index has pip, but the list may lack packages from this one.
+            $script:IndexExitCode = 0
+            function Write-WarnLine { param([string]$Message) $script:IndexWarning = $Message }
+            Assert-Equal -Expected 0 -Actual (Invoke-ModulePython) -Message 'one unreachable index of several should not fail the module'
+            Assert-Equal -Expected 'python: pip could not read one of its package indexes: connection error: no route' -Actual $script:IndexWarning -Message 'an index that was left out should be mentioned'
+            $script:IndexWarning = ''
+            function Invoke-LoggedProcess {
+                param([string]$FilePath, [string[]]$ArgumentList, [switch]$Capture)
+                return [pscustomobject]@{ ExitCode = 0; Stdout = $(if ($ArgumentList -contains '--outdated') { '[{"name":"one","version":"1","latest_version":"2"}]' } else { '[]' }); Stderr = ''; Output = '' }
+            }
+            Assert-Equal -Expected 0 -Actual (Invoke-ModulePython) -Message 'the updates from the other index should be installed'
+            Assert-Match -Text $script:IndexWarning -Pattern 'one of its package indexes' -Message 'an index that was left out should be mentioned next to updates too'
         }
     }
 }
@@ -2885,8 +2986,8 @@ if (Should-RunTest 'native go module detects and updates installed binaries') {
             $script:Calls = New-Object System.Collections.Generic.List[string]
             $script:Latest = "example.com/tools v1.10.0`r`nexample.com/current v2.0.0`r`nexample.com/tagged v0.2.0`r`nexample.com/ahead v2.9.0`r`nexample.com/major/v2 v2.0.0`r`n"
             function New-GoInfo {
-                param([string]$File, [string]$Package, [string]$Module, [string]$Version, [string]$Sum, [string]$Extra = '')
-                return ("{0}: go1.25.7`r`n`tpath`t{1}`r`n`tmod`t{2}`t{3}`t{4}`r`n`tbuild`t-compiler=gc`r`n{5}" -f $File, $Package, $Module, $Version, $Sum, $Extra)
+                param([string]$File, [string]$Package, [string]$Module, [string]$Version, [string]$Sum, [string]$Extra = '', [string]$Go = 'go1.25.7')
+                return ("{0}: {6}`r`n`tpath`t{1}`r`n`tmod`t{2}`t{3}`t{4}`r`n`tbuild`t-compiler=gc`r`n{5}" -f $File, $Package, $Module, $Version, $Sum, $Extra, $Go)
             }
             function Resolve-ApplicationCommand { return 'go' }
             function Test-Path { return $true }
@@ -2896,7 +2997,7 @@ if (Should-RunTest 'native go module detects and updates installed binaries') {
                     'env' { if ($ArgumentList[1] -eq 'GOPATH') { 'C:\go' } else { '' } }
                     'version' {
                         (New-GoInfo 'C:\go\bin\old.exe' 'example.com/tools/old' 'example.com/tools' 'v1.9.0' 'h1:x=') +
-                        (New-GoInfo 'C:\go\bin\current.exe' 'example.com/current' 'example.com/current' 'v2.0.0' 'h1:x=') +
+                        (New-GoInfo 'C:\go\bin\current.exe' 'example.com/current' 'example.com/current' 'v2.0.0' 'h1:x=' -Go 'go1.25.7 X:nodwarf5') +
                         (New-GoInfo 'C:\go\bin\tagged.exe' 'example.com/tagged' 'example.com/tagged' 'v0.1.0' 'h1:x=' "`tbuild`t-tags=extended,fast`r`n") +
                         (New-GoInfo 'C:\go\bin\local.exe' 'example.com/local' 'example.com/local' 'v1.0.0' '') +
                         (New-GoInfo 'C:\go\bin\devel.exe' 'example.com/devel' 'example.com/devel' '(devel)' '') +
@@ -2904,7 +3005,8 @@ if (Should-RunTest 'native go module detects and updates installed binaries') {
                         (New-GoInfo 'C:\go\bin\ahead.exe' 'example.com/ahead' 'example.com/ahead' 'v3.0.0' 'h1:x=') +
                         (New-GoInfo 'C:\go\bin\major.exe' 'example.com/major/v2' 'example.com/major/v2' 'v2.0.0' 'h1:x=')
                     }
-                    'list' { $script:Latest }
+                    # After a failed lookup, go list -e puts the query into .Version.
+                    'list' { if ($ArgumentList -contains '{{.Path}} {{if not .Error}}{{.Version}}{{end}}') { $script:Latest } else { $script:Latest -replace ' (?=\r)', ' latest' } }
                 }
                 return [pscustomobject]@{ ExitCode = 0; Stdout = [string]$stdout; Stderr = ''; Output = '' }
             }
@@ -2927,8 +3029,11 @@ if (Should-RunTest 'native go module detects and updates installed binaries') {
             Assert-Equal -Expected 'old current tagged ahead major' -Actual ((Get-ModuleInventory -ModuleName 'go').Keys -join ' ') -Message 'binaries are listed by file name'
             $script:LogLevelNum = 0
 
-            $script:Latest = $script:Latest.Replace('example.com/ahead v2.9.0', 'example.com/ahead ')
+            $script:Latest = $script:Latest.Replace('example.com/ahead v2.9.0', 'example.com/ahead ').Replace('example.com/major/v2 v2.0.0', 'example.com/major/v2 v2.1.0')
             Assert-Equal -Expected 1 -Actual (Invoke-ModuleGo) -Message 'an unknown newest version should be an error'
+            Assert-Equal -Expected 1 -Actual (Invoke-ModuleCheck -ModuleName 'go') -Message 'an unknown newest version should fail the check'
+            Assert-Equal -Expected 'old tagged major' -Actual (($script:CheckRows | ForEach-Object { $_.Package }) -join ' ') -Message 'updates of the other binaries should still be listed'
+            Assert-Equal -Expected 'could not find the newest version of ahead' -Actual $script:CheckNote -Message 'the check should name the binary'
         }
     }
 }
@@ -2980,7 +3085,8 @@ if (Should-RunTest 'native check reads what each tool prints') {
             $script:Replies = @{
                 'winget upgrade --accept-source-agreements' = @(0, "`r   - `r                     `rName           Id          Version   Available  Source`r`n-----------------------------------------------------`r`nFoo Bar        Foo.Bar     1.0       1.1        winget`r`nQuite Long N.. Long.Name   2.0-beta  2.0        winget`r`n3 upgrades available.`r`n`r`nThe following packages have an upgrade available, but require explicit targeting for upgrade:`r`nName   Id     Version Available Source`r`n--------------------------------------`r`nPinned Pin.Me 1.0     2.0       winget`r`n", '')
                 'npm ls -g --depth=0 --parseable --long' = @(0, "C:\npm:`r`nC:\npm\node_modules\@scope\tool:@scope/tool@1.0.0`r`nC:\npm\node_modules\plain:plain@1.0.0`r`n", '')
-                'ncu -g --enginesNode --jsonUpgraded' = @(0, '{"@scope/tool":"2.0.0","plain":"1.1.0"}', '')
+                'ncu -g --enginesNode --jsonUpgraded' = @(0, '{"@scope/tool":"2.0.0","plain":"1.1.0","linked":"9.0.0"}', '')
+                'npm ls -g --depth=0 --parseable --long --link' = @(0, "C:\npm:`r`nC:\npm\node_modules\linked:linked@1.0.0:C:\src\linked`r`n", '')
                 'bun outdated -g' = @(0, "bun outdated v1.4.5`n| Package | Current | Update | Latest |`n|---|---|---|---|`n$([char]0x2502) @s/a (dev) $([char]0x2502) 1.0.0 $([char]0x2502) 1.1.0 $([char]0x2502) 2.0.0 $([char]0x2502)`n| same | 1.0.0 | 1.0.0 | 2.0.0 |`n", '')
                 'uv tool list --outdated' = @(0, "ruff v0.1.0 [latest: 0.2.0]`n- ruff`n", '')
                 'uv self update --dry-run' = @(0, '', "info: Checking`nWould update uv from v0.13.0 to v0.14.0`n")
@@ -2989,6 +3095,7 @@ if (Should-RunTest 'native check reads what each tool prints') {
                 'gh extension list' = @(0, "gh stack`tgithub/gh-stack`tv0.1.1`n", '')
                 'gh extension upgrade --all --dry-run' = @(0, "[stack]: would have upgraded from v0.1.1 to v0.3.0`n", '')
                 'python -m pip --disable-pip-version-check list --outdated --format=json --exclude-editable --no-input' = @(0, '[{"name":"idna","version":"3.1","latest_version":"3.2"}]', '')
+                'python -m pip --disable-pip-version-check index versions pip -vv --no-input' = @(1, "  Could not fetch URL https://corp/simple/pip/: connection error: no route - skipping`r`n", '')
             }
             # This machine's own Volta settings must not matter here.
             $script:VoltaFound = $false
@@ -3024,8 +3131,35 @@ if (Should-RunTest 'native check reads what each tool prints') {
                 Assert-Equal -Expected 0 -Actual (Invoke-ModuleCheck -ModuleName $moduleName) -Message ('{0} check should succeed: {1}' -f $moduleName, $script:CheckNote)
                 $rows = @($script:CheckRows | ForEach-Object { '{0} {1}>{2}' -f $_.Package, $_.From, $_.To } | Sort-Object) -join '|'
                 Assert-Equal -Expected (@($expected[$moduleName] -split '\|' | Sort-Object) -join '|') -Actual $rows -Message ('{0} rows' -f $moduleName)
+                if ($moduleName -eq 'python') {
+                    Assert-Equal -Expected 'pip could not read one of its package indexes: connection error: no route' -Actual $script:CheckNote -Message 'a list that may be incomplete should say so'
+                }
             }
             Assert-Equal -Expected 3 -Actual (Invoke-ModuleCheck -ModuleName 'claude') -Message 'claude cannot tell'
+
+            # pip prints an empty list and exits 0 when it cannot read its index.
+            $script:Replies['python -m pip --disable-pip-version-check list --outdated --format=json --exclude-editable --no-input'] = @(0, '[]', '')
+            foreach ($case in @(
+                    @{ Expected = 0; Reply = @(0, "pip (26.3.1)`r`n", '') },
+                    @{ Expected = 0; Reply = @(1, "  Could not fetch URL https://corp/simple/pip/: 404 Client Error: Not Found for url: https://corp/simple/pip/ - skipping`r`n", "ERROR: No matching distribution found for pip`r`n") },
+                    @{ Expected = 0; Reply = @(1, '', "ERROR: unknown command `"index`"`r`n") },
+                    @{ Expected = 3; Reply = @(0, "  Could not fetch URL https://corp/simple/pip/: connection error: no route - skipping`r`npip (26.3.1)`r`n", '') },
+                    @{ Expected = 1; Reply = @(1, "  Could not fetch URL https://pypi.org/simple/pip/: connection error: no route - skipping`r`n", "ERROR: No matching distribution found for pip`r`n") }
+                )) {
+                $script:Replies['python -m pip --disable-pip-version-check index versions pip -vv --no-input'] = $case.Reply
+                $script:CheckRows.Clear()
+                Assert-Equal -Expected $case.Expected -Actual (Invoke-ModuleCheck -ModuleName 'python') -Message ('python check when pip says {0}{1}' -f $case.Reply[1], $case.Reply[2])
+            }
+            Assert-Equal -Expected 'pip could not read its package index: connection error: no route' -Actual $script:CheckNote -Message 'an unreachable index should be explained'
+
+            function Test-BunStandaloneInstall { return $true }
+            $script:CheckRows.Clear()
+            $script:CheckNote = ''
+            Assert-Equal -Expected 0 -Actual (Invoke-ModuleCheck -ModuleName 'bun') -Message 'outdated Bun packages should still be listed'
+            Assert-Equal -Expected 'bun cannot check for its own update' -Actual $script:CheckNote -Message 'the check should say that a run would also upgrade Bun itself'
+            $script:Replies['bun outdated -g'] = @(1, '', 'error: missing package.json, nothing outdated')
+            $script:CheckRows.Clear()
+            Assert-Equal -Expected 3 -Actual (Invoke-ModuleCheck -ModuleName 'bun') -Message 'a standalone Bun must not look up to date'
 
             $script:Replies['uv self update --dry-run'] = @(2, '', "error: uv was installed through an external package manager and cannot update itself.`n")
             Assert-Equal -Expected 0 -Actual (Invoke-ModuleCheck -ModuleName 'uv') -Message 'a uv that a package manager owns is not a failure'
@@ -3108,6 +3242,13 @@ if (Should-RunTest 'native check reads what each tool prints') {
             }
             $script:Replies['gh extension list'] = @(4, '', "To get started with GitHub CLI, please run:  gh auth login`n")
             Assert-Equal -Expected 2 -Actual (Invoke-ModuleCheck -ModuleName 'gh') -Message 'gh without a login is skipped'
+
+            $script:Replies['rustup toolchain list'] = @(0, "stable-x (active, default)`n", '')
+            $script:Replies['rustup run stable-x rustc --version'] = @(0, "rustc 1.99.0 (aaa 2026-01-01)`n", '')
+            $script:Replies['rustup --help'] = @(0, "rustup 1.29.3 (bbb 2026-01-01)`n`nThe Rust toolchain installer`n", '')
+            $script:LogLevelNum = 2
+            Assert-Equal -Expected 'stable-x 1.99.0 (aaa 2026-01-01)|rustup 1.29.3' -Actual (@((Get-ModuleInventory -ModuleName 'rustup').GetEnumerator() | ForEach-Object { '{0} {1}' -f $_.Key, $_.Value }) -join '|') -Message 'rustup should list itself, because rustup update updates it too'
+            $script:LogLevelNum = 0
 
             $script:Replies['pipx list --outdated'] = @(2, '', "usage: pipx`npipx: error: unrecognized arguments: --outdated`n")
             Assert-Equal -Expected 3 -Actual (Invoke-ModuleCheck -ModuleName 'pipx') -Message 'an old pipx cannot tell'
