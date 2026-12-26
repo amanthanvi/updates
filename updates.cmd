@@ -1,7 +1,7 @@
 @echo off
 setlocal
 
-set "SCRIPT_DIR=%~dp0"
+call :find_dir
 set "BOOTSTRAP=%SCRIPT_DIR%updates.ps1"
 
 where pwsh >nul 2>nul
@@ -17,3 +17,8 @@ if not exist "%BOOTSTRAP%" (
 
 pwsh -NoLogo -NoProfile -ExecutionPolicy Bypass -File "%BOOTSTRAP%" %*
 exit /b %ERRORLEVEL%
+
+rem For "updates" in quotes, %~dp0 is right only in a label.
+:find_dir
+set "SCRIPT_DIR=%~dp0"
+exit /b
