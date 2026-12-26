@@ -4942,6 +4942,9 @@ check_linux() {
 	dnf | yum)
 		query raw env LC_ALL=C "$pm" -q check-update || status=$?
 		[ "$status" -eq 0 ] || [ "$status" -eq 100 ] || check_failed || return 1
+		if [ "$status" -eq 0 ] && [[ $raw != *[!$' \t\n']* ]]; then
+			return 0
+		fi
 		local installed=""
 		query installed rpm -qa --qf '%{NAME}.%{ARCH}\t%{VERSION}-%{RELEASE}\n' || installed=""
 		# "bash.x86_64 5.1.8-9.el9 baseos". An indented line continues a row that

@@ -4123,11 +4123,15 @@ ensure_linux_pm_path
 pm_bin="${tmp_dir}/pm-bin"
 mkdir -p "$pm_bin"
 write_stub_to_dir "$pm_bin" uname 'echo Linux'
-write_stub_to_dir "$pm_bin" rpm 'printf "short.noarch\t1-1\nold.x86_64\t1.0-1\n"'
+rpm_calls="${pm_bin}.rpm-calls"
+# shellcheck disable=SC2016
+write_stub_to_dir "$pm_bin" rpm 'printf "rpm\n" >>"$RPM_CALLS"
+printf "short.noarch\t1-1\nold.x86_64\t1.0-1\n"'
 # check_pm <expected exit status>: compare the lines on stdin with the output.
 check_pm() {
 	local rc=0
-	PATH="${pm_bin}:${LINUX_PM_PATH#*:}" "$SCRIPT" --only linux --check --no-color >"${pm_bin}.out" 2>&1 || rc=$?
+	: >"$rpm_calls"
+	RPM_CALLS="$rpm_calls" PATH="${pm_bin}:${LINUX_PM_PATH#*:}" "$SCRIPT" --only linux --check --no-color >"${pm_bin}.out" 2>&1 || rc=$?
 	[ "$rc" -eq "$1" ]
 	diff - <(grep -v -e '^Checking' -e '^==>' "${pm_bin}.out")
 }
@@ -4155,9 +4159,23 @@ check_pm 3 <<'EXPECTED'
 EXPECTED
 write_stub_to_dir "$pm_bin" dnf 'exit 100'
 check_pm 1 <<<'  linux     failed (could not parse the dnf output)'
-write_stub_to_dir "$pm_bin" dnf ':'
-check_pm 0 <<<'  linux     up to date'
-rm "${pm_bin}/dnf"
+for pm in dnf yum; do
+	write_stub_to_dir "$pm_bin" "$pm" ':'
+	check_pm 0 <<<'  linux     up to date'
+	[ ! -s "$rpm_calls" ]
+	write_stub_to_dir "$pm_bin" "$pm" 'printf " \t\n\t \n"'
+	check_pm 0 <<<'  linux     up to date'
+	[ ! -s "$rpm_calls" ]
+	write_stub_to_dir "$pm_bin" "$pm" 'echo "short.noarch 2-1 updates"'
+	check_pm 3 <<'EXPECTED'
+  linux     1 outdated
+              short.noarch 1-1 -> 2-1
+EXPECTED
+	[ -s "$rpm_calls" ]
+	write_stub_to_dir "$pm_bin" "$pm" 'printf " \t\n\t \n"; exit 100'
+	check_pm 1 <<<"  linux     failed (could not parse the $pm output)"
+	rm "${pm_bin}/${pm}"
+done
 
 # zypper refreshes only as root. It exits 106 when it skipped a repository.
 # shellcheck disable=SC2016
