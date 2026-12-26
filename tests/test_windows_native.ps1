@@ -3293,9 +3293,11 @@ if (Should-RunTest 'native check reads what each tool prints') {
             function Resolve-PythonTarget { $script:PythonTarget = [pscustomobject]@{ FilePath = 'python'; Prefix = @() }; $script:PythonUseUser = $false; return 0 }
             function Test-UvStandaloneInstall { return $true }
             function Get-CommandManager { return '' }
+            $script:NpmListCalls = 0
             function Invoke-CapturedProcess {
                 param([string]$FilePath, [string[]]$ArgumentList)
                 $command = (@($FilePath) + $ArgumentList) -join ' '
+                if ($command -like 'npm ls *') { $script:NpmListCalls++ }
                 if (-not $script:Replies.ContainsKey($command)) { throw "unexpected command: $command" }
                 $reply = $script:Replies[$command]
                 return [pscustomobject]@{ ExitCode = $reply[0]; Stdout = $reply[1]; Stderr = $reply[2]; Output = $reply[1] + $reply[2] }
@@ -3321,6 +3323,24 @@ if (Should-RunTest 'native check reads what each tool prints') {
                 }
             }
             Assert-Equal -Expected 3 -Actual (Invoke-ModuleCheck -ModuleName 'claude') -Message 'claude cannot tell'
+
+            # A failed or empty plan needs neither npm inventory. A package
+            # named "count" must not hide an otherwise populated plan.
+            Assert-Equal -Expected 2 -Actual $script:NpmListCalls -Message 'populated plan needs versions and links'
+            foreach ($case in @(
+                    @{ Json = '{}'; Status = 0; Calls = 0; Rows = '' },
+                    @{ Json = '{'; Status = 1; Calls = 0; Rows = '' },
+                    @{ Json = ''; Status = 1; Calls = 0; Rows = '' },
+                    @{ Json = '[{}]'; Status = 1; Calls = 0; Rows = '' },
+                    @{ Json = '{"count":"0","linked":"9.0.0"}'; Status = 0; Calls = 2; Rows = 'count' }
+                )) {
+                $script:Replies['ncu -g --enginesNode --jsonUpgraded'] = @(0, $case.Json, '')
+                $script:NpmListCalls = 0
+                $script:CheckRows.Clear()
+                Assert-Equal -Expected $case.Status -Actual (Get-CheckNode) -Message "node check for '$($case.Json)'"
+                Assert-Equal -Expected $case.Calls -Actual $script:NpmListCalls -Message "npm ls calls for '$($case.Json)'"
+                Assert-Equal -Expected $case.Rows -Actual (($script:CheckRows | ForEach-Object { $_.Package }) -join '|') -Message 'only unlinked packages should appear'
+            }
 
             # pip prints an empty list and exits 0 when it cannot read its index.
             $script:Replies['python -m pip --disable-pip-version-check list --outdated --format=json --exclude-editable --no-input'] = @(0, '[]', '')

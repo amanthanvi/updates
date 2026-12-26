@@ -5000,6 +5000,7 @@ check_node() {
 		CHECK_NOTE="could not parse the npm-check-updates output"
 		return 1
 	fi
+	[ -n "$pairs" ] || return 0
 	inventory_node || INVENTORY=""
 	check_add "$(awk -F '\t' '
 		NR == FNR { version[$1] = $2; next }
