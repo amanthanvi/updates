@@ -2832,7 +2832,7 @@ if (Should-RunTest 'native payload runs Skills update module') {
             Assert-Equal -Expected 0 -Actual $fallback.ExitCode -Message "Skills npx fallback should succeed`n$($fallback.Output)"
             $npxCalls = Get-Content -LiteralPath $npxLog -Raw
             Assert-Match -Text $npxCalls -Pattern '(?m)^npx:--yes skills update --project --global\s*$' -Message 'npx fallback should update both scopes, and never approve flagged updates with --yes'
-            Assert-Match -Text $npxCalls -Pattern '(?m)^input:none\s*$' -Message 'skills should get no input, because its questions would stay hidden'
+            Assert-Match -Text $npxCalls -Pattern '(?m)^input:none\s*$' -Message 'skills should get no input'
             Assert-Equal -Expected $projectDir -Actual (Get-Content -LiteralPath $cwdLog -Raw).Trim() -Message 'npx skills should retain the caller project directory'
         }
     }
@@ -2915,6 +2915,117 @@ if (Should-RunTest 'native payload refuses an option as the --log-file path') {
                 Assert-True -Condition (-not (Test-Path -LiteralPath (Join-Path $installRoot $option))) -Message 'no file named after the option should be created'
             }
             Assert-True -Condition (-not (Test-Path -LiteralPath $log)) -Message 'no module should have run'
+
+            $result = Invoke-Bootstrap -InstallRoot $installRoot -ArgumentList @('--no-self-update', '--log-file', (Join-Path $installRoot 'new\u.log'), '--only', 'nope') -Environment @{ PATH = $stubDir; HOME = $installRoot }
+            Assert-Equal -Expected 2 -Actual $result.ExitCode -Message "a usage error should exit 2 before the log's folder exists`n$($result.Output)"
+            Assert-NotMatch -Text $result.Output -Pattern 'payload launch failed' -Message 'only the usage error should be shown'
+        }
+    }
+}
+
+if (Should-RunTest 'native payload writes one log file wherever the session started') {
+    Invoke-TestCase 'native payload writes one log file wherever the session started' {
+        $root = New-TestRoot -Prefix 'updates-native-log'
+        Push-Location -LiteralPath $root
+        try {
+            & {
+                . (Resolve-RepoWindowsPayloadSource -RepoRoot $repoRoot)
+                $script:LogFile = 'u.log'
+                Ensure-LogFileReady
+                Write-HumanLine 'from updates'
+                Write-ProcessResultOutput ([pscustomobject]@{ Stdout = "from the tool`n"; Stderr = ''; Output = "from the tool`n" })
+                Assert-Match -Text (Get-Content -LiteralPath (Join-Path $root 'u.log') -Raw) -Pattern '^from updates\r?\nfrom the tool\n$' -Message 'a relative --log-file should get everything'
+            }
+        } finally {
+            Pop-Location
+            Remove-TestRoot -Path $root
+        }
+    }
+}
+
+if (Should-RunTest 'native JSON lines do not depend on the code page or regional format') {
+    Invoke-TestCase 'native JSON lines do not depend on the code page or regional format' {
+        & {
+            . (Resolve-RepoWindowsPayloadSource -RepoRoot $repoRoot)
+            $script:JsonMode = $true
+            $savedCulture = [cultureinfo]::CurrentCulture
+            $savedOut = [Console]::Out
+            $writer = [System.IO.StringWriter]::new()
+            # A Buddhist calendar, and a time separator as in Finland.
+            $culture = [cultureinfo]::new('th-TH', $false)
+            $culture.DateTimeFormat.TimeSeparator = '.'
+            try {
+                [cultureinfo]::CurrentCulture = $culture
+                [Console]::SetOut($writer)
+                Write-JsonEvent @{ event = 'log'; message = "J$([char]0xFC)rgen" }
+            } finally {
+                [Console]::SetOut($savedOut)
+                [cultureinfo]::CurrentCulture = $savedCulture
+            }
+            $line = $writer.ToString()
+            Assert-NotMatch -Text $line -Pattern '[^\x00-\x7F]' -Message 'a code page can lose any other character'
+            Assert-Equal -Expected "J$([char]0xFC)rgen" -Actual ($line | ConvertFrom-Json).message -Message 'the message should survive'
+            Assert-Match -Text $line -Pattern '"timestamp":"20\d\d-\d\d-\d\dT\d\d:\d\d:\d\dZ"' -Message 'the timestamp should be ISO 8601'
+        }
+    }
+}
+
+if (Should-RunTest 'native config accepts a value that is a single quote') {
+    Invoke-TestCase 'native config accepts a value that is a single quote' {
+        $root = New-TestRoot -Prefix 'updates-native-config'
+        try {
+            & {
+                . (Resolve-RepoWindowsPayloadSource -RepoRoot $repoRoot)
+                $config = Join-Path $root '.updatesrc'
+                Write-Utf8NoBom -Path $config -Content "UNKNOWN='`nGO_BINARIES=`"`nNODE_NPM_INSTALL_FLAGS=`"--a --b`"`n"
+                function Get-ConfigPath { return $config }
+                Read-Config
+                Assert-Equal -Expected '"' -Actual $script:GoBinaries -Message 'the character is kept, as in Bash'
+                Assert-Equal -Expected '--a --b' -Actual $script:NodeNpmInstallFlags -Message 'later lines should be read, without their quotes'
+            }
+        } finally {
+            Remove-TestRoot -Path $root
+        }
+    }
+}
+
+if (Should-RunTest 'native durations ignore clock changes') {
+    Invoke-TestCase 'native durations ignore clock changes' {
+        & {
+            . (Resolve-RepoWindowsPayloadSource -RepoRoot $repoRoot)
+            $script:LogLevelNum = 0
+            $script:Clock = [datetime]'2026-03-29T01:59:45'
+            # As at the start of daylight saving time.
+            function Get-Date { $script:Clock = $script:Clock.AddHours(1); return $script:Clock }
+            function Get-SelectedModules { return 'pipx' }
+            function Get-ModuleInventory { return $null }
+            function Invoke-Module { return 0 }
+            Assert-Equal -Expected 0 -Actual (Invoke-SelectedModules) -Message 'the run should succeed'
+            Assert-True -Condition ($script:ModuleResults[0].Seconds -lt 60) -Message ('a quick module took {0}s' -f $script:ModuleResults[0].Seconds)
+        }
+    }
+}
+
+if (Should-RunTest 'native payload shows what a tool prints while it runs') {
+    Invoke-TestCase 'native payload shows what a tool prints while it runs' {
+        $root = New-TestRoot -Prefix 'updates-native-live'
+        try {
+            & {
+                . (Resolve-RepoWindowsPayloadSource -RepoRoot $repoRoot)
+                $script:LogLevelNum = 0
+                $answer = Join-Path $root 'answer.txt'
+                function Write-ProcessText {
+                    param([string]$Text, [switch]$IsError)
+                    if ($Text.Contains('Continue?')) { Write-Utf8NoBom -Path $answer -Content 'y' }
+                    throw 'a full disk, for example, must not cut the tool off'
+                }
+                $tool = "[Console]::Out.Write('Continue?'); foreach (`$i in 1..100) { if (Test-Path -LiteralPath '$answer') { ' yes'; exit 7 }; Start-Sleep -Milliseconds 100 }; ' no answer'"
+                $result = Invoke-LoggedProcess -FilePath (Get-PwshPath) -ArgumentList @('-NoLogo', '-NoProfile', '-Command', $tool)
+                Assert-Equal -Expected 'Continue? yes' -Actual $result.Stdout.Trim() -Message 'a question should be visible while the tool waits'
+                Assert-Equal -Expected 7 -Actual $result.ExitCode -Message 'the exit code should come back'
+            }
+        } finally {
+            Remove-TestRoot -Path $root
         }
     }
 }
@@ -3219,6 +3330,25 @@ if (Should-RunTest 'native go module detects and updates installed binaries') {
             Assert-Equal -Expected 1 -Actual (Invoke-ModuleCheck -ModuleName 'go') -Message 'an unknown newest version should fail the check'
             Assert-Equal -Expected 'old tagged major' -Actual (($script:CheckRows | ForEach-Object { $_.Package }) -join ' ') -Message 'updates of the other binaries should still be listed'
             Assert-Equal -Expected 'could not find the newest version of ahead' -Actual $script:CheckNote -Message 'the check should name the binary'
+
+            foreach ($case in @(
+                    @{ List = 'example.com/tools/old@latest,example.com/nope'; Expected = 0; Rows = 'old'; Note = 'cannot compare example.com/nope' },
+                    @{ List = 'example.com/current,example.com/tools/old@v1.0.0'; Expected = 3; Rows = ''; Note = 'cannot compare example.com/tools/old@v1.0.0' },
+                    @{ List = 'example.com/current,example.com/ahead@v3.0.0'; Expected = 0; Rows = ''; Note = '' },
+                    @{ List = 'example.com/ahead@v3.0.0'; Expected = 0; Rows = ''; Note = '' }
+                )) {
+                $script:GoBinaries = $case.List
+                $script:CheckRows.Clear()
+                $script:CheckNote = ''
+                Assert-Equal -Expected $case.Expected -Actual (Invoke-ModuleCheck -ModuleName 'go') -Message ('go check with GO_BINARIES={0}' -f $case.List)
+                Assert-Equal -Expected $case.Rows -Actual (@($script:CheckRows | ForEach-Object { $_.Package }) -join ' ') -Message ('go rows with GO_BINARIES={0}' -f $case.List)
+                Assert-Equal -Expected $case.Note -Actual $script:CheckNote -Message ('go note with GO_BINARIES={0}' -f $case.List)
+            }
+            $script:GoBinaries = ''
+
+            function Invoke-CapturedProcess { return [pscustomobject]@{ ExitCode = 2; Stdout = ''; Stderr = "go: cannot find GOROOT directory: C:\old`r`n"; Output = '' } }
+            Assert-Equal -Expected 2 -Actual (Invoke-ModuleGo) -Message 'a broken Go should be skipped'
+            Assert-Equal -Expected 'go env failed: go: cannot find GOROOT directory: C:\old' -Actual $script:ModuleSkipReason -Message 'the skip should give the reason of Go itself'
         }
     }
 }
@@ -3352,6 +3482,23 @@ if (Should-RunTest 'native check reads what each tool prints') {
             Assert-Equal -Expected 1 -Actual (Invoke-ModuleCheck -ModuleName 'uv') -Message 'a failed uv self-check should fail'
             Assert-Equal -Expected 'error: no network' -Actual $script:CheckNote -Message 'the uv failure should be explained'
 
+            # One broken app or extension must not hide the updates of the others,
+            # and uv 0.10.12 and older can check only for its own update.
+            $oldUv = "error: unexpected argument '{0}' found`n"
+            foreach ($case in @(
+                    @{ Module = 'pipx'; Expected = 1; Rows = 'pycowsay'; Note = 'Error: black has no metadata'; Replies = @{ 'pipx list --outdated' = @(1, "pycowsay: 0.0.0.1 -> 0.0.0.2`n", "Error: black has no metadata`n") } },
+                    @{ Module = 'gh'; Expected = 1; Rows = 'stack'; Note = 'X Failed upgrading extension poi: HTTP 404'; Replies = @{ 'gh extension upgrade --all --dry-run' = @(1, "[stack]: would have upgraded from v0.1.1 to v0.3.0`n", "X Failed upgrading extension poi: HTTP 404`n") } },
+                    @{ Module = 'uv'; Expected = 0; Rows = 'uv'; Note = 'this uv has no uv tool list --outdated'; Replies = @{ 'uv tool list --outdated' = @(2, '', ($oldUv -f '--outdated')); 'uv self update --dry-run' = @(0, '', "Would update uv from v0.10.0 to the latest version`n") } },
+                    @{ Module = 'uv'; Expected = 3; Rows = ''; Note = 'this uv has no uv tool list --outdated'; Replies = @{ 'uv self update --dry-run' = @(2, '', ($oldUv -f '--dry-run')) } }
+                )) {
+                foreach ($command in $case.Replies.Keys) { $script:Replies[$command] = $case.Replies[$command] }
+                $script:CheckRows.Clear()
+                $script:CheckNote = ''
+                Assert-Equal -Expected $case.Expected -Actual (Invoke-ModuleCheck -ModuleName $case.Module) -Message ('{0} check with a partial answer: {1}' -f $case.Module, $script:CheckNote)
+                Assert-Equal -Expected $case.Rows -Actual (@($script:CheckRows | ForEach-Object { $_.Package }) -join ' ') -Message ('{0} rows of a partial answer' -f $case.Module)
+                Assert-Equal -Expected $case.Note -Actual $script:CheckNote -Message ('{0} should say what is missing' -f $case.Module)
+            }
+
             function Resolve-ApplicationCommand { param([string[]]$Candidates) if ($Candidates -contains 'npx') { return 'npx' } }
             Assert-Equal -Expected 2 -Actual (Invoke-ModuleCheck -ModuleName 'skills') -Message 'skills through npx needs SKILLS_NPX'
             $script:SkillsNpx = $true
@@ -3377,7 +3524,7 @@ if (Should-RunTest 'native check reads what each tool prints') {
                 $lines = foreach ($cells in $Rows) {
                     $line = ''
                     for ($i = 0; $i -lt $cells.Count; $i++) {
-                        $width = $cells[$i].Length + [regex]::Matches($cells[$i], '[\u3041-\u9FFF]').Count
+                        $width = $cells[$i].Length + [regex]::Matches($cells[$i], '[\u3041-\uD7A3]').Count
                         $line += $cells[$i] + (' ' * ((@(16, 14, 12, 12, 8)[$i]) - $width))
                     }
                     $line.TrimEnd()
@@ -3392,13 +3539,16 @@ if (Should-RunTest 'native check reads what each tool prints') {
             $git = @('Git', 'Git.Git', '2.1', '2.2', 'winget')
             $jq = @('jq', 'jqlang.jq', '1.7', '1.8', 'winget')
             $japanese = @("$([char]0x540D)$([char]0x524D)", 'ID', "$([char]0x30D0)$([char]0x30FC)$([char]0x30B8)", "$([char]0x5229)$([char]0x7528)", "$([char]0x30BD)")
+            $korean = @("$([char]0xC774)$([char]0xB984)", "$([char]0xC7A5)$([char]0xCE58) ID", "$([char]0xBC84)$([char]0xC804)", "$([char]0xC0AC)$([char]0xC6A9) $([char]0xAC00)$([char]0xB2A5)", "$([char]0xC6D0)$([char]0xBCF8)")
             $explicit = 'The following packages have an upgrade available, but require explicit targeting for upgrade:'
             foreach ($case in @(
                     @{ Name = 'a wide name between others'; Text = (Format-WingetTable @($header, $git, $wechat, $jq) '3 upgrades available.'); Result = 0; Rows = 'Git.Git|Tencent.WeChat|jqlang.jq' },
                     @{ Name = 'only a wide name'; Text = (Format-WingetTable @($header, $wechat) '1 upgrades available.'); Result = 0; Rows = 'Tencent.WeChat' },
                     @{ Name = 'wide column names'; Text = (Format-WingetTable @($japanese, $wechat, $git) "2 $([char]0x5229)$([char]0x7528)"); Result = 0; Rows = 'Tencent.WeChat|Git.Git' },
+                    @{ Name = 'spaces in translated column names'; Text = (Format-WingetTable @($korean, $git, $jq) "2 $([char]0xAC00)$([char]0xB2A5)"); Result = 3; Rows = '' },
                     @{ Name = 'only packages that need explicit targeting'; Text = (Format-WingetTable @($header, $git) '' $explicit); Result = 0; Rows = '' },
                     @{ Name = 'only explicit targeting and a note with the same number'; Text = (Format-WingetTable @($header, $git) '1 package(s) have version numbers that cannot be determined. Use --include-unknown to see all results.' $explicit); Result = 0; Rows = '' },
+                    @{ Name = 'only explicit targeting and a note about pins'; Text = (Format-WingetTable @($header, $git) "1 package(s) have pins that prevent upgrade. Use the 'winget pin' command to view and edit pins. Using the '--include-pinned' argument may show more results." $explicit); Result = 0; Rows = '' },
                     @{ Name = 'some that need explicit targeting, which winget counts too'; Text = (Format-WingetTable @($header, $wechat, $jq) '3 upgrades available.') + (Format-WingetTable @($header, $git) '' $explicit); Result = 0; Rows = 'Tencent.WeChat|jqlang.jq' },
                     @{ Name = 'two tables that do not add up'; Text = (Format-WingetTable @($header, $wechat, $jq) '4 upgrades available.') + (Format-WingetTable @($header, $git) '' $explicit); Result = 3; Rows = '' },
                     @{ Name = 'a row count that does not match'; Text = (Format-WingetTable @($header, $git) '2 upgrades available.'); Result = 3; Rows = '' }
@@ -3408,6 +3558,17 @@ if (Should-RunTest 'native check reads what each tool prints') {
                 Assert-Equal -Expected $case.Result -Actual (Invoke-ModuleCheck -ModuleName 'winget') -Message ('winget table with {0}' -f $case.Name)
                 Assert-Equal -Expected $case.Rows -Actual (@($script:CheckRows | ForEach-Object { $_.Package }) -join '|') -Message ('winget rows with {0}' -f $case.Name)
             }
+
+            $cut = @('Long', "Some.Long.Na$([char]0x2026)", '1.0', '1.1', 'winget')
+            $script:Replies['winget upgrade --accept-source-agreements'] = @(0, (Format-WingetTable @($header, $git, $cut) '2 upgrades available.'), '')
+            $script:CheckRows.Clear()
+            Assert-Equal -Expected 0 -Actual (Invoke-ModuleCheck -ModuleName 'winget') -Message 'a cut ID is still an update'
+            Assert-Equal -Expected 2 -Actual $script:CheckRows.Count -Message 'rows with a cut ID'
+            Assert-Match -Text $script:CheckNote -Pattern '^winget cut off what ends in an ellipsis' -Message 'a cut ID should be explained'
+
+            $script:Replies.Remove('winget upgrade --accept-source-agreements')
+            Assert-Equal -Expected 1 -Actual (Invoke-ModuleCheck -ModuleName 'winget') -Message 'a winget that cannot start is a failure'
+            Assert-Equal -Expected 'unexpected command: winget upgrade --accept-source-agreements' -Actual $script:CheckNote -Message 'the start error should be shown'
 
             # npm lists every package before it exits 1 for a problem in one.
             $script:Replies['npm ls -g --depth=0 --parseable --long'] = @(1, "C:\npm:`r`nC:\npm\node_modules\@scope\tool:@scope/tool@1.0.0:C:\src\tool`r`nC:\npm\node_modules\plain:plain@1.0.0:INVALID`r`n", "npm error code ELSPROBLEMS`n")
@@ -3428,11 +3589,12 @@ if (Should-RunTest 'native check reads what each tool prints') {
             $script:Replies['gh extension list'] = @(4, '', "To get started with GitHub CLI, please run:  gh auth login`n")
             Assert-Equal -Expected 2 -Actual (Invoke-ModuleCheck -ModuleName 'gh') -Message 'gh without a login is skipped'
 
-            $script:Replies['rustup toolchain list'] = @(0, "stable-x (active, default)`n", '')
+            $script:Replies['rustup toolchain list'] = @(0, "stable-x (active, default)`n1.95-x`n", '')
+            $script:Replies['rustup run 1.95-x rustc --version'] = @(0, "rustc 1.95.1 (ccc 2026-01-01)`n", '')
             $script:Replies['rustup run stable-x rustc --version'] = @(0, "rustc 1.99.0 (aaa 2026-01-01)`n", '')
             $script:Replies['rustup --help'] = @(0, "rustup 1.29.3 (bbb 2026-01-01)`n`nThe Rust toolchain installer`n", '')
             $script:LogLevelNum = 2
-            Assert-Equal -Expected 'stable-x 1.99.0 (aaa 2026-01-01)|rustup 1.29.3' -Actual (@((Get-ModuleInventory -ModuleName 'rustup').GetEnumerator() | ForEach-Object { '{0} {1}' -f $_.Key, $_.Value }) -join '|') -Message 'rustup should list itself, because rustup update updates it too'
+            Assert-Equal -Expected 'stable-x 1.99.0 (aaa 2026-01-01)|1.95-x 1.95.1 (ccc 2026-01-01)|rustup 1.29.3' -Actual (@((Get-ModuleInventory -ModuleName 'rustup').GetEnumerator() | ForEach-Object { '{0} {1}' -f $_.Key, $_.Value }) -join '|') -Message 'rustup should list itself, because rustup update updates it too'
             $script:LogLevelNum = 0
 
             $script:Replies['pipx list --outdated'] = @(2, '', "usage: pipx`npipx: error: unrecognized arguments: --outdated`n")
