@@ -57,7 +57,8 @@ release_manifest_file "$VERSION" "$DIST_DIR/$RELEASE_ASSET_MANIFEST"
 
 {
 	while IFS= read -r asset; do
-		printf '%s  %s\n' "$(release_sha256 "$DIST_DIR/$asset")" "$asset"
+		checksum="$(release_sha256 "$DIST_DIR/$asset")"
+		printf '%s  %s\n' "$checksum" "$asset"
 	done <<EOF
 $RELEASE_ASSET_MANIFEST
 $RELEASE_ASSET_UPDATES

@@ -6,7 +6,7 @@ If anything here disagrees with other docs, update the other docs (or this spec)
 
 ## 0) Metadata
 
-- **Title:** updates v2.6.0 specification
+- **Title:** updates specification
 - **Owner (DRI):** Aman Thanvi (@amanthanvi)
 - **Status:** Released
 - **Last updated:** 2026-12-25
@@ -938,6 +938,7 @@ Invariants (enforced in CI/release):
 - Tag version `vX.Y.Z` **MUST** match `$script:UpdatesVersion = 'X.Y.Z'`.
 - Tag version `vX.Y.Z` **MUST** match `updates-release.json` `version`.
 - `CHANGELOG.md` **MUST** contain a header `## [X.Y.Z]` for the release.
+- The default `$Version` in `install-windows.ps1`, `$version` in `README.md`, and the title of this document **MUST** name the release version.
 - Published GitHub Releases **MUST** include `updates`, `updates-windows.zip`, `updates-release.json`, and `SHA256SUMS`.
 - Published GitHub Releases **MUST** be immutable before they are eligible for runtime self-update.
 - Required release assets **MUST** expose GitHub `digest` values and pass local verification before publish.
@@ -947,8 +948,8 @@ Maintainer workflow:
 
 - `./scripts/release.sh X.Y.Z` (validates invariants, runs lint/tests, creates annotated tag).
 - Local release orchestration and the GitHub release workflow **MUST** call the same `release_validate_invariants` implementation.
-- Create a draft release, upload `updates`, `updates-windows.zip`, `updates-release.json`, and `SHA256SUMS`, verify uploaded asset digests and downloaded smoke artifacts, then publish.
-- Post-publish, run `gh release verify <tag>` and `gh release verify-asset <tag> <artifact-path>`.
+- Create a draft release, upload `updates`, `updates-windows.zip`, `updates-release.json`, and `SHA256SUMS`, verify uploaded asset digests, then publish.
+- Post-publish, download the assets and verify them again, then run `gh release verify <tag>` and `gh release verify-asset <tag> <artifact-path>`.
 
 ## 16) Internal Structure
 
