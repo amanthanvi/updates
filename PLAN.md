@@ -182,6 +182,13 @@
 
 ---
 
+# Performance: skip inventories for missing commands
+
+- [x] Skip Bash version inventories for missing tools before creating query files. Clear stale command stderr on this path and retain specialized detection for Linux, Python and Node.
+- [x] Extend the missing dependency test to cover skipped temporary work and stale stderr.
+
+---
+
 # Plan: skills module structure cleanup
 
 ## Goal
