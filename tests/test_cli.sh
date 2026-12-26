@@ -518,6 +518,11 @@ assert rows[-1]["event"] == "doctor_summary"
 assert rows[-1]["fail"] == 1
 assert any(row.get("check") == "self_update_cache" and row["status"] == "fail" for row in rows)
 PY
+		# In Turkish, the capital of i is not I. Without this locale, skip.
+		if localedef -i tr_TR -f UTF-8 "${tmp_dir}/tr_TR.UTF-8" 2>/dev/null; then
+			out="$(LOCPATH="$tmp_dir" LC_ALL=tr_TR.UTF-8 HOME="$doctor_home" XDG_CACHE_HOME="$bad_cache_home" "$SCRIPT" --doctor)" || true
+			grep -q '^FAIL  self_update_cache' <<<"$out"
+		fi
 	fi
 }
 
@@ -668,7 +673,7 @@ if echo "$out" | grep -q 'Homebrew'; then
 	echo "Expected module info logs to be suppressed at --log-level warn" >&2
 	exit 1
 fi
-if grep -q 'Defaulting to brew formula upgrades only on macOS' "$warn_stderr"; then
+if grep -q 'Defaulting to brew formula upgrades only' "$warn_stderr"; then
 	echo "Expected brew default reminder to be info-level, not warn-level" >&2
 	exit 1
 fi
@@ -779,8 +784,8 @@ if echo "$json_out" | grep -q '^==>'; then
 	exit 1
 fi
 grep -q '^==> brew START$' "$json_stderr"
-grep -q '^Defaulting to brew formula upgrades only on macOS\. Enable casks with --brew-mode casks (or --full)\.$' "$json_stderr"
-if grep -q '^WARN: Defaulting to brew formula upgrades only on macOS' "$json_stderr"; then
+grep -q '^Defaulting to brew formula upgrades only\. Enable casks with --brew-mode casks (or --full)\.$' "$json_stderr"
+if grep -q '^WARN: Defaulting to brew formula upgrades only' "$json_stderr"; then
 	echo "Expected brew default reminder to be logged without WARN prefix" >&2
 	exit 1
 fi
@@ -891,6 +896,25 @@ if echo "$out" | grep -q '^==> macos START$'; then
 	echo "Expected macos module to be disabled by default" >&2
 	exit 1
 fi
+
+UPDATES_TEST_CASE
+
+run_test "Linux upgrades Homebrew formulae only by default" <<'UPDATES_TEST_CASE'
+brew_linux_bin="${tmp_dir}/brew-linux-bin"
+mkdir -p "$brew_linux_bin"
+write_stub_to_dir "$brew_linux_bin" uname 'echo Linux'
+# shellcheck disable=SC2016
+write_stub_to_dir "$brew_linux_bin" brew 'echo "brew $*" >>"$CALL_LOG"'
+for args in '' '--brew-mode casks' '--check'; do
+	: >"$CALL_LOG"
+	# shellcheck disable=SC2086
+	PATH="${brew_linux_bin}:${BASE_PATH}" "$SCRIPT" --only brew $args --no-emoji --no-color >/dev/null 2>&1
+	case "$args" in
+	'') grep -q '^brew upgrade --formula$' "$CALL_LOG" ;;
+	--check) grep -q '^brew outdated --verbose --formula$' "$CALL_LOG" ;;
+	*) grep -q '^brew upgrade$' "$CALL_LOG" ;;
+	esac
+done
 
 UPDATES_TEST_CASE
 
@@ -1269,6 +1293,29 @@ fi
 
 UPDATES_TEST_CASE
 
+run_test "a checkout in the current directory does not affect Python" <<'UPDATES_TEST_CASE'
+setup_python_guard_fixture
+checkout="${tmp_dir}/python-checkout"
+mkdir -p "${checkout}/project.egg-info" "${checkout}/tmp"
+printf 'Metadata-Version: 2.1\nName: project\nVersion: 1.0\nRequires-Dist: idna<3.11\n' >"${checkout}/project.egg-info/PKG-INFO"
+# The helpers still find their files when TMPDIR is relative.
+run_in_checkout() { (cd "$checkout" && TMPDIR=tmp PYTHONUSERBASE="$python_user_base" PYTHONPATH="$python_path" "$SCRIPT" --only "$1" --no-emoji >/dev/null 2>&1); }
+: >"$CALL_LOG"
+run_in_checkout python
+grep -q '^python -m pip install -U --user --break-system-packages --only-binary=:all: idna pyelftools$' "$CALL_LOG"
+echo 'raise SystemExit("imported from the current directory")' >"${checkout}/json.py"
+run_in_checkout python
+run_in_checkout node
+# PATH can name the project's own Python with a relative folder.
+mkdir -p "${checkout}/bin"
+printf '#!/usr/bin/env bash\necho project-python >>"$CALL_LOG"\nexec "%s" "$@"\n' "${stub_bin}/python" >"${checkout}/bin/python"
+chmod +x "${checkout}/bin/python"
+: >"$CALL_LOG"
+PATH="bin:$PATH" run_in_checkout python
+grep -q '^project-python$' "$CALL_LOG"
+
+UPDATES_TEST_CASE
+
 run_test "python guarded user-site ignores superseded planned-owner requirements" <<'UPDATES_TEST_CASE'
 setup_python_guard_fixture
 : >"$CALL_LOG"
@@ -1504,6 +1551,10 @@ HOME="$shell_home" "$SCRIPT" --only shell --non-interactive --no-emoji >/dev/nul
 grep -q "^GIT_TERMINAL_PROMPT=0 git -C ${omz_dir} pull --ff-only$" "$CALL_LOG"
 grep -q "^GIT_TERMINAL_PROMPT=0 git -C ${omz_dir}/custom/plugins/zsh-autosuggestions pull --ff-only$" "$CALL_LOG"
 grep -q "^GIT_TERMINAL_PROMPT=0 git -C ${omz_dir}/custom/themes/powerlevel10k pull --ff-only$" "$CALL_LOG"
+# A trailing slash would leave the package without a name in the change list.
+: >"$CALL_LOG"
+HOME="$shell_home" ZSH="${omz_dir}/" "$SCRIPT" --only shell --non-interactive --no-emoji >/dev/null
+grep -q "^GIT_TERMINAL_PROMPT=0 git -C ${omz_dir} pull --ff-only$" "$CALL_LOG"
 
 UPDATES_TEST_CASE
 
@@ -1564,6 +1615,52 @@ if [ "$rc" -eq 0 ]; then
 fi
 grep -q 'error: registry unreachable' "$bun_fail_out"
 grep -q 'bun END (FAIL)' "$bun_fail_out"
+
+UPDATES_TEST_CASE
+
+run_test "bun updates itself only where its own installer put it" <<'UPDATES_TEST_CASE'
+own_bun_home="${tmp_dir}/home-own-bun"
+mkdir -p "${own_bun_home}/.bun/bin"
+# shellcheck disable=SC2016
+write_stub_to_dir "${own_bun_home}/.bun/bin" bun 'echo "bun $*" >>"$CALL_LOG"
+[ "$*" != "outdated -g" ] || { echo "error: missing package.json, nothing outdated" >&2; exit 1; }'
+own_bun_dir="${own_bun_home}/.bun"
+run_own_bun() { PATH="${own_bun_dir}/bin:${PATH}" "$SCRIPT" --only bun --no-emoji --no-color "$@" 2>&1; }
+: >"$CALL_LOG"
+HOME="$own_bun_home" run_own_bun >/dev/null
+grep -q '^bun upgrade$' "$CALL_LOG"
+# The installer puts it into BUN_INSTALL when that is set.
+for case in "${own_bun_dir}|1" "${tmp_dir}/elsewhere|0" '|0'; do
+	: >"$CALL_LOG"
+	BUN_INSTALL="${case%|*}" run_own_bun >/dev/null
+	[ "$(grep -c '^bun upgrade$' "$CALL_LOG")" -eq "${case#*|}" ]
+done
+# Some set BUN_INSTALL to the folder of a Bun that a package manager installed.
+for dir in data Cellar mise npm/lib/node_modules; do
+	mkdir -p "${own_bun_home}/${dir}"
+	cp -R "${own_bun_home}/.bun" "${own_bun_home}/${dir}/bun"
+done
+mkdir "${own_bun_home}/opt" "${own_bun_home}/npm/bin" "${own_bun_home}/old-macos"
+ln -s ../Cellar/bun "${own_bun_home}/opt/bun"
+ln -s ../lib/node_modules/bun/bin/bun "${own_bun_home}/npm/bin/bun"
+# readlink has no -f before macOS 12.3.
+# shellcheck disable=SC2016
+write_stub_to_dir "${own_bun_home}/old-macos" readlink '[ "$1" != -f ] || { echo "readlink: illegal option -- f" >&2; exit 1; }
+exec /usr/bin/readlink "$@"'
+for old in '' "${own_bun_home}/old-macos:"; do
+	for case in 'data/bun|1' 'opt/bun|0' 'mise/bun|0' 'npm|0'; do
+		own_bun_dir="${own_bun_home}/${case%|*}"
+		: >"$CALL_LOG"
+		PATH="${old}${PATH}" BUN_INSTALL="$own_bun_dir" run_own_bun >/dev/null
+		[ "$(grep -c '^bun upgrade$' "$CALL_LOG")" -eq "${case#*|}" ]
+	done
+done
+own_bun_dir="${own_bun_home}/.bun"
+# Bun cannot say whether it would update itself, so a check does not either.
+out="$(HOME="$own_bun_home" run_own_bun --check)"
+grep -q "^  bun       can't tell (bun cannot check for its own update)$" <<<"$out"
+out="$(run_own_bun --check)"
+grep -q '^  bun       up to date$' <<<"$out"
 
 UPDATES_TEST_CASE
 
@@ -1749,11 +1846,14 @@ mkdir -p "$go_detect_bin" "${go_detect_path}/bin"
 touch "${go_detect_path}/bin/one"
 # shellcheck disable=SC2016
 write_stub_to_dir "$go_detect_bin" go 'echo "go $*" >>"$CALL_LOG"
+# A go.mod here asks for a newer Go, which go would download for these commands.
+case "$1" in env | version) [ "${GOTOOLCHAIN:-}" = local ] || exit 1 ;; esac
+[ -z "${GO_STUB_ERROR:-}" ] || { echo "$GO_STUB_ERROR" >&2; exit 2; }
 case "$1 $2" in
 "env GOBIN") ;;
 "env GOPATH") echo "${GO_STUB_PATH:+$GO_STUB_PATH:/second}" ;;
 "version -m")
-	bin() { printf "%s: go1.25.7\n\tpath\t%s\n\tmod\t%s\t%s\t%s\n\tbuild\t-compiler=gc\n%b" "$@"; }
+	bin() { printf "%s: go1.25.7 X:nodwarf5\n\tpath\t%s\n\tmod\t%s\t%s\t%s\n\tbuild\t-compiler=gc\n%b" "$@"; }
 	bin /b/old example.com/tools/old example.com/tools v1.9.0 h1:x= ""
 	bin /b/current example.com/current example.com/current v2.0.0 h1:x= ""
 	bin /b/tagged example.com/tagged example.com/tagged v0.1.0 h1:x= "\tbuild\t-tags=extended,fast\n"
@@ -1765,6 +1865,8 @@ case "$1 $2" in
 	;;
 "list -m")
 	[ "$PWD" = / ] || exit 9
+	# After a failed lookup, go list -e puts the query into .Version.
+	case "$*" in *"{{if not .Error}}{{.Version}}{{end}}"*) unknown="" ;; *) unknown=latest ;; esac
 	printf "example.com/tools v1.10.0\nexample.com/current v2.0.0\nexample.com/tagged v0.2.0\nexample.com/ahead v2.9.0\nexample.com/major/v2 v2.1.0\n"
 	;;
 esac'
@@ -1797,16 +1899,38 @@ if grep -q '^go version' "$CALL_LOG"; then
 	exit 1
 fi
 # A run would install these, which a check cannot foresee.
-echo 'GO_BINARIES=example.com/new,example.com/current@v1.0.0' >"${go_detect_home}/.updatesrc"
-out="$(go_detect --check)"
-grep -q "^  go        can't tell (what GO_BINARIES lists is pinned or not installed yet)$" <<<"$out"
+unchecked='(cannot compare example.com/new, example.com/current@v1.0.0)'
+for case in "example.com/new,example.com/current@v1.0.0|can't tell ${unchecked}|0" \
+	"example.com/new,example.com/current@v1.0.0,example.com/ahead|can't tell ${unchecked}|0" \
+	"example.com/new,example.com/current@v1.0.0,example.com/major/v2@latest|1 outdated ${unchecked}|3" \
+	"example.com/current@v2.0.0,example.com/ahead|up to date|0" "example.com/current@v2.0.0|up to date|0"; do
+	IFS='|' read -r binaries expected expected_rc <<<"$case"
+	echo "GO_BINARIES=${binaries}" >"${go_detect_home}/.updatesrc"
+	rc=0
+	out="$(go_detect --check)" || rc=$?
+	[ "$rc" -eq "$expected_rc" ]
+	grep -Fxq "  go        ${expected}" <<<"$out"
+done
 rm "${go_detect_home}/.updatesrc"
 # An unknown newest version is an error, not a silent skip.
-sed -i.bak 's/example.com\/ahead v2.9.0/example.com\/ahead /' "${go_detect_bin}/go"
+sed -i.bak 's/example.com\/ahead v2.9.0/example.com\/ahead $unknown/' "${go_detect_bin}/go"
 rc=0
 out="$(go_detect)" || rc=$?
 [ "$rc" -eq 1 ]
 grep -q '^ERROR: go: could not find the latest version of example.com/ahead$' <<<"$out"
+rc=0
+out="$(go_detect --check)" || rc=$?
+[ "$rc" -eq 1 ]
+grep -q '^  go        failed (could not find the newest version of ahead)$' <<<"$out"
+grep -q '^              major v2.0.0 -> v2.1.0$' <<<"$out"
+# A go that cannot run is not the same as having no binaries.
+for option in --dry-run --check; do
+	rc=0
+	out="$(GO_STUB_ERROR='go: cannot find GOROOT directory: /gone' go_detect "$option")" || rc=$?
+	[ "$rc" -eq 1 ]
+	grep -q '^go: cannot find GOROOT directory: /gone$' <<<"$out"
+	grep -q '^ERROR: go: go env failed$' <<<"$out"
+done
 
 UPDATES_TEST_CASE
 
@@ -1894,6 +2018,16 @@ out="$(run_ai A=1)"
 grep -q '^Skipping codex: installed by npm, which updates it\.$' <<<"$out"
 grep -q '^Skipping opencode: installed by Homebrew, which updates it\.$' <<<"$out"
 [ "$(grep -v -- ' --version$' "$CALL_LOG")" = "cursor-agent update" ]
+# Homebrew leaves casks alone unless the run upgrades them.
+mkdir -p "${ai_dir}/Caskroom/codex"
+mv "${ai_dir}/lib/node_modules/codex/codex" "${ai_dir}/Caskroom/codex/codex"
+ln -sf "${ai_dir}/Caskroom/codex/codex" "${ai_dir}/bin/codex"
+cask_note='installed as a Homebrew cask; upgrade casks with --brew-mode casks or --full'
+grep -q "^Skipping codex: ${cask_note}\.$" <<<"$(run_ai A=1)"
+out="$(PATH="${ai_dir}/bin:${PATH}" "$SCRIPT" --only codex --check --no-color 2>&1)"
+grep -q "^  codex     skipped (${cask_note})$" <<<"$out"
+out="$(PATH="${ai_dir}/bin:${PATH}" "$SCRIPT" --only codex --brew-mode casks --no-emoji --no-color 2>&1)"
+grep -q '^Skipping codex: installed by Homebrew, which updates it\.$' <<<"$out"
 
 UPDATES_TEST_CASE
 
@@ -2282,6 +2416,8 @@ if [ -n "$SYSTEM_NODE" ]; then
 	write_stub_to_dir "$self_update_node_bin" uname 'echo Darwin'
 	# shellcheck disable=SC2016
 	write_stub_to_dir "$self_update_node_bin" brew 'echo "brew $*" >>"$CALL_LOG"'
+	write_stub_to_dir "$self_update_node_bin" python 'exit 127'
+	write_stub_to_dir "$self_update_node_bin" python3 'exit 127'
 	write_stub_to_dir "$self_update_node_bin" node "exec \"$SYSTEM_NODE\" \"\$@\""
 	write_self_update_curl_stub "$self_update_node_bin"
 	create_self_update_fixture "$self_update_node_fixture" "$SELF_UPDATE_NEXT_TEST_VERSION"
@@ -2446,7 +2582,13 @@ write_stub npx 'echo "npx $*" >>"$CALL_LOG"; pwd -P >>"$CALL_LOG"'
 out="$(cd "$skills_project" && env HOME="$skills_npx_home" "$SCRIPT" -n --only skills --no-emoji --no-color)"
 echo "$out" | grep -q '^==> skills END (OK)'
 grep -q '^npx --yes skills update --global$' "$CALL_LOG"
+grep -qx / "$CALL_LOG"
+: >"$CALL_LOG"
+echo 'SKILLS_PROJECT=1' >>"${skills_npx_home}/.updatesrc"
+(cd "$skills_project" && env HOME="$skills_npx_home" "$SCRIPT" -n --only skills --no-emoji --no-color >/dev/null)
+grep -q '^npx --yes skills update --project --global$' "$CALL_LOG"
 grep -Fxq "$(cd "$skills_project" && pwd -P)" "$CALL_LOG"
+echo 'SKILLS_NPX=1' >"${skills_npx_home}/.updatesrc"
 : >"$CALL_LOG"
 out="$(env HOME="$skills_npx_home" "$SCRIPT" --dry-run --only skills --no-emoji --no-color)"
 echo "$out" | grep -q '^DRY RUN: npx --yes skills update --global$'
@@ -2624,10 +2766,11 @@ exit 1
 # shellcheck disable=SC2016
 write_stub npx '
 echo "npx $*" >>"$CALL_LOG"
+echo "npx runs in $PWD" >>"$CALL_LOG"
 echo "{\"example-cli\":\"2.0.0\"}"
 '
 # shellcheck disable=SC2016
-write_stub npm 'echo "npm $*" >>"$CALL_LOG"'
+write_stub npm 'echo "npm $*" >>"$CALL_LOG"; echo "npm runs in $PWD" >>"$CALL_LOG"'
 : >"$CALL_LOG"
 out="$("$SCRIPT" --dry-run --only node --no-emoji --no-color)"
 echo "$out" | grep -q 'DRY RUN: npx --yes npm-check-updates -g --enginesNode --jsonUpgraded --packageManager npm'
@@ -2638,6 +2781,13 @@ fi
 out="$("$SCRIPT" --only node --no-emoji --no-color)"
 echo "$out" | grep -q '^==> node END (OK)'
 grep -q '^npx --yes npm-check-updates -g --enginesNode --jsonUpgraded --packageManager npm$' "$CALL_LOG"
+# npx would run a copy that the current project brings along. npm goes with it,
+# because asdf and mise choose the Node version by directory.
+grep -qx 'npx runs in /' "$CALL_LOG"
+[ "$(grep '^npm runs in ' "$CALL_LOG" | sort -u)" = 'npm runs in /' ]
+: >"$CALL_LOG"
+"$SCRIPT" --check --only node --no-emoji --no-color >/dev/null 2>&1 || true
+grep -qx 'npx runs in /' "$CALL_LOG"
 
 UPDATES_TEST_CASE
 
@@ -3119,6 +3269,18 @@ write_stub sudo 'echo "sudo $*" >>"$CALL_LOG"; if [ "${1:-}" = "-n" ]; then shif
 : >"$CALL_LOG"
 out="$(PATH="$LINUX_PM_PATH" "$SCRIPT" --only linux --non-interactive --dry-run --no-emoji --no-color)"
 echo "$out" | grep -q 'DRY RUN:.*dnf upgrade'
+
+# Without root or sudo, a default run skips the module and --only fails it.
+no_sudo_bin="${tmp_dir}/no-sudo-bin"
+mkdir -p "$no_sudo_bin"
+write_stub_to_dir "$no_sudo_bin" id 'echo 1000'
+rm -f "${stub_bin}/sudo" "${LINUX_PM_PATH#*:}/sudo"
+out="$(PATH="${no_sudo_bin}:${LINUX_PM_PATH}" "$SCRIPT" --dry-run --skip "brew,shell,repos,winget,node,bun,python,uv,mas,pipx,rustup,gh,claude,codex,opencode,cursor,pi,skills,mise,go,macos" --no-emoji --no-color 2>&1)"
+grep -q '^Skipping linux: requires root or sudo\.$' <<<"$out"
+if PATH="${no_sudo_bin}:${LINUX_PM_PATH}" "$SCRIPT" --dry-run --only linux --no-emoji --no-color >/dev/null 2>&1; then
+	echo "Expected --only linux to fail without root or sudo" >&2
+	exit 1
+fi
 
 UPDATES_TEST_CASE
 
@@ -3815,7 +3977,9 @@ check_stub rustup '"check") printf "stable-x - Update available : 1.99.0 (aaa 20
 check_stub mas '"outdated") printf " 497799835  Microsoft Outlook  (27.2     -> 27.3)\n" ;;'
 check_stub gh '"extension list") printf "gh stack\tgithub/gh-stack\tv0.1.1\n" ;;
 "extension upgrade --all --dry-run") echo "[     stack]: would have upgraded from v0.1.1 to v0.3.0" ;;'
-check_stub mise '"outdated --no-header") printf "jq  1  1.7  1.8.2 ~/.config/mise/config.toml\nnew  1  [MISSING]  2 x\n" ;;'
+check_stub mise '"outdated --no-header") printf "jq  1  1.7  1.8.2 ~/.config/mise/config.toml\nnew  1  [MISSING]  2 x\n" ;;
+"version --json") printf "{\n  \"version\": \"2026.11.0 linux-x64 (2026-11-03)\",\n  \"latest\": \"2026.12.16\"\n}\n" ;;
+doctor) echo "self_update_available: yes"; exit 1 ;;'
 check_stub claude '"never") ;;'
 check_stub softwareupdate '"-l") printf "* Label: macOS 27.3.1-26C91\n\tTitle: macOS 27.3.1, Version: 27.3.1, Size: 6277347KiB, Recommended: YES,\n" ;;'
 write_stub_to_dir "$check_bin" uname 'echo Darwin'
@@ -3847,11 +4011,12 @@ diff - <(grep -v '^Checking' <<<"$out") <<'EXPECTED'
   gh        1 outdated
               stack v0.1.1 -> v0.3.0
   claude    can't tell (claude has no command that only checks)
-  mise      1 outdated
+  mise      2 outdated
               jq 1.7 -> 1.8.2
+              mise 2026.11.0 -> 2026.12.16
   macos     1 outdated
               macOS 27.3.1 27.3.1
-==> CHECK packages=14 outdated=10 current=0 unknown=1 skip=0 fail=0
+==> CHECK packages=15 outdated=10 current=0 unknown=1 skip=0 fail=0
 EXPECTED
 
 # JSONL carries every package and one result per module.
@@ -3860,12 +4025,12 @@ run_check_cli --json --only "$check_modules" 2>/dev/null >"${tmp_dir}/check.json
 import json, sys
 events = [json.loads(line) for line in open(sys.argv[1])]
 outdated = [e for e in events if e["event"] == "outdated"]
-assert len(outdated) == 14, outdated
+assert len(outdated) == 15, outdated
 assert {k: outdated[1][k] for k in ("module", "package", "from", "to")} == {"module": "brew", "package": "python@3.13", "from": "3.13.2", "to": "3.13.3"}
 results = {e["module"]: (e["status"], e["count"]) for e in events if e["event"] == "check_result"}
 assert results["brew"] == ("outdated", 2) and results["claude"] == ("unknown", 0), results
 summary = events[-1]
-assert summary["event"] == "check_summary" and summary["packages"] == 14 and summary["unknown"] == 1, summary
+assert summary["event"] == "check_summary" and summary["packages"] == 15 and summary["unknown"] == 1, summary
 assert not any(e["event"].startswith("module_") for e in events)
 PYTHON
 
@@ -3898,6 +4063,41 @@ out="$(run_check_cli --only uv 2>&1)" || rc=$?
 grep -q '^  uv        failed (error: no network)$' <<<"$out"
 grep -q '^              ruff 0.1.0 -> 0.2.0$' <<<"$out"
 grep -q '^==> CHECK packages=1 outdated=0 current=0 unknown=0 skip=0 fail=1$' <<<"$out"
+
+# Older versions of uv do not name the new version, or cannot list tools.
+check_stub uv '"tool list --outdated") echo "error: unexpected argument '"'--outdated'"' found" >&2; exit 2 ;;
+"self update --dry-run") echo "Would update uv from v0.10.8 to the latest version" >&2 ;;'
+rc=0
+out="$(run_check_cli --only uv 2>&1)" || rc=$?
+[ "$rc" -eq 3 ]
+grep -q '^  uv        1 outdated (this uv has no uv tool list --outdated)$' <<<"$out"
+grep -q '^              uv 0.10.8 -> latest$' <<<"$out"
+check_stub uv '*) echo "error: unexpected argument found" >&2; exit 2 ;;'
+out="$(run_check_cli --only uv 2>&1)"
+grep -q "^  uv        can't tell (this uv has no uv tool list --outdated)$" <<<"$out"
+
+# pipx and gh list what they found before they fail for another package.
+check_stub pipx '"list --outdated") echo "pycowsay: 0.0.0.1 -> 0.0.0.2"; echo "black: no index" >&2; exit 1 ;;'
+check_stub gh '"extension list") printf "gh stack\tgithub/gh-stack\tv0.1.1\n" ;;
+"extension upgrade --all --dry-run") printf "[stack]: would have upgraded from v0.1.1 to v0.3.0\n[ dash]: HTTP 404\n"; echo "X Failed upgrading extensions" >&2; exit 1 ;;'
+rc=0
+out="$(run_check_cli --only pipx,gh 2>&1)" || rc=$?
+[ "$rc" -eq 1 ]
+grep -q '^  pipx      failed (black: no index)$' <<<"$out"
+grep -q '^              pycowsay 0.0.0.1 -> 0.0.0.2$' <<<"$out"
+grep -q '^  gh        failed (X Failed upgrading extensions)$' <<<"$out"
+grep -q '^              stack v0.1.1 -> v0.3.0$' <<<"$out"
+grep -q '^==> CHECK packages=2 outdated=0 current=0 unknown=0 skip=0 fail=2$' <<<"$out"
+
+# mise: a package manager updates its own copy, and a failed lookup is no answer.
+for case in '\"2026.12.16\"|no|up to date' '\"2026.11.0\"|yes|up to date' "null|yes|can't tell (could not find the newest version of mise)"; do
+	IFS='|' read -r latest available expected <<<"$case"
+	check_stub mise '"outdated --no-header") ;;
+"version --json") echo "{\"version\": \"2026.11.0 linux-x64\", \"latest\": '"$latest"'}" ;;
+doctor) echo "self_update_available: '"$available"'"; exit 1 ;;'
+	out="$(run_check_cli --only mise 2>&1)"
+	grep -Fxq "  mise      ${expected}" <<<"$out"
+done
 
 # npm-check-updates fails without a word when it finds VOLTA_HOME, and gh needs
 # a login. A run skips both, unless --only asks for them.
@@ -3961,6 +4161,62 @@ grep -q '^              bash 5.2.15-2+b2 -> 5.2.15-2+b13$' <<<"$out"
 
 UPDATES_TEST_CASE
 
+run_test "--check lists what dnf, yum, and zypper report" <<'UPDATES_TEST_CASE'
+ensure_linux_pm_path
+pm_bin="${tmp_dir}/pm-bin"
+mkdir -p "$pm_bin"
+write_stub_to_dir "$pm_bin" uname 'echo Linux'
+write_stub_to_dir "$pm_bin" rpm 'printf "short.noarch\t1-1\nold.x86_64\t1.0-1\n"'
+# check_pm <expected exit status>: compare the lines on stdin with the output.
+check_pm() {
+	local rc=0
+	PATH="${pm_bin}:${LINUX_PM_PATH#*:}" "$SCRIPT" --only linux --check --no-color >"${pm_bin}.out" 2>&1 || rc=$?
+	[ "$rc" -eq "$1" ]
+	diff - <(grep -v -e '^Checking' -e '^==>' "${pm_bin}.out")
+}
+# A long value moves the rest of its row to indented lines. dnf 5 has a heading
+# for upgrades, and packages that replace others can be the only ones.
+write_stub_to_dir "$pm_bin" dnf 'cat <<ROWS
+Upgrades
+a-package-with-a-very-long-name.x86_64
+                         1:1.2.3-1.el7
+                                              updates
+short.noarch             2-1                  updates
+
+Obsoleting Packages
+new.x86_64               2.0-1                updates
+    old.x86_64           1.0-1                @System
+short.noarch             2-1                  updates
+    short-old.noarch     1-1                  @System
+ROWS
+exit 100'
+check_pm 3 <<'EXPECTED'
+  linux     3 outdated
+              a-package-with-a-very-long-name.x86_64 1:1.2.3-1.el7
+              short.noarch 1-1 -> 2-1
+              new.x86_64 2.0-1
+EXPECTED
+write_stub_to_dir "$pm_bin" dnf 'exit 100'
+check_pm 1 <<<'  linux     failed (could not parse the dnf output)'
+write_stub_to_dir "$pm_bin" dnf ':'
+check_pm 0 <<<'  linux     up to date'
+rm "${pm_bin}/dnf"
+
+# zypper refreshes only as root. It exits 106 when it skipped a repository.
+# shellcheck disable=SC2016
+write_stub_to_dir "$pm_bin" zypper '[ -z "${ZYPPER_ROW:-}" ] || echo "v | Main | curl | 8.0-1 | 8.1-1 | x86_64"
+[ "$ZYPPER_RC" -eq 0 ] || echo "Some of the repositories have not been refreshed because of an error." >&2
+exit "$ZYPPER_RC"'
+ZYPPER_RC=0 check_pm 0 <<<'  linux     up to date (as of the last zypper refresh)'
+ZYPPER_RC=106 ZYPPER_ROW=1 check_pm 3 <<'EXPECTED'
+  linux     1 outdated (as of the last zypper refresh; zypper skipped repositories it could not use)
+              curl 8.0-1 -> 8.1-1
+EXPECTED
+ZYPPER_RC=106 check_pm 0 <<<"  linux     can't tell (as of the last zypper refresh; zypper skipped repositories it could not use)"
+ZYPPER_RC=4 check_pm 1 <<<'  linux     failed (Some of the repositories have not been refreshed because of an error.)'
+
+UPDATES_TEST_CASE
+
 run_test "--check fetches repos and counts what a pull would bring" <<'UPDATES_TEST_CASE'
 check_repo_root="${tmp_dir}/check-repos"
 check_repo_home="${tmp_dir}/home-check-repos"
@@ -4011,8 +4267,16 @@ out="$(run_check_repos --check)" || rc=$?
 grep -q '^  repos     failed (aman-apart-setup: local and upstream histories have diverged; reconcile manually; aman-key-setup: Permission denied (publickey).)$' <<<"$out"
 grep -Eq '^              aman-behind-setup [0-9a-f]+ -> [0-9a-f]+$' <<<"$out"
 grep -q '^ssh -o BatchMode=yes ' "$CALL_LOG"
+# When git cannot read a repo at all, both give its reason.
+rm -rf "${check_repo_home}/GitRepos/"aman-{apart,key}-setup
+printf '%064d' 0 >"${check_repo_home}/GitRepos/aman-behind-setup/.git/index"
+unreadable='aman-behind-setup: failed to inspect worktree state: error: bad signature 0x30303030'
+out="$(run_check_repos --check)" && exit 1
+grep -q "^  repos     failed (${unreadable})$" <<<"$out"
+out="$(run_check_repos)" && exit 1
+grep -q "^ERROR: git: .*/${unreadable}$" <<<"$out"
 # When no repo can be pulled, a run skips the module, and so does a check.
-rm -rf "${check_repo_home}/GitRepos/"aman-{apart,key,behind}-setup
+rm -rf "${check_repo_home}/GitRepos/aman-behind-setup"
 out="$(run_check_repos --check)"
 grep -q '^  repos     skipped (Git repo not eligible)$' <<<"$out"
 
@@ -4059,6 +4323,30 @@ out="$(run_changes "$SCRIPT" --only mise --no-color 2>&1)"
 diff - <(sed -n '/^Changed/,/^$/p' <<<"$out") <<'EXPECTED'
 Changed (1)
   mise: node 20.18.0 -> 20.18.1
+
+EXPECTED
+# rustup also moves itself, and a toolchain named after a version without a patch.
+# shellcheck disable=SC2016
+write_stub_to_dir "$changes_bin" rustup 'if [ -e "$CHANGES_STATE" ]; then new=1; else new=0; fi
+case "$*" in
+"toolchain list")
+	# A rust-toolchain.toml here names a toolchain, which rustup would install.
+	[ "${RUSTUP_AUTO_INSTALL:-1}" = 0 ] || exit 64
+	printf "stable-x (active, default)\n1.95-x\n1.94.0-x\n"
+	;;
+"run stable-x rustc --version") echo "rustc 1.96.$new (aaa 2026-01-01)" ;;
+"run 1.95-x rustc --version") echo "rustc 1.95.$new (bbb 2026-01-01)" ;;
+"run 1.94.0-x rustc --version") echo "rustc 1.94.0 (ddd 2026-01-01)" ;;
+--help) printf "rustup 1.29.%s (ccc 2026-01-01)\n\nThe Rust toolchain installer\n" "$((new + 3))" ;;
+update) touch "$CHANGES_STATE" ;;
+*) echo "unexpected: $*" >&2; exit 64 ;;
+esac'
+out="$(run_changes "$SCRIPT" --only rustup --no-color 2>&1)"
+diff - <(sed -n '/^Changed/,/^$/p' <<<"$out") <<'EXPECTED'
+Changed (3)
+  rustup: stable-x 1.96.0 (aaa 2026-01-01) -> 1.96.1 (aaa 2026-01-01)
+  rustup: 1.95-x 1.95.0 (bbb 2026-01-01) -> 1.95.1 (bbb 2026-01-01)
+  rustup: rustup 1.29.3 -> 1.29.4
 
 EXPECTED
 out="$(run_changes "$SCRIPT" --only brew --dry-run --no-color 2>&1)"
@@ -4274,8 +4562,96 @@ UPDATES_TEST_CASE
 
 run_test "Unix self-update works when started as a bare file name" <<'UPDATES_TEST_CASE'
 setup_self_update_case bare-name
+# Python must not import this instead of its own json module.
+echo 'raise SystemExit(1)' >"${su_dir}/install/json.py"
 (cd "${su_dir}/install" && "${su_env[@]}" /bin/bash updates --only brew --no-color >/dev/null 2>&1)
 [ "$("$su_script" --version)" = "$SELF_UPDATE_NEXT_TEST_VERSION" ]
+
+UPDATES_TEST_CASE
+
+run_test "a script read from standard input does not self-update the shell" <<'UPDATES_TEST_CASE'
+setup_self_update_case stdin
+# Stands in for the real bash, which $0 names here and PATH would find.
+printf '#!/bin/bash\nexec -a bash /bin/bash "$@"\n' >"${su_dir}/bin/bash"
+chmod +x "${su_dir}/bin/bash"
+cp "${su_dir}/bin/bash" "${su_dir}/bash-before"
+: >"$CALL_LOG"
+rc=0
+(cd "$su_dir" && "${su_env[@]}" bash -s -- --only brew --no-color <"$su_script" >/dev/null 2>&1) || rc=$?
+cmp "${su_dir}/bash-before" "${su_dir}/bin/bash"
+[ "$rc" -eq 0 ]
+grep -q '^brew update$' "$CALL_LOG"
+
+UPDATES_TEST_CASE
+
+run_test "Unix self-update leaves a git checkout alone when git cannot read it" <<'UPDATES_TEST_CASE'
+setup_self_update_case checkout
+"$SYSTEM_GIT" init -q "${su_dir}/install"
+# As when git is missing, or refuses a checkout that another user owns.
+write_stub_to_dir "${su_dir}/bin" git 'exit 128'
+# A linked folder, such as a ~/bin that points into a dotfiles checkout.
+ln -s "${su_dir}/install" "${su_dir}/link"
+"${su_env[@]}" "${su_dir}/link/updates" --only brew --no-color >/dev/null 2>&1
+[ "$("$su_script" --version)" = "$SELF_UPDATE_CURRENT_TEST_VERSION" ]
+out="$("${su_env[@]}" "${su_dir}/link/updates" --doctor --no-color)"
+grep -q '^WARN  self_update_path     git checkout detected' <<<"$out"
+
+UPDATES_TEST_CASE
+
+run_test "an unusable self-update cache neither stops nor clutters a run" <<'UPDATES_TEST_CASE'
+setup_self_update_case bad-cache
+cache_file="${su_dir}/xdg/updates/self-update-amanthanvi_updates.cache"
+mkdir "${su_dir}/xdg/updates"
+# Bash would read the first as octal; the second does not fit into a number.
+for checked_at in 0999 99999999999999999999; do
+	printf 'checked_at=%s\nlatest_tag=v%s\n' "$checked_at" "$SELF_UPDATE_CURRENT_TEST_VERSION" >"$cache_file"
+	cp "$SCRIPT" "$su_script"
+	out="$("${su_env[@]}" "$su_script" --only brew --log-level error --no-color 2>&1)"
+	[ "$("$su_script" --version)" = "$SELF_UPDATE_NEXT_TEST_VERSION" ]
+	[ -z "$out" ]
+done
+rm "$cache_file"
+# A cache directory that another user owns, open or closed to others.
+for mode in u-w u-rwx; do
+	cp "$SCRIPT" "$su_script"
+	chmod "$mode" "${su_dir}/xdg/updates"
+	out="$("${su_env[@]}" "$su_script" --only brew --log-level error --no-color 2>&1)"
+	chmod u+rwx "${su_dir}/xdg/updates"
+	[ "$("$su_script" --version)" = "$SELF_UPDATE_NEXT_TEST_VERSION" ]
+	[ -z "$out" ]
+done
+
+UPDATES_TEST_CASE
+
+run_test "--self-update says when the release check fails" <<'UPDATES_TEST_CASE'
+setup_self_update_case offline
+write_stub_to_dir "${su_dir}/bin" curl 'exit 22'
+out="$("${su_env[@]}" "$su_script" --only brew --self-update --no-color 2>&1)"
+grep -q '^WARN: updates: self-update metadata fetch failed; continuing$' <<<"$out"
+out="$("${su_env[@]}" "$su_script" --only brew --no-color 2>&1)"
+if grep -q 'self-update' <<<"$out"; then
+	echo "Expected no message about a check that nobody asked for" >&2
+	exit 1
+fi
+
+UPDATES_TEST_CASE
+
+run_test "Unix self-update installs nothing whose digest or checksum is wrong" <<'UPDATES_TEST_CASE'
+setup_self_update_case checksums
+sums="${su_dir}/fixture/SHA256SUMS"
+sums_digest="$(sha256_file_test "$sums")"
+# The digest in the release belongs to another script.
+echo '# changed' >>"${su_dir}/fixture/updates"
+out="$("${su_env[@]}" "$su_script" --only brew --no-color 2>&1)"
+grep -q 'self-update script digest mismatch; continuing' <<<"$out"
+[ "$("$su_script" --version)" = "$SELF_UPDATE_CURRENT_TEST_VERSION" ]
+# The digests match, but SHA256SUMS lists another script.
+create_self_update_fixture "${su_dir}/fixture" "$SELF_UPDATE_NEXT_TEST_VERSION"
+printf '%064d  updates\n' 0 >"$sums"
+sed -i.bak "s/${sums_digest}/$(sha256_file_test "$sums")/" "${su_dir}/fixture/release.json"
+out="$("${su_env[@]}" "$su_script" --only brew --no-color 2>&1)"
+grep -q 'self-update checksum mismatch; continuing' <<<"$out"
+[ "$("$su_script" --version)" = "$SELF_UPDATE_CURRENT_TEST_VERSION" ]
 
 UPDATES_TEST_CASE
 

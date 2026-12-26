@@ -29,7 +29,7 @@ sudo mkdir -p /usr/local/bin
 sudo install -m 0755 ./updates /usr/local/bin/updates
 ```
 
-Native Windows (`v2.6.0`, PowerShell 7):
+Native Windows (PowerShell 7):
 
 ```powershell
 $version = '2.6.0'
@@ -138,7 +138,7 @@ Modules are auto-detected: if the underlying command isn’t installed, the modu
 - `rustup`: update Rust toolchains via `rustup update`
 - `gh`: upgrade GitHub CLI extensions via `gh extension upgrade --all`
 - `claude`: update Claude Code via `claude update`, on the release channel you chose there; `CLAUDE_CHANNEL=latest` or `stable` picks one explicitly
-- `codex`, `opencode`, `cursor`: update those CLIs with their own updaters; skipped when a package manager such as npm or Homebrew installed them
+- `codex`, `opencode`, `cursor`: update those CLIs with their own updaters; skipped when a package manager such as npm or Homebrew installed them (Homebrew casks need `--brew-mode casks` or `--full`)
 - `pi`: update the pi AI CLI and installed extensions via `pi update --all`
 - `skills`: update global agent skills via `skills update --global`; `SKILLS_PROJECT=1` also updates the project in the current directory, and `SKILLS_NPX=1` runs the CLI through `npx` when it is not installed
 - `mise`: update mise and upgrade installed tools (`mise self-update`, `mise upgrade`)
@@ -165,11 +165,11 @@ Unsupported modules skip during default selection; explicitly selecting one with
 
 A scheduler starts jobs with a short `PATH`, so tools can seem to be missing, and missing tools are skipped. Set `PATH`, and use `--require` for the modules that must run, so that a missing tool fails the job. Use `-n`, because nobody can answer a prompt. If a run is still going, the next one stops with an error instead of overlapping.
 
-cron (macOS or Linux), daily at 09:00. Cron mails you only what the job prints, which here is one line when a run fails:
+cron (macOS or Linux), daily at 09:00. `--skip linux` leaves out the system packages, because nobody can type the `sudo` password; if you use Homebrew, add `brew` to `--require`. Cron mails you only what the job prints, which here is one line when a run fails:
 
 ```cron
-PATH=/opt/homebrew/bin:/usr/local/bin:/home/me/.local/bin:/usr/bin:/bin
-0 9 * * * updates -n --require brew,node >"$HOME/updates.log" 2>&1 || echo "updates failed: see ~/updates.log"
+PATH=/opt/homebrew/bin:/home/linuxbrew/.linuxbrew/bin:/usr/local/bin:/home/me/.local/bin:/usr/bin:/bin
+0 9 * * * updates -n --skip linux --require node >"$HOME/updates.log" 2>&1 || echo "updates failed: see ~/updates.log"
 ```
 
 systemd user timer (Linux):

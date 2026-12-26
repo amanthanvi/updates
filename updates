@@ -40,9 +40,10 @@ LOG_LEVEL="info"
 LOG_LEVEL_NUM=2
 HUMAN_FD=1
 
-BREW_GREEDY=1
+BREW_GREEDY=0
 BREW_CLEANUP=0
-BREW_CASKS=1
+# Cask upgrades change apps, and macOS 26+ asks for permission first.
+BREW_CASKS=0
 BREW_CASKS_EXPLICIT=0
 
 MAS_UPGRADE=0
@@ -667,14 +668,6 @@ platform_list_contains() {
 	return 1
 }
 
-apply_platform_defaults() {
-	# macOS 26+ introduces App Management prompts for app bundle updates (/Applications).
-	# Default to formula upgrades only unless explicitly opted in.
-	if is_macos && [ "$BREW_CASKS_EXPLICIT" -eq 0 ]; then
-		BREW_CASKS=0
-	fi
-}
-
 set_brew_mode() {
 	local mode="$1"
 	local ctx="${2:-cli}"
@@ -816,7 +809,8 @@ command_forget_pid() {
 
 command_temp_dir() {
 	local target="$1" created
-	created="$(mktemp -d "${TMPDIR:-/tmp}/updates-command.XXXXXX")" || return 1
+	# An absolute path, because Python runs from another directory.
+	created="$(cd "${TMPDIR:-/tmp}" && mktemp -d "$PWD/updates-command.XXXXXX")" || return 1
 	COMMAND_TEMPS+=("$created")
 	printf -v "$target" '%s' "$created"
 }
@@ -966,6 +960,15 @@ command_wait() {
 # Ctrl+C would stop updates while a tool's own workers kept going.
 exec_interruptible() {
 	trap - EXIT INT TERM
+	# Python imports modules from the current directory, and npx prefers a
+	# project's own copy of a package, so a checkout could run its own code here.
+	# npm goes with them: asdf and mise choose the Node version by directory.
+	case "$1" in
+	py | python | python3 | ncu | npm | npx)
+		set -- "$(command_path "$1")" "${@:2}"
+		cd / || exit
+		;;
+	esac
 	# Bash before 4.3 (macOS has 3.2) cannot reset a signal it was started
 	# ignoring, but the zsh that macOS ships can. PATH is passed along because
 	# /etc/zshenv may change it.
@@ -1444,17 +1447,24 @@ python_launcher_resolve() {
 	[ -n "$PYTHON_CMD" ]
 }
 
+# Print the full path of a command. PATH can hold relative folders, which mean
+# something else once we have left the current directory.
+command_path() {
+	local path=""
+	path="$(type -P "$1")"
+	[ "${path#/}" != "$path" ] || path="${PWD}/${path}"
+	stdout_print "$path"
+}
+
 python_run_cmd() {
+	local python=""
 	if ! python_launcher_resolve; then
 		return 1
 	fi
 
-	if [ -n "$PYTHON_CMD_ARG" ]; then
-		"$PYTHON_CMD" "$PYTHON_CMD_ARG" "$@"
-		return $?
-	fi
-
-	"$PYTHON_CMD" "$@"
+	# From /, for the same reason as in exec_interruptible.
+	python="$(command_path "$PYTHON_CMD")"
+	(cd / && "$python" ${PYTHON_CMD_ARG:+"$PYTHON_CMD_ARG"} "$@")
 }
 
 python_capture() {
@@ -1610,6 +1620,14 @@ bun_is_standalone_install() {
 	"${home_dir}/.bun/bin/bun" | "${home_dir}/.bun/bin/bun.exe")
 		return 0
 		;;
+	"${BUN_INSTALL:-${home_dir}/.bun}/bin/bun")
+		# BUN_INSTALL can also name the folder of a Bun that a manager installed.
+		# The folder counts too, because readlink has no -f before macOS 12.3.
+		case "$(cd "${bun_path%/*}" && pwd -P)/ $(readlink -f "$bun_path" 2>/dev/null || readlink "$bun_path")" in
+		*/Cellar/* | */mise/* | */node_modules/*) ;;
+		*) return 0 ;;
+		esac
+		;;
 	esac
 
 	return 1
@@ -1649,19 +1667,20 @@ self_update_resolve_self_path() {
 	*/*) ;;
 	*) self="./${self}" ;;
 	esac
+	# When the script is read from standard input, $0 names the shell.
+	[ -n "$(self_update_script_file_version "$self")" ] || return 1
 	stdout_print "$self"
 	return 0
 }
 
 self_update_is_git_checkout() {
-	local self_path="$1"
-	if ! cmd_exists git; then
-		return 1
-	fi
-
 	local dir=""
-	dir="$(cd "$(dirname "$self_path")" && pwd)"
-	git -C "$dir" rev-parse --is-inside-work-tree >/dev/null 2>&1
+	dir="$(cd "$(dirname "$1")" && pwd -P)"
+	# Not with git: it can be missing, or refuse a checkout another user owns.
+	while [ ! -e "$dir/.git" ]; do
+		[ -n "$dir" ] || return 1
+		dir="${dir%/*}"
+	done
 }
 
 self_update_latest_release_json_github() {
@@ -2065,8 +2084,9 @@ self_update_cache_load() {
 		esac
 	done <"$path"
 
+	# Bash reads a leading zero as octal, and very long numbers overflow.
 	case "$SELF_UPDATE_CACHE_CHECKED_AT" in
-	'' | *[!0-9]*)
+	'' | *[!0-9]* | 0?* | ????????????*)
 		return 2
 		;;
 	esac
@@ -2109,7 +2129,7 @@ self_update_cache_write() {
 	local tmp=""
 
 	dir="$(dirname "$path")"
-	if ! mkdir -p "$dir"; then
+	if ! mkdir -p "$dir" 2>/dev/null; then
 		debug "self-update: failed to create cache dir: $dir"
 		return 1
 	fi
@@ -2121,13 +2141,13 @@ self_update_cache_write() {
 			printf 'checked_at=%s\n' "$checked_at"
 			printf 'latest_tag=%s\n' "$latest_tag"
 		} >"$tmp"
-	); then
+	) 2>/dev/null; then
 		debug "self-update: failed to write cache temp file: $tmp"
-		rm -f "$tmp"
+		rm -f "$tmp" 2>/dev/null
 		return 1
 	fi
 
-	if ! mv "$tmp" "$path"; then
+	if ! mv -f "$tmp" "$path" 2>/dev/null; then
 		debug "self-update: failed to move cache file into place: $path"
 		rm -f "$tmp"
 		return 1
@@ -2219,7 +2239,11 @@ maybe_self_update() {
 
 	if [ "$live_check_needed" -eq 1 ]; then
 		if ! release_json="$(self_update_latest_release_json_github "$repo")"; then
-			debug "self-update: failed to fetch latest release tag; skipping"
+			if [ "$SELF_UPDATE_FORCE_REFRESH" -eq 1 ]; then
+				warn "updates: self-update metadata fetch failed; continuing"
+			else
+				debug "self-update: failed to fetch latest release tag; skipping"
+			fi
 			return 0
 		fi
 	fi
@@ -2455,7 +2479,8 @@ doctor_record() {
 	if json_enabled; then
 		json_emit_doctor_check "$check" "$status" "$message"
 	else
-		printf '%-5s %-20s %s\n' "$(printf '%s' "$status" | tr '[:lower:]' '[:upper:]')" "$check" "$message"
+		# LC_ALL=C, because in Turkish the capital of i is not I.
+		printf '%-5s %-20s %s\n' "$(printf '%s' "$status" | LC_ALL=C tr '[:lower:]' '[:upper:]')" "$check" "$message"
 	fi
 }
 
@@ -2491,13 +2516,13 @@ run_doctor() {
 		if self_update_is_git_checkout "$self_path"; then
 			doctor_record self_update_path warn "git checkout detected; self-update is intentionally disabled"
 		elif [ -L "$self_path" ]; then
-			doctor_record self_update_path warn "symlink install detected; update through its package manager"
+			doctor_record self_update_path warn "symlink install detected; self-update is off, so update the file it points to or reinstall a regular copy"
 		elif [ -w "$(dirname "$self_path")" ]; then
 			doctor_record self_update_path ok "installed copy is writable"
 		elif cmd_exists sudo; then
 			doctor_record self_update_path warn "installed copy is not writable; it updates only with --self-update, which uses sudo (reinstall to ~/.local/bin to avoid it)"
 		else
-			doctor_record self_update_path warn "installed copy is not writable; update through its package manager or reinstall to ~/.local/bin"
+			doctor_record self_update_path warn "installed copy is not writable; reinstall to ~/.local/bin"
 		fi
 	fi
 
@@ -3334,8 +3359,8 @@ module_brew() {
 	ensure_cmd_or_skip brew brew || return $?
 	log "Homebrew $(emoji "🍺")"
 
-	if is_macos && [ "$BREW_CASKS" -eq 0 ] && [ "$BREW_CASKS_EXPLICIT" -eq 0 ] && [ "$BREW_FORMULA_DEFAULT_HINT_EMITTED" -eq 0 ]; then
-		log "Defaulting to brew formula upgrades only on macOS. Enable casks with --brew-mode casks (or --full)."
+	if [ "$BREW_CASKS" -eq 0 ] && [ "$BREW_CASKS_EXPLICIT" -eq 0 ] && [ "$BREW_FORMULA_DEFAULT_HINT_EMITTED" -eq 0 ]; then
+		log "Defaulting to brew formula upgrades only. Enable casks with --brew-mode casks (or --full)."
 		BREW_FORMULA_DEFAULT_HINT_EMITTED=1
 	fi
 
@@ -3391,7 +3416,7 @@ shell_git_is_repo() {
 
 shell_detect_omz_dir() {
 	if [ -n "${ZSH:-}" ] && [ -d "${ZSH}" ]; then
-		stdout_print "$ZSH"
+		stdout_print "${ZSH%"${ZSH##*[!/]}"}"
 		return 0
 	fi
 	local home_dir=""
@@ -3423,8 +3448,9 @@ git_repo_preflight() {
 	# One porcelain v2 status call reports branch, upstream, divergence, and
 	# tracked changes; untracked files never block a fast-forward pull.
 	local status_out=""
-	if ! command_capture status_out "git: inspecting $repo" git -C "$repo" status --porcelain=v2 --branch --untracked-files=no 2>/dev/null; then
-		command_outcome_set fail pull-failed "git: ${repo}: failed to inspect worktree state"
+	[ "$COMMAND_QUIET" -eq 1 ] || command_progress "git: inspecting $repo"
+	if ! query status_out git -C "$repo" status --porcelain=v2 --branch --untracked-files=no; then
+		check_failed 1 || command_outcome_set fail pull-failed "git: ${repo}: failed to inspect worktree state: ${CHECK_NOTE}"
 		return 0
 	fi
 
@@ -3739,8 +3765,8 @@ module_linux() {
 	local -a sudo_prefix=()
 	if [ "$(id -u)" -ne 0 ]; then
 		if ! cmd_exists sudo; then
-			err "linux: requires root or sudo"
-			return 1
+			module_unavailable linux "requires root or sudo"
+			return $?
 		fi
 		sudo_prefix=(sudo)
 		if [ "$NON_INTERACTIVE" -eq 1 ]; then
@@ -4463,32 +4489,40 @@ module_gh() {
 	return 0
 }
 
-# Name the package manager that owns a command, judged by its real path, or
-# print nothing. That manager updates it, so its own updater must not.
-command_manager() {
-	local path="" real=""
+# Say which package manager owns a command, judged by its real path, or print
+# nothing. That manager updates it, so its own updater must not.
+command_manager_note() {
+	local path="" real="" manager=""
 	path="$(command -v "$1" 2>/dev/null)" || return 0
 	real="$(readlink -f "$path" 2>/dev/null)" || real="$path"
 	case "$real" in
-	*/.bun/*) stdout_print Bun ;;
-	*/pnpm/*) stdout_print pnpm ;;
-	*/node_modules/*) stdout_print npm ;;
-	*/Cellar/* | */Caskroom/*) stdout_print Homebrew ;;
-	*/mise/*) stdout_print mise ;;
-	/usr/bin/* | /nix/store/* | /snap/*) stdout_print "the system package manager" ;;
+	*/.bun/*) manager=Bun ;;
+	*/pnpm/*) manager=pnpm ;;
+	*/node_modules/*) manager=npm ;;
+	*/Cellar/*) manager=Homebrew ;;
+	*/Caskroom/*)
+		if [ "$BREW_CASKS" -eq 0 ]; then
+			stdout_print "installed as a Homebrew cask; upgrade casks with --brew-mode casks or --full"
+			return 0
+		fi
+		manager=Homebrew
+		;;
+	*/mise/*) manager=mise ;;
+	/usr/bin/* | /nix/store/* | /snap/*) manager="the system package manager" ;;
 	esac
+	[ -z "$manager" ] || stdout_print "installed by ${manager}, which updates it"
 }
 
 # update_standalone_cli <module> <title> <command> [args...]
 update_standalone_cli() {
-	local module="$1" manager=""
+	local module="$1" note=""
 	log "$2 $(emoji "🤖")"
 	shift 2
 	ensure_cmd_or_skip "$1" "$module" || return $?
 
-	manager="$(command_manager "$1")"
-	if [ -n "$manager" ]; then
-		module_skip_note "$module" "installed by ${manager}, which updates it"
+	note="$(command_manager_note "$1")"
+	if [ -n "$note" ]; then
+		module_skip_note "$module" "$note"
 		return 2
 	fi
 
@@ -4572,6 +4606,9 @@ module_skills() {
 		return 0
 	fi
 
+	# Called by its path, npx stays in the current directory, where the project is.
+	[ "$SKILLS_PROJECT" -eq 0 ] || argv[0]="$(command_path "${argv[0]}")"
+
 	if [ "$NON_INTERACTIVE" -eq 1 ]; then
 		# Not --yes: that also installs updates with critical security findings.
 		# Without a terminal, skills asks nothing and refuses those.
@@ -4617,10 +4654,12 @@ module_mise() {
 # binary was built from local source. A version with a "-" is one chosen commit
 # or prerelease, which @latest could downgrade.
 go_installed_binaries() {
+	# Else a go.mod in the current directory can make go download a toolchain.
+	local -x GOTOOLCHAIN=local
 	local bin_dir="" info=""
-	bin_dir="$(go env GOBIN 2>/dev/null)"
+	bin_dir="$(go env GOBIN)" || return 1
 	if [ -z "$bin_dir" ]; then
-		bin_dir="$(go env GOPATH 2>/dev/null)"
+		bin_dir="$(go env GOPATH)" || return 1
 		[ -n "$bin_dir" ] || return 0
 		bin_dir="${bin_dir%%:*}/bin"
 	fi
@@ -4631,12 +4670,12 @@ go_installed_binaries() {
 			if (path != "" && sum ~ /^h1:/ && version !~ /-/) print name, path, module, version, tags
 			path = module = version = sum = tags = ""
 		}
-		# "/home/me/go/bin/tool: go1.25.7"
+		# "/home/me/go/bin/tool: go1.25.7 X:nodwarf5"
 		/^[^\t]/ {
 			flush()
 			name = $0
-			sub(/: [^:]*$/, "", name)
 			sub(/.*\//, "", name)
+			sub(/: .*/, "", name)
 			gsub(/ /, "_", name)
 		}
 		$1 == "path" { path = $2 }
@@ -4655,9 +4694,10 @@ go_latest_versions() {
 	for module in "$@"; do
 		queries+=("${module}@latest")
 	done
-	# From /, so a go.mod in the current directory cannot affect the answer.
+	# From /, so a go.mod in the current directory cannot affect the answer. For
+	# a failed lookup, .Version is the word "latest".
 	command_capture "$destination" "go: checking ${#queries[@]} installed binaries for updates" \
-		sh -c 'cd / && GOWORK=off exec go list -m -e -f "{{.Path}} {{.Version}}" "$@"' sh "${queries[@]}"
+		sh -c 'cd / && GOWORK=off exec go list -m -e -f "{{.Path}} {{if not .Error}}{{.Version}}{{end}}" "$@"' sh "${queries[@]}"
 }
 
 # go_version_is_newer <installed> <latest>
@@ -4674,7 +4714,7 @@ module_go() {
 
 	local -a specs=()
 	# shellcheck disable=SC2034 # name is for the inventory and --check
-	local entry name package module version tags
+	local entry name package module version tags installed=""
 	local -a packages=() modules=() versions=() all_tags=()
 	if [ -n "$GO_BINARIES" ]; then
 		for entry in $(normalize_module_list "$GO_BINARIES"); do
@@ -4684,13 +4724,17 @@ module_go() {
 			esac
 		done
 	else
+		if ! installed="$(go_installed_binaries)"; then
+			module_unavailable go "go env failed"
+			return $?
+		fi
 		while read -r name package module version tags; do
 			[ -n "$package" ] || continue
 			packages+=("$package")
 			modules+=("$module")
 			versions+=("$version")
 			all_tags+=("$tags")
-		done <<<"$(go_installed_binaries)"
+		done <<<"$installed"
 	fi
 
 	if [ "${#specs[@]}" -eq 0 ] && [ "${#packages[@]}" -eq 0 ]; then
@@ -4900,11 +4944,18 @@ check_linux() {
 		[ "$status" -eq 0 ] || [ "$status" -eq 100 ] || check_failed || return 1
 		local installed=""
 		query installed rpm -qa --qf '%{NAME}.%{ARCH}\t%{VERSION}-%{RELEASE}\n' || installed=""
-		check_add "$(awk -F '\t' '
+		# "bash.x86_64 5.1.8-9.el9 baseos". An indented line continues a row that
+		# is too wide, or names a package that the one above it replaces.
+		check_add "$(awk '
 			NR == FNR { version[$1] = $2; next }
-			/^Obsoleting/ { exit }
-			{ if (split($0, field, " ") == 3) print field[1] "\t" version[field[1]] "\t" field[2] }
+			/^ / { $0 = row $0 }
+			{ row = $0 }
+			NF == 3 && !listed[$1]++ { print $1 "\t" version[$1] "\t" $2 }
 		' <(printf '%s\n' "$installed") <(printf '%s\n' "$raw"))"
+		if [ "$status" -ne 0 ] && [ "${#CHECK_ROWS[@]}" -eq 0 ]; then
+			CHECK_NOTE="could not parse the ${pm} output"
+			return 1
+		fi
 		;;
 	pacman)
 		if cmd_exists checkupdates; then
@@ -4917,9 +4968,16 @@ check_linux() {
 		check_add "$(awk '$3 == "->" && !/\[ignored\]/ { print $1 "\t" $2 "\t" $4 }' <<<"$raw")"
 		;;
 	zypper)
-		query raw env LC_ALL=C zypper --non-interactive --quiet list-updates || check_failed || return 1
+		# 106: zypper skipped repositories that it could not use.
+		query raw env LC_ALL=C zypper --non-interactive --quiet list-updates || status=$?
+		[ "$status" -eq 0 ] || [ "$status" -eq 106 ] || check_failed || return 1
 		# "v | Repository | Name | Current Version | Available Version | Arch"
 		check_add "$(awk -F ' *[|] *' '$1 == "v" { print $3 "\t" $4 "\t" $5 }' <<<"$raw")"
+		CHECK_NOTE="as of the last zypper refresh"
+		if [ "$status" -eq 106 ]; then
+			CHECK_NOTE="${CHECK_NOTE}; zypper skipped repositories it could not use"
+			[ "${#CHECK_ROWS[@]}" -gt 0 ] || return 3
+		fi
 		;;
 	apk)
 		query raw env LC_ALL=C apk version -l '<' || check_failed || return 1
@@ -4954,7 +5012,7 @@ check_bun() {
 	local raw=""
 	if ! query raw bun outdated -g; then
 		case "$COMMAND_STDERR" in
-		*'missing package.json'* | *MissingPackageJSON*) return 0 ;;
+		*'missing package.json'* | *MissingPackageJSON*) ;;
 		*) check_failed || return 1 ;;
 		esac
 	fi
@@ -4962,6 +5020,9 @@ check_bun() {
 	check_add "$(awk -F ' *[|] *' '
 		NF >= 6 && $2 != "Package" && $2 !~ /^-*$/ && $3 != $4 { sub(/ .*/, "", $2); print $2 "\t" $3 "\t" $4 }
 	' <<<"${raw//│/|}")"
+	bun_is_standalone_install || return 0
+	CHECK_NOTE="bun cannot check for its own update"
+	[ "${#CHECK_ROWS[@]}" -gt 0 ] || return 3
 }
 
 check_python() {
@@ -4983,19 +5044,18 @@ check_uv() {
 	ensure_cmd_or_skip uv uv || return $?
 	local raw=""
 	if ! query raw uv tool list --outdated; then
-		[[ "$COMMAND_STDERR" != *'unexpected argument'* ]] || {
-			CHECK_NOTE="this uv has no uv tool list --outdated"
-			return 3
-		}
-		check_failed || return 1
+		[[ "$COMMAND_STDERR" = *'unexpected argument'* ]] || check_failed || return 1
+		CHECK_NOTE="this uv has no uv tool list --outdated"
 	fi
 	# "specify-cli v1.5.0 [latest: 1.5.1]"
 	check_add "$(awk '/\[latest: / { sub(/^v/, "", $2); sub(/\]$/, "", $NF); print $1 "\t" $2 "\t" $NF }' <<<"$raw")"
 	if query raw uv self update --dry-run; then
-		check_add "$(sed -n 's/^Would update uv from v\([^ ]*\) to v\([^ ]*\).*/uv	\1	\2/p' <<<"${raw}"$'\n'"${COMMAND_STDERR}")"
-	elif ! uv_refused_self_update; then
+		# "Would update uv from v0.13.0 to v0.14.0", or "to the latest version"
+		check_add "$(sed -n 's/^Would update uv from v\([^ ]*\) to \(the \)*v*\([^ ]*\).*/uv	\1	\3/p' <<<"${raw}"$'\n'"${COMMAND_STDERR}")"
+	elif ! uv_refused_self_update && [[ "$COMMAND_STDERR" != *'unexpected argument'* ]]; then
 		check_failed || return 1
 	fi
+	[ -z "$CHECK_NOTE" ] || [ "${#CHECK_ROWS[@]}" -gt 0 ] || return 3
 }
 
 check_mas() {
@@ -5008,16 +5068,17 @@ check_mas() {
 
 check_pipx() {
 	ensure_cmd_or_skip pipx pipx || return $?
-	local raw=""
+	local raw="" failed=0
 	if ! query raw pipx list --outdated; then
 		[[ "$COMMAND_STDERR" != *'unrecognized arguments'* ]] || {
 			CHECK_NOTE="this pipx has no pipx list --outdated"
 			return 3
 		}
-		check_failed || return 1
+		check_failed || failed=1
 	fi
 	# "pycowsay: 0.0.0.1 -> 0.0.0.2"
 	check_add "$(awk '$3 == "->" { sub(/:$/, "", $1); print $1 "\t" $2 "\t" $4 }' <<<"$raw")"
+	return "$failed"
 }
 
 check_rustup() {
@@ -5040,7 +5101,7 @@ check_rustup() {
 
 check_gh() {
 	ensure_cmd_or_skip gh gh || return $?
-	local raw=""
+	local raw="" failed=0
 	if ! query raw gh extension list; then
 		gh_extensions_unavailable
 		return $?
@@ -5049,9 +5110,10 @@ check_gh() {
 		module_skip_note gh "no gh extensions installed"
 		return 2
 	fi
-	query raw gh extension upgrade --all --dry-run || check_failed || return 1
+	query raw gh extension upgrade --all --dry-run || check_failed || failed=1
 	# "[ stack]: would have upgraded from v0.1.1 to v0.3.0"
 	check_add "$(sed -nE 's/^ *\[ *([^]]*)\]: would have upgraded from ([^ ]+) to ([^ ]+).*$/\1	\2	\3/p' <<<"${raw}"$'\n'"${COMMAND_STDERR}")"
+	return "$failed"
 }
 
 # check_cannot_tell <module> <command>
@@ -5062,11 +5124,11 @@ check_cannot_tell() {
 }
 
 check_standalone_cli() {
-	local manager=""
+	local note=""
 	ensure_cmd_or_skip "$2" "$1" || return $?
-	manager="$(command_manager "$2")"
-	if [ -n "$manager" ]; then
-		module_skip_note "$1" "installed by ${manager}, which updates it"
+	note="$(command_manager_note "$2")"
+	if [ -n "$note" ]; then
+		module_skip_note "$1" "$note"
 		return 2
 	fi
 	check_cannot_tell "$1" "$2"
@@ -5092,19 +5154,44 @@ check_mise() {
 	query raw mise outdated --no-header || check_failed || return 1
 	# "jq 1 1.7 1.8.2 ~/.config/mise/config.toml": tool, requested, installed, newest
 	check_add "$(awk 'NF >= 4 && $3 !~ /^\[/ { print $1 "\t" $3 "\t" $4 }' <<<"$raw")"
+	local version="" latest=""
+	query raw mise version --json || :
+	# "version": "2026.11.0 linux-x64 (2026-11-03)", "latest": "2026.12.16", or
+	# null when mise could not find out
+	version="$(sed -n 's/.*"version": *"\([^" ]*\).*/\1/p' <<<"$raw")"
+	latest="$(sed -n 's/.*"latest": *"\([^"]*\)".*/\1/p' <<<"$raw")"
+	[ -z "$latest" ] || semver_lt "$version" "$latest" || return 0
+	# A run leaves a package manager's mise to that manager.
+	query raw mise doctor || :
+	[[ "$raw" != *"self_update_available: no"* ]] || return 0
+	if [ -n "$latest" ]; then
+		check_add "mise"$'\t'"$version"$'\t'"$latest"
+		return 0
+	fi
+	CHECK_NOTE="could not find the newest version of mise"
+	[ "${#CHECK_ROWS[@]}" -gt 0 ] || return 3
 }
 
 check_go() {
 	ensure_cmd_or_skip go go || return $?
-	local installed="" newest="" listed=""
+	local installed="" newest="" listed="" known="" entry unchecked="" missing=""
 	listed=" $(normalize_module_list "$GO_BINARIES") "
-	installed="$(go_installed_binaries)"
+	listed="${listed//@latest/}"
+	if ! installed="$(go_installed_binaries)"; then
+		module_unavailable go "go env failed"
+		return $?
+	fi
 	# With GO_BINARIES, check only what it lists without a pinned version.
 	if [ -n "$GO_BINARIES" ]; then
-		installed="$(awk -v listed="${listed//@latest/}" 'index(listed, " " $2 " ")' <<<"$installed")"
+		known="$(awk '{ print " " $2 " " $2 "@" $4 " " }' <<<"$installed")"
+		for entry in $listed; do
+			[[ "$known" = *" ${entry} "* ]] || unchecked="${unchecked}${unchecked:+, }${entry}"
+		done
+		[ -z "$unchecked" ] || CHECK_NOTE="cannot compare ${unchecked}"
+		installed="$(awk -v listed="$listed" 'index(listed, " " $2 " ")' <<<"$installed")"
 		if [ -z "$installed" ]; then
-			CHECK_NOTE="what GO_BINARIES lists is pinned or not installed yet"
-			return 3
+			[ -z "$unchecked" ] || return 3
+			return 0
 		fi
 	fi
 	if [ -z "$installed" ]; then
@@ -5121,12 +5208,14 @@ check_go() {
 	# shellcheck disable=SC2034 # tags only separates the last field
 	while read -r name package module version tags; do
 		latest="$(awk -v module="$module" '$1 == module { print $2; exit }' <<<"$newest")"
-		if [ -z "$latest" ]; then
-			CHECK_NOTE="could not find the newest version of ${module}"
-			return 1
-		fi
+		[ -n "$latest" ] || missing="${missing}${missing:+, }${name}"
 		! go_version_is_newer "$version" "$latest" || check_add "$name"$'\t'"$version"$'\t'"$latest"
 	done <<<"$installed"
+	[ -z "$missing" ] || {
+		CHECK_NOTE="could not find the newest version of ${missing}"
+		return 1
+	}
+	[ -z "$unchecked" ] || [ "${#CHECK_ROWS[@]}" -gt 0 ] || return 3
 }
 
 check_macos() {
@@ -5318,14 +5407,18 @@ inventory_pipx() {
 }
 
 inventory_rustup() {
+	# Else rustup installs the toolchain that a project here asks for.
+	local -x RUSTUP_AUTO_INSTALL=0
 	local toolchains="" toolchain="" version=""
 	query toolchains rustup toolchain list || return 1
 	while read -r toolchain _; do
-		# A toolchain named after a version never changes.
-		case "$toolchain" in '' | [0-9]*) continue ;; esac
 		query version rustup run "$toolchain" rustc --version || continue
 		INVENTORY="${INVENTORY}${toolchain}"$'\t'"${version#rustc }"$'\n'
 	done <<<"$toolchains"
+	# The help begins with "rustup 1.29.3 (edbc831ce 2026-11-02)". Unlike it,
+	# rustup --version can install the toolchain that a project asks for.
+	query version rustup --help || return 0
+	INVENTORY="${INVENTORY}$(awk 'NR == 1 { print "rustup\t" $2 }' <<<"$version")"
 }
 
 inventory_gh() {
@@ -5364,7 +5457,7 @@ inventory_mise() {
 }
 
 inventory_go() {
-	INVENTORY="$(go_installed_binaries | awk '{ print $1 "\t" $4 }')"
+	INVENTORY="$(go_installed_binaries 2>/dev/null | awk '{ print $1 "\t" $4 }')"
 }
 
 # record_change <package> <from> <to>, for the module that is running
@@ -6014,7 +6107,6 @@ main() {
 	exec 4>&"$HUMAN_FD" 5>&1 6>&2
 	init_platform_cache
 	init_colors
-	apply_platform_defaults
 
 	require_supported_platform
 	validate_only_modules_supported

@@ -6,7 +6,7 @@ If anything here disagrees with other docs, update the other docs (or this spec)
 
 ## 0) Metadata
 
-- **Title:** updates v2.6.0 specification
+- **Title:** updates specification
 - **Owner (DRI):** Aman Thanvi (@amanthanvi)
 - **Status:** Released
 - **Last updated:** 2026-12-25
@@ -76,7 +76,7 @@ v2.4 preserves the stable v2 contract. `--check` lists available updates without
 - **Empty:** "All packages are up-to-date" message per module when nothing to upgrade.
 - **Error:** `ERROR: ...` on stderr; module marked FAIL in summary; exit code 1. The closing recap shows why each module failed or was skipped, and the run ends with a `--only` retry hint; `--log-level warn` keeps the failures and the hint, and `error` hides both.
 - **Permission denied:** `WARN:` message when self-update lacks write access or a valid Windows install receipt; the run skips gracefully instead of elevating on Windows.
-- **Offline/degraded:** Self-update silently skips on network failure; individual modules fail based on their own tool's behavior.
+- **Offline/degraded:** Self-update skips on network failure, with a warning only when `--self-update` asked for it; individual modules fail based on their own tool's behavior.
 - **Accessibility:** Plain-text output; emoji disabled with `--no-emoji`; colors disabled with `--no-color` / `NO_COLOR=1`.
 
 ## 3) CLI Contract (v2.0 stability guarantee)
@@ -146,7 +146,7 @@ Configuration:
 Brew:
 
 - `--brew-mode <mode>`: Homebrew upgrade scope. Modes:
-  - `formula` (default on macOS): upgrade formulae only.
+  - `formula` (default): upgrade formulae only.
   - `casks`: upgrade formulae + casks.
   - `greedy`: upgrade formulae + casks (greedy).
 - `--brew-cleanup` / `--no-brew-cleanup`: run `brew cleanup` after upgrade (default disabled, also with `--full`). Homebrew itself cleans up each formula it upgrades and everything every 30 days, unless `HOMEBREW_NO_INSTALL_CLEANUP` is set.
@@ -187,11 +187,9 @@ If you previously used `--brew-casks --no-brew-greedy`, the equivalent is `--bre
 
 | Mode      | `brew update` | `brew upgrade` args                     | Notes                                          |
 | --------- | :-----------: | --------------------------------------- | ---------------------------------------------- |
-| `formula` |      Yes      | `--formula`                             | Default on macOS. Safe; no app bundle changes. |
+| `formula` |      Yes      | `--formula`                             | Default. Safe; no app bundle changes.          |
 | `casks`   |      Yes      | _(no flag — upgrades formulae + casks)_ | Includes cask upgrades.                        |
 | `greedy`  |      Yes      | `--greedy`                              | Includes greedy cask upgrades.                 |
-
-On non-macOS platforms, the default is `formula` (casks are irrelevant on Linux).
 
 `--full` sets `--brew-mode greedy` (among other things).
 
@@ -257,11 +255,11 @@ Control characters in strings are escaped, so every line is valid JSON. `timesta
 
 Lists what a run with the same options would update. It installs nothing, never uses `sudo`, never asks a question, and never self-updates. It may refresh a tool's own index: `brew outdated` updates Homebrew's on Homebrew's schedule, and repos are fetched, not merged. Without a usable `ncu`, `node` runs npm-check-updates through `npx`, which downloads it to npm's cache, as a run does.
 
-- Each selected module ends in one state: outdated, up to date, can't tell, skipped, or failed. "Can't tell" means the tool has no read-only query; it is never reported as up to date.
+- Each selected module ends in one state: outdated, up to date, can't tell, skipped, or failed. "Can't tell" means the tool has no read-only query for all or part of what a run would update, such as a standalone Bun itself; it is never reported as up to date.
 - A check that failed partway still lists what it found, and counts it in `packages`.
 - Exit code: `1` if any query failed, otherwise `3` if anything is outdated, otherwise `0`. "Can't tell" does not affect it.
 - Human output is one line per module, up to 20 packages each (all at `debug`), and a closing `==> CHECK packages=<N> outdated=<N> current=<N> unknown=<N> skip=<N> fail=<N>`. `--json` emits the `outdated`, `check_result`, and `check_summary` events instead of module events.
-- System package managers answer from their last index refresh, because refreshing needs root; the module's remark names the command that refreshes it.
+- System package managers answer from their last index refresh, because refreshing needs root; the module's remark names the command that refreshes it. When zypper skipped repositories (exit code `106`), the remark says so, and an empty list is "can't tell".
 - A repo that a run would skip is not fetched, and one whose history has diverged is a failure, as in a run. Fetches use SSH in batch mode unless a custom SSH command is configured.
 - Candidates are what the tool reports. Guards that run at upgrade time, such as the npm engine check, can still skip one.
 
@@ -402,7 +400,7 @@ If `UPDATES_SELF_UPDATE_REPO` is set, the CLI **MUST** print an error and exit `
 - Each module has a canonical public name; the Unix implementation uses Bash functions named `module_<name>()`, while the native Windows implementation uses PowerShell functions with the same public module names.
 - Modules are run sequentially in a fixed order.
 - Some modules are **opt-in** in default runs for safety (`mas`, `macos`).
-- On macOS, `--brew-mode` defaults to `formula` (safe).
+- `--brew-mode` defaults to `formula` (safe).
 - Modules are command-driven and auto-detected.
 - Unsupported modules auto-skip in default runs; `--only <module>` against an unsupported module **MUST** exit `2`.
 
@@ -579,7 +577,7 @@ Purpose: upgrade Bun global packages and, when safe, the Bun CLI itself.
 - Requires: `bun`
 - Non-dry-run:
   - `bun update -g`; Bun's "No package.json, so nothing to update" failure (no global packages installed) is reported as up to date
-  - `bun upgrade` only when Bun appears standalone-installed; if Bun appears package-managed or ownership is unclear, CLI self-update is skipped on native Windows
+  - `bun upgrade` only when Bun appears standalone-installed, in `~/.bun/bin` or `$BUN_INSTALL/bin`; if Bun appears package-managed or ownership is unclear, CLI self-update is skipped
 - Side effects: upgrades Bun global packages; may upgrade the Bun CLI when ownership is clearly standalone.
 
 ### 8.8 `python`
@@ -687,8 +685,8 @@ Purpose: update binaries installed with `go install`.
 - Detection, when `GO_BINARIES` is unset: `go version -m` on `$GOBIN`, or `bin` in the first `$GOPATH` entry. It includes binaries that `go install <package>@<version>` built, which carry a module checksum. It leaves out ones built from local source, and ones at a commit or prerelease, because `@latest` could downgrade them.
   - Looks up each module with `go list -m <module>@latest` and runs `go install <package>@latest` only when that is newer, keeping the binary's `-tags`.
   - A module whose newest version cannot be found fails the module; the others are still updated.
-- `GO_BINARIES`: CSV of `package` or `package@version`, `@latest` when omitted. Each entry is installed on every run, and detection is off.
-- With nothing to update, default runs skip and `--only go` fails.
+- `GO_BINARIES`: CSV of `package` or `package@version`, `@latest` when omitted. Each entry is installed on every run, and detection is off. On macOS and Linux, `--check` names the entries it cannot compare, such as ones that are not installed or pinned to another version, and says "can't tell" unless something else is outdated.
+- With nothing to update, or when `go env` fails, default runs skip and `--only go` fails. On macOS and Linux, a failure of `go env` is shown in go's own words.
 - Side effects: rebuilds and installs Go binaries to `$GOBIN` or `$GOPATH/bin`.
 
 ### 8.18 `macos`
@@ -712,7 +710,7 @@ Purpose: upgrade GitHub CLI extensions; `gh` itself belongs to its package manag
 Purpose: update AI coding CLIs that a package manager does not own.
 
 - Non-dry-run: `codex update`, `opencode upgrade`, `cursor-agent update`
-- Skips when the command's real path belongs to a package manager (npm, Bun, pnpm, Homebrew, mise, the system's; on Windows also Scoop, winget, and Chocolatey), because that manager updates it. The path of a wrapper script says nothing, so its tool's updater decides.
+- Skips when the command's real path belongs to a package manager (npm, Bun, pnpm, Homebrew, mise, the system's; on Windows also Scoop, winget, and Chocolatey), because that manager updates it. A Homebrew cask is updated only when the run upgrades casks; otherwise the skip reason names `--brew-mode casks`. The path of a wrapper script says nothing, so its tool's updater decides.
 - `codex update` failing with "Could not detect the Codex installation method" is a skip.
 
 ## 9) Self-Update
@@ -747,6 +745,7 @@ Purpose: update AI coding CLIs that a package manager does not own.
   - `CI` environment variable is set
   - Running from a git checkout (development)
   - Installed as a symlink
+  - Read from standard input, for example `bash -s < updates`
 - Eligible releases **MUST** be published (`draft=false`, `prerelease=false`), immutable, and expose GitHub asset `digest` values for the required assets.
 - Verification flow:
   - download the required assets
@@ -781,6 +780,7 @@ Purpose: update AI coding CLIs that a package manager does not own.
   - a valid `install-source.json`
   - a user-writable install root proven by a real create/delete probe
   - a non-symlink, non-git-checkout, non-mixed/manual partial install
+- On native Windows, an install counts as a git checkout when Git tracks its `updates.ps1`. One that only sits below another repository, such as a versioned home folder, does not.
 - Native Windows apply flow:
   - validate receipt + release metadata
   - download and verify `updates-windows.zip`, `updates-release.json`, and `SHA256SUMS`
@@ -802,6 +802,7 @@ Purpose: update AI coding CLIs that a package manager does not own.
   - Malicious or tampered GitHub release asset: mitigated by immutable releases, GitHub asset digests, `SHA256SUMS`, manifest validation, and HTTPS.
   - pip parallel upgrades retain separate package logs; replay happens as each worker completes.
   - `--pip-force` is explicitly opt-in and documented as unsafe.
+  - Untrusted current directory: on Unix, Python and pip run from `/`, so a checkout cannot supply modules to them or appear as an installed package.
 - **Privilege escalation:** `updates` uses `sudo` for Linux system package upgrades and, only with an explicit `--self-update`, to replace a copy installed in a directory you cannot write to. `mas` runs `sudo` itself. Native Windows self-update never elevates; unknown or non-writable layouts warn and skip.
 
 ## 11) Reliability & Failure Modes
@@ -939,6 +940,7 @@ Invariants (enforced in CI/release):
 - Tag version `vX.Y.Z` **MUST** match `$script:UpdatesVersion = 'X.Y.Z'`.
 - Tag version `vX.Y.Z` **MUST** match `updates-release.json` `version`.
 - `CHANGELOG.md` **MUST** contain a header `## [X.Y.Z]` for the release.
+- The default `$Version` in `install-windows.ps1`, `$version` in `README.md`, and the title of this document **MUST** name the release version.
 - Published GitHub Releases **MUST** include `updates`, `updates-windows.zip`, `updates-release.json`, and `SHA256SUMS`.
 - Published GitHub Releases **MUST** be immutable before they are eligible for runtime self-update.
 - Required release assets **MUST** expose GitHub `digest` values and pass local verification before publish.
@@ -948,8 +950,8 @@ Maintainer workflow:
 
 - `./scripts/release.sh X.Y.Z` (validates invariants, runs lint/tests, creates annotated tag).
 - Local release orchestration and the GitHub release workflow **MUST** call the same `release_validate_invariants` implementation.
-- Create a draft release, upload `updates`, `updates-windows.zip`, `updates-release.json`, and `SHA256SUMS`, verify uploaded asset digests and downloaded smoke artifacts, then publish.
-- Post-publish, run `gh release verify <tag>` and `gh release verify-asset <tag> <artifact-path>`.
+- Create a draft release, upload `updates`, `updates-windows.zip`, `updates-release.json`, and `SHA256SUMS`, verify uploaded asset digests, then publish.
+- Post-publish, download the assets and verify them again, then run `gh release verify <tag>` and `gh release verify-asset <tag> <artifact-path>`.
 
 ## 16) Internal Structure
 

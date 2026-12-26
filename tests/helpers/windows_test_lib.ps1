@@ -933,11 +933,11 @@ function Invoke-WindowsSignalCase {
         -ArgumentList @(
             '-NoLogo',
             '-NoProfile',
-            '-File', $helperPath,
-            '-InstallRoot', $InstallRoot,
+            '-File', ('"{0}"' -f $helperPath),
+            '-InstallRoot', ('"{0}"' -f $InstallRoot),
             '-SignalType', $SignalType,
-            '-ReadyPath', $ReadyPath,
-            '-ResultPath', $resultPath,
+            '-ReadyPath', ('"{0}"' -f $ReadyPath),
+            '-ResultPath', ('"{0}"' -f $resultPath),
             '-BootstrapArguments', ('"{0}"' -f $BootstrapArguments)
         ) `
         -WorkingDirectory $InstallRoot `

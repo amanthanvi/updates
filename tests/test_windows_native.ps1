@@ -277,6 +277,78 @@ if (Should-RunTest 'install-windows.ps1 same-version reinstall preserves valid r
     }
 }
 
+if (Should-RunTest 'install-windows.ps1 names what is wrong with a local ZIP') {
+    Invoke-TestCase 'install-windows.ps1 names what is wrong with a local ZIP' {
+        Invoke-WithTempInstall {
+            param($testRoot)
+            $common = @('-NoLogo', '-NoProfile', '-File', (Join-Path $repoRoot 'install-windows.ps1'), '-InstallRoot', (Join-Path $testRoot 'install'), '-SourceZip')
+            $missing = Invoke-ProcessCapture -FilePath (Get-PwshPath) -ArgumentList ($common + @((Join-Path $testRoot 'missing.zip'), '-SourceZipSha256', ('0' * 64))) -WorkingDirectory $repoRoot
+            Assert-Equal -Expected 2 -Actual $missing.ExitCode -Message "a missing ZIP should be a usage error`n$($missing.Output)"
+            Assert-Match -Text $missing.Output -Pattern 'source zip not found' -Message 'the missing ZIP should be named'
+
+            foreach ($case in @(
+                @{ File = 'install-source.json'; Field = 'channel'; Pattern = 'install-source\.json does not match' },
+                @{ File = "versions/$currentReleaseVersion/manifest.json"; Field = 'bootstrap_min'; Pattern = 'payload manifest does not match' }
+            )) {
+                $layout = Join-Path $testRoot $case.Field
+                Install-RepoWindowsRuntime -RepoRoot $repoRoot -InstallRoot $layout -Version $currentReleaseVersion -WithReceipt
+                Write-Utf8NoBom -Path (Join-Path $layout 'previous.txt') -Content ''
+                $jsonPath = Join-Path $layout $case.File
+                $data = Get-Content -LiteralPath $jsonPath -Raw | ConvertFrom-Json -AsHashtable
+                $data.Remove($case.Field)
+                Write-JsonFile -Path $jsonPath -Data $data
+                $zipPath = Join-Path $testRoot ($case.Field + '.zip')
+                Compress-Archive -Path (Join-Path $layout '*') -DestinationPath $zipPath
+                $result = Invoke-ProcessCapture -FilePath (Get-PwshPath) -ArgumentList ($common + $zipPath) -WorkingDirectory $repoRoot
+                Assert-Equal -Expected 2 -Actual $result.ExitCode -Message "a ZIP without $($case.Field) should be refused`n$($result.Output)"
+                Assert-Match -Text $result.Output -Pattern $case.Pattern -Message "the file without $($case.Field) should be named"
+            }
+        }
+    }
+}
+
+if (Should-RunTest 'install-windows.ps1 follows the current folder of a PowerShell session') {
+    Invoke-TestCase 'install-windows.ps1 follows the current folder of a PowerShell session' {
+        Invoke-WithTempInstall {
+            param($testRoot)
+            $folder = Join-Path $testRoot 'session folder'
+            $null = New-Item -ItemType Directory -Path $folder
+            $fixture = New-SelfUpdateFixture -Root $testRoot -Version $currentReleaseVersion
+            Copy-Item -LiteralPath $fixture.ZipPath -Destination (Join-Path $folder 'updates-windows.zip')
+            $command = "Set-Location -LiteralPath {0}; & {1} -SourceZip ./updates-windows.zip -InstallRoot ./here" -f (Quote-PowerShellLiteral -Value $folder), (Quote-PowerShellLiteral -Value (Join-Path $repoRoot 'install-windows.ps1'))
+            $result = Invoke-ProcessCapture -FilePath (Get-PwshPath) -ArgumentList @('-NoLogo', '-NoProfile', '-ExecutionPolicy', 'Bypass', '-Command', $command) -WorkingDirectory $testRoot
+            Assert-Equal -Expected 0 -Actual $result.ExitCode -Message "relative paths should install`n$($result.Output)"
+            Assert-FileExists -Path (Join-Path $folder 'here/current.txt') -Message 'the install should be below the current folder'
+        }
+    }
+}
+
+if (Should-RunTest 'install-windows.ps1 succeeds when its temp folder cannot be deleted') {
+    Invoke-TestCase 'install-windows.ps1 succeeds when its temp folder cannot be deleted' {
+        Invoke-WithTempInstall {
+            param($testRoot)
+            $fixture = New-SelfUpdateFixture -Root $testRoot -Version $currentReleaseVersion
+            # Stands in for a virus scanner that still reads a file in that folder.
+            $command = @'
+function Expand-Archive {
+    param([string]$LiteralPath, [string]$DestinationPath, [switch]$Force)
+    Microsoft.PowerShell.Archive\Expand-Archive @PSBoundParameters
+    $global:held = [System.IO.File]::Open((Join-Path (Split-Path -Parent $DestinationPath) 'held'), 'Create', 'Write', 'None')
+}
+& __INSTALLER__ -SourceZip __ZIP__ -InstallRoot __ROOT__
+'@
+            $command = $command.Replace('__INSTALLER__', (Quote-PowerShellLiteral -Value (Join-Path $repoRoot 'install-windows.ps1')))
+            $command = $command.Replace('__ZIP__', (Quote-PowerShellLiteral -Value $fixture.ZipPath))
+            $command = $command.Replace('__ROOT__', (Quote-PowerShellLiteral -Value (Join-Path $testRoot 'install')))
+            $tempFolder = Join-Path $testRoot 'temp'
+            $null = New-Item -ItemType Directory -Path $tempFolder
+            $result = Invoke-ProcessCapture -FilePath (Get-PwshPath) -ArgumentList @('-NoLogo', '-NoProfile', '-ExecutionPolicy', 'Bypass', '-Command', $command) -WorkingDirectory $testRoot -Environment @{ TEMP = $tempFolder; TMP = $tempFolder }
+            Assert-Equal -Expected 1 -Actual @(Get-ChildItem -LiteralPath $tempFolder -Recurse -File -Filter 'held').Count -Message "the folder should have stayed behind`n$($result.Output)"
+            Assert-Equal -Expected 0 -Actual $result.ExitCode -Message "a finished install should succeed`n$($result.Output)"
+        }
+    }
+}
+
 if (Should-RunTest 'install-windows.ps1 replaces a corrupt existing payload') {
     Invoke-TestCase 'install-windows.ps1 replaces a corrupt existing payload' {
         Invoke-WithTempInstall {
@@ -468,6 +540,20 @@ exit 27
     }
 }
 
+if (Should-RunTest 'updates.cmd finds its bootstrap when its name is quoted') {
+    Invoke-TestCase 'updates.cmd finds its bootstrap when its name is quoted' {
+        Invoke-WithTempInstall {
+            param($installRoot)
+            Copy-RepoWindowsCmd -RepoRoot $repoRoot -InstallRoot $installRoot
+            Write-Utf8NoBom -Path (Join-Path $installRoot 'updates.ps1') -Content 'exit 27'
+            $folder = Join-Path $installRoot 'elsewhere'
+            Write-Utf8NoBom -Path (Join-Path $folder 'run.cmd') -Content "@`"updates`"`r`n"
+            $result = Invoke-CmdScript -ScriptPath (Join-Path $folder 'run.cmd') -WorkingDirectory $folder -Environment @{ PATH = '{0};{1}' -f $installRoot, $env:PATH }
+            Assert-Equal -Expected 27 -Actual $result.ExitCode -Message "a quoted name found on PATH should start the sibling bootstrap`n$($result.Output)"
+        }
+    }
+}
+
 if (Should-RunTest 'updates.ps1 launches the current payload from current.txt') {
     Invoke-TestCase 'updates.ps1 launches the current payload from current.txt' {
         Invoke-WithTempInstall {
@@ -525,8 +611,9 @@ if (Should-RunTest 'updates.cmd forwards --version through bootstrap to the real
 if (Should-RunTest 'updates.ps1 exits 130 on Ctrl+C') {
     Invoke-TestCase 'updates.ps1 exits 130 on Ctrl+C' {
         Invoke-WithTempInstall {
-            param($installRoot)
+            param($testRoot)
 
+            $installRoot = Join-Path $testRoot 'with a space'
             Copy-RepoWindowsBootstrap -RepoRoot $repoRoot -InstallRoot $installRoot
 
             $readyPath = Join-Path $installRoot 'ctrl-c-ready.txt'
@@ -1627,6 +1714,9 @@ if (Should-RunTest 'native payload self-update applies a verified Windows releas
             $payloadSource = Resolve-RepoWindowsPayloadSource -RepoRoot $repoRoot
             $localAppData = Join-Path $installRoot 'localappdata'
             $null = New-Item -ItemType Directory -Path $localAppData -Force
+            # A damaged folder of the new version must be replaced.
+            New-MatchedVersionedPayload -InstallRoot $installRoot -Version $currentReleaseVersion
+            Write-Utf8NoBom -Path (Join-Path $installRoot "versions/$currentReleaseVersion/manifest.json") -Content '{}'
 
             & {
                 . $payloadSource
@@ -1658,6 +1748,7 @@ if (Should-RunTest 'native payload self-update applies a verified Windows releas
                 }
                 function Invoke-WebRequest {
                     param([string]$Uri, $Headers, [string]$OutFile, [int]$TimeoutSec)
+                    $script:LastDownload = $OutFile
                     switch ($Uri) {
                         'https://example.invalid/updates-windows.zip' { Copy-Item -LiteralPath $fixture.ZipPath -Destination $OutFile -Force }
                         'https://example.invalid/updates-release.json' { Copy-Item -LiteralPath $fixture.ReleaseManifest -Destination $OutFile -Force }
@@ -1668,11 +1759,21 @@ if (Should-RunTest 'native payload self-update applies a verified Windows releas
                 function Invoke-SelfUpdatedRelaunch {
                     param([string[]]$OriginalArgs)
                     [System.IO.File]::WriteAllText($relaunchArgsPath, ($OriginalArgs -join "`n"))
+                    # Something still reads a download when the temp folder is deleted.
+                    $script:HeldDownload = [System.IO.File]::Open($script:LastDownload, 'Open', 'Read', 'None')
                     return 17
                 }
 
                 Ensure-LogFileReady
-                $script:SelfUpdateResult = Invoke-WindowsSelfUpdate -OriginalArgs @('--self-update', '--no-color')
+                $script:HeldDownload = $null
+                try {
+                    $script:SelfUpdateResult = Invoke-WindowsSelfUpdate -OriginalArgs @('--self-update', '--no-color')
+                } finally {
+                    if ($script:HeldDownload) {
+                        $script:HeldDownload.Dispose()
+                        Remove-TestRoot -Path (Split-Path -Parent $script:LastDownload)
+                    }
+                }
             }
 
             Assert-Equal -Expected $currentReleaseVersion -Actual ((Get-Content -LiteralPath (Join-Path $installRoot 'current.txt') -Raw).Trim()) -Message 'current.txt should advance after a verified self-update'
@@ -1988,6 +2089,7 @@ if (Should-RunTest 'native payload self-update refuses a new version that cannot
                 }
 
                 Assert-Equal -Expected $previousReleaseVersion -Actual ((Get-Content -LiteralPath (Join-Path $installRoot 'current.txt') -Raw).Trim()) -Message ("current pointer must remain old after {0} failure" -f $failureStep)
+                Assert-True -Condition (-not (Test-Path -LiteralPath (Join-Path $installRoot (Join-Path 'versions' $currentReleaseVersion)))) -Message 'a version that cannot start must not be installed'
                 Assert-True -Condition (-not (Test-Path Env:UPDATES_SELF_UPDATED)) -Message 'the restart guard should be cleared'
                 Assert-Equal -Expected 'foreign-staging-must-survive' -Actual ([System.IO.File]::ReadAllText($foreignSentinel)) -Message ("self-update must preserve foreign staging after {0} failure" -f $failureStep)
                 $ownedLeftovers = @(Get-ChildItem -LiteralPath (Join-Path $installRoot 'versions') -Directory -Filter ("{0}.*.staging" -f $currentReleaseVersion) -ErrorAction SilentlyContinue | Where-Object { $_.FullName -ne $foreignStagingRoot })
@@ -1995,6 +2097,21 @@ if (Should-RunTest 'native payload self-update refuses a new version that cannot
                 $launch = Invoke-Launcher -InstallRoot $installRoot -ArgumentList @('--version')
                 Assert-Equal -Expected 0 -Actual $launch.ExitCode -Message ("old current must remain runnable after {0} failure`n{1}" -f $failureStep, $launch.Output)
                 Assert-Equal -Expected $previousReleaseVersion -Actual $launch.Stdout.Trim() -Message ("launcher must still execute old current after {0} failure" -f $failureStep)
+            }
+        }
+    }
+}
+
+if (Should-RunTest 'native payload starts a staged payload in a folder with a typographic quote') {
+    Invoke-TestCase 'native payload starts a staged payload in a folder with a typographic quote' {
+        Invoke-WithTempInstall {
+            param($testRoot)
+            $installRoot = Join-Path $testRoot ("O{0}Neil's" -f [char]0x2019)
+            New-MatchedVersionedPayload -InstallRoot $installRoot -Version $currentReleaseVersion
+            & {
+                . (Resolve-RepoWindowsPayloadSource -RepoRoot $repoRoot)
+                $script:InstallRoot = $installRoot
+                Assert-True -Condition (Test-PayloadRuns -VersionRoot (Join-Path $installRoot "versions/$currentReleaseVersion") -ExpectedVersion $currentReleaseVersion) -Message 'the payload should start'
             }
         }
     }
@@ -2072,6 +2189,24 @@ if (Should-RunTest 'native payload self-update rejects redirected mutation roots
     }
 }
 
+if (Should-RunTest 'native payload self-updates an install below a versioned home folder') {
+    Invoke-TestCase 'native payload self-updates an install below a versioned home folder' {
+        Invoke-WithTempInstall {
+            param($testRoot)
+            $installRoot = Join-Path $testRoot 'Programs/updates'
+            Install-RepoWindowsRuntime -RepoRoot $repoRoot -InstallRoot $installRoot
+            & git init --quiet $testRoot
+            & {
+                . (Resolve-RepoWindowsPayloadSource -RepoRoot $repoRoot)
+                $script:InstallRoot = $installRoot
+                Assert-True -Condition (-not (Test-GitCheckout)) -Message 'an install that Git does not track is not a checkout'
+                & git -C $installRoot add updates.ps1
+                Assert-True -Condition (Test-GitCheckout) -Message 'an install that Git tracks is a checkout'
+            }
+        }
+    }
+}
+
 if (Should-RunTest 'native payload self-update skips live metadata fetch when cache is fresh') {
     Invoke-TestCase 'native payload self-update skips live metadata fetch when cache is fresh' {
         Invoke-WithTempInstall {
@@ -2080,6 +2215,7 @@ if (Should-RunTest 'native payload self-update skips live metadata fetch when ca
             Install-RepoWindowsRuntime -RepoRoot $repoRoot -InstallRoot $installRoot -Version $previousReleaseVersion -WithReceipt
             $payloadSource = Resolve-RepoWindowsPayloadSource -RepoRoot $repoRoot
             $localAppData = Join-Path $installRoot 'localappdata'
+            $markerPath = Join-Path $installRoot 'live-metadata-marker.txt'
             $null = New-Item -ItemType Directory -Path $localAppData -Force
 
             & {
@@ -2097,13 +2233,18 @@ if (Should-RunTest 'native payload self-update skips live metadata fetch when ca
                 function Test-InstallRootWritable { return $true }
                 function Test-GitCheckout { return $false }
                 function Test-SymlinkedInstall { return $false }
-                function Get-LatestReleaseMetadata { throw 'Get-LatestReleaseMetadata should not run with a fresh cache' }
+                function Get-LatestReleaseMetadata {
+                    [System.IO.File]::WriteAllText($markerPath, 'fetched')
+                    throw 'Get-LatestReleaseMetadata should not run with a fresh cache'
+                }
 
                 $cachePath = Get-SelfUpdateCachePath
                 $null = Write-SelfUpdateCache -Path $cachePath -CheckedAt (Get-SelfUpdateEpoch) -LatestTag 'v2.0.0'
                 $result = Invoke-WindowsSelfUpdate -OriginalArgs @()
                 Assert-True -Condition ($null -eq $result) -Message 'fresh current-version cache should skip self-update work'
             }
+
+            Assert-True -Condition (-not (Test-Path -LiteralPath $markerPath)) -Message 'fresh current-version cache should not fetch live metadata'
         }
     }
 }
@@ -2285,6 +2426,48 @@ if (Should-RunTest 'native payload force self-update bypasses fresh cache') {
     }
 }
 
+if (Should-RunTest 'native payload runs its modules when self-update goes wrong') {
+    Invoke-TestCase 'native payload runs its modules when self-update goes wrong' {
+        Invoke-WithTempInstall {
+            param($installRoot)
+            Install-RepoWindowsRuntime -RepoRoot $repoRoot -InstallRoot $installRoot -Version $currentReleaseVersion -WithReceipt
+            $savedEnvironment = @{ LOCALAPPDATA = $env:LOCALAPPDATA; TEMP = $env:TEMP; TMP = $env:TMP }
+            $newer = [pscustomobject]@{
+                tag_name   = 'v99.0.0'
+                draft      = $false
+                prerelease = $false
+                immutable  = $true
+                assets     = @('updates-windows.zip', 'updates-release.json', 'SHA256SUMS' | ForEach-Object { [pscustomobject]@{ name = $_; digest = 'sha256:0'; browser_download_url = 'https://example.invalid/' } })
+            }
+            try {
+                foreach ($case in @(
+                    @{ Name = 'a proxy page'; Fetch = { '<html>blocked</html>' }; Warning = 'updates: self-update failed; continuing.' },
+                    @{ Name = 'an empty answer'; Fetch = { }; Warning = 'updates: self-update failed; continuing.' },
+                    @{ Name = 'no network'; Fetch = { throw 'offline' }; Warning = '' },
+                    @{ Name = 'no network for --self-update'; Fetch = { throw 'offline' }; Arguments = @('--self-update'); Warning = 'updates: self-update metadata fetch failed; continuing.' },
+                    @{ Name = 'no temp drive'; Fetch = { $newer }; Temp = 'Q:\missing'; Warning = 'updates: self-update failed; continuing.' }
+                )) {
+                    & {
+                        . (Resolve-RepoWindowsPayloadSource -RepoRoot $repoRoot)
+                        $script:InstallRoot = $installRoot
+                        $script:EffectiveCliArgs = @('--no-config', '--no-color', '--no-emoji') + @($case['Arguments'] | Where-Object { $_ })
+                        $env:LOCALAPPDATA = Join-Path $installRoot $case.Name
+                        if ($case['Temp']) { $env:TEMP = $env:TMP = $case.Temp }
+                        function Test-GitCheckout { return $false }
+                        function Get-LatestReleaseMetadata { & $case.Fetch }
+                        function Invoke-SelectedModules { return 5 }
+                        Assert-Equal -Expected 5 -Actual (Invoke-UpdatesMain) -Message ('the modules should run after {0}' -f $case.Name)
+                        $warnings = @($script:RunWarnings | ForEach-Object Message | Where-Object { $_ -notmatch 'self-update available' })
+                        Assert-Equal -Expected $case.Warning -Actual ($warnings -join '|') -Message ('warnings after {0}' -f $case.Name)
+                    }
+                }
+            } finally {
+                foreach ($name in $savedEnvironment.Keys) { [Environment]::SetEnvironmentVariable($name, $savedEnvironment[$name]) }
+            }
+        }
+    }
+}
+
 if (Should-RunTest 'native payload self-update continues when asset download retries fail') {
     Invoke-TestCase 'native payload self-update continues when asset download retries fail' {
         Invoke-WithTempInstall {
@@ -2349,13 +2532,14 @@ if (Should-RunTest 'native payload hard-errors when UPDATES_SELF_UPDATE_REPO is 
             $null = New-Item -ItemType Directory -Path $emptyPath -Force
 
             foreach ($overrideValue in @('other/repo', '')) {
-                $result = Invoke-Bootstrap -InstallRoot $installRoot -ArgumentList @('--no-color', '--no-emoji') -Environment @{
+                $result = Invoke-Bootstrap -InstallRoot $installRoot -ArgumentList @('--no-color', '--no-emoji', '--json') -Environment @{
                     PATH                     = $emptyPath
                     UPDATES_SELF_UPDATE_REPO = $overrideValue
                 }
 
                 Assert-Equal -Expected 2 -Actual $result.ExitCode -Message 'custom self-update repo override should be a usage error on Windows v2'
-                Assert-Match -Text $result.Output -Pattern 'UPDATES_SELF_UPDATE_REPO' -Message 'error should reference UPDATES_SELF_UPDATE_REPO explicitly'
+                Assert-Match -Text $result.Stderr -Pattern '(?m)^ERROR: UPDATES_SELF_UPDATE_REPO' -Message 'error should reference UPDATES_SELF_UPDATE_REPO explicitly'
+                Assert-Equal -Expected 'error' -Actual (($result.Stdout | ConvertFrom-Json).event) -Message '--json should report the error as an event'
                 Assert-Match -Text $result.Output -Pattern '(?i)(not supported|no longer supported|unsupported)' -Message 'error should explain that custom self-update repos are not supported'
             }
         }
@@ -2411,6 +2595,7 @@ if (Should-RunTest 'native payload self-update skips on release digest mismatch'
                         default { throw "Unexpected download URI: $Uri" }
                     }
                 }
+                function Invoke-SelfUpdatedRelaunch { throw 'a release with the wrong digest must not be relaunched' }
 
                 Ensure-LogFileReady
                 $null = Invoke-WindowsSelfUpdate -OriginalArgs @('--self-update')
@@ -2441,6 +2626,24 @@ if (Should-RunTest 'native payload skips self-update when install receipt is mis
 
             Assert-Equal -Expected 0 -Actual $result.ExitCode -Message 'missing install receipt should skip self-update, not fail the run'
             Assert-Match -Text $result.Output -Pattern '(?is)(receipt.*self-update|self-update.*receipt)' -Message 'missing receipt should be called out in output'
+        }
+    }
+}
+
+if (Should-RunTest 'native payload skips self-update when install receipt is damaged') {
+    Invoke-TestCase 'native payload skips self-update when install receipt is damaged' {
+        Invoke-WithTempInstall {
+            param($installRoot)
+            & {
+                . (Resolve-RepoWindowsPayloadSource -RepoRoot $repoRoot)
+                $script:InstallRoot = $installRoot
+                foreach ($content in @('', 'null', '{}', '[]', '{"kind":"standalone","channel":"github-release","source_repo":"amanthanvi/updates"}')) {
+                    Write-Utf8NoBom -Path (Join-Path $installRoot 'install-source.json') -Content $content
+                    $script:RunWarnings.Clear()
+                    Assert-True -Condition ($null -eq (Get-InstallReceipt)) -Message "the receipt '$content' should not be accepted"
+                    Assert-Equal -Expected 'updates: self-update skipped because install-source.json is invalid.' -Actual ($script:RunWarnings[0].Message) -Message "the receipt '$content' should be named as the reason"
+                }
+            }
         }
     }
 }
@@ -2494,6 +2697,7 @@ if (Should-RunTest 'native payload self-update skips when extracted payload mani
                         default { throw "Unexpected download URI: $Uri" }
                     }
                 }
+                function Invoke-SelfUpdatedRelaunch { throw 'a release with an invalid manifest must not be relaunched' }
 
                 Ensure-LogFileReady
                 $null = Invoke-WindowsSelfUpdate -OriginalArgs @('--self-update')
@@ -3555,6 +3759,12 @@ if (Should-RunTest 'native doctor writability check uses ACLs without writes') {
                 } finally {
                     Set-Acl -LiteralPath $installRoot -AclObject $originalAcl
                 }
+
+                # Only in memory: Set-Acl may be unable to restore a folder that grants nothing but reading.
+                $readOnlyAcl = [System.Security.AccessControl.DirectorySecurity]::new()
+                $readOnlyAcl.AddAccessRule([System.Security.AccessControl.FileSystemAccessRule]::new($sid, [System.Security.AccessControl.FileSystemRights]::ReadAndExecute, [System.Security.AccessControl.AccessControlType]::Allow))
+                function Get-Acl { $readOnlyAcl }
+                Assert-Equal -Expected $false -Actual (Get-PathEffectiveWriteAccess -Path $installRoot) -Message 'a read-only ACL should be reported as non-writable'
             }
             $afterNames = @(Get-ChildItem -LiteralPath $installRoot -Force | ForEach-Object Name)
             Assert-Equal -Expected ($beforeNames -join "`n") -Actual ($afterNames -join "`n") -Message 'ACL writability check must not create probe files'
