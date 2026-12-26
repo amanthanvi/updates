@@ -3991,6 +3991,22 @@ assert summary["event"] == "check_summary" and summary["packages"] == 15 and sum
 assert not any(e["event"].startswith("module_") for e in events)
 PYTHON
 
+# The inventory only supplies installed versions for packages ncu names.
+[ "$(grep -c '^npm ls ' "$CALL_LOG")" -eq 2 ] # human and JSON checks above
+: >"$CALL_LOG"
+check_stub ncu '"--help enginesNode") echo "--enginesNode" ;;
+"-g --enginesNode --jsonUpgraded --packageManager npm") echo "$NCU_JSON" ;;'
+out="$(NCU_JSON='{}' run_check_cli --only node 2>&1)"
+grep -q '^  node      up to date$' <<<"$out"
+rc=0
+out="$(NCU_JSON='{' run_check_cli --only node 2>&1)" || rc=$?
+[ "$rc" -eq 1 ]
+grep -q 'could not parse the npm-check-updates output' <<<"$out"
+if grep -q '^npm ls ' "$CALL_LOG"; then
+	echo "Expected no npm inventory for an empty or invalid plan" >&2
+	exit 1
+fi
+
 # Exit 0 when current, 1 when a query fails, 2 for a contradiction.
 check_stub brew '"outdated --verbose --formula") ;;'
 out="$(run_check_cli --only brew 2>&1)"
