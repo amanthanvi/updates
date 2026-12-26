@@ -887,6 +887,19 @@ if [ "$rc" -eq 0 ]; then
 	exit 1
 fi
 
+sed '/^ORIGINAL_ARGS=(/,$d' "$SCRIPT" >"${tmp_dir}/updates-functions"
+(
+	. "${tmp_dir}/updates-functions"
+	PATH="${tmp_dir}/missing-command-path"
+	COMMAND_STDERR="Could not detect the Codex installation method"
+	inventory_temp_attempted=0
+	command_temp_dir() { inventory_temp_attempted=1; return 1; }
+	if take_inventory codex || [ "$inventory_temp_attempted" -ne 0 ] || [ -n "$COMMAND_STDERR" ]; then
+		echo "Expected missing Codex inventory to skip temporary work and clear stderr" >&2
+		exit 1
+	fi
+)
+
 UPDATES_TEST_CASE
 
 run_test "--brew-mode greedy enables brew upgrade (greedy) on macOS" <<'UPDATES_TEST_CASE'

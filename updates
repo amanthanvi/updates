@@ -5472,6 +5472,16 @@ take_inventory() {
 	[ "$DRY_RUN" -eq 0 ] || return 1
 	json_enabled || [ "$LOG_LEVEL_NUM" -ge 2 ] || return 1
 	declare -F "inventory_$1" >/dev/null 2>&1 || return 1
+	local command_name="$1"
+	case "$1" in
+	linux | python | node) command_name="" ;;
+	cursor) command_name=cursor-agent ;;
+	esac
+	if [ -n "$command_name" ] && ! cmd_exists "$command_name"; then
+		# No query will run to clear the previous command's diagnostic.
+		COMMAND_STDERR=""
+		return 1
+	fi
 	local COMMAND_QUIET=1
 	"inventory_$1"
 }
