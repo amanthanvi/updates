@@ -3738,6 +3738,21 @@ assert any(e.get("message", "").endswith("(got: a\x1b[31mb\x01c\\u0041)") for e 
 
 UPDATES_TEST_CASE
 
+run_test "JSONL package fields round trip exactly" <<'UPDATES_TEST_CASE'
+sed '/^ORIGINAL_ARGS=(/,$d' "$SCRIPT" >"${tmp_dir}/updates-functions"
+local package_fields=($'pkg"\\%s\001' $'1\t%q\r' $'2\\u0041\n')
+(
+	. "${tmp_dir}/updates-functions"
+	JSON=1
+	json_emit_package outdated brew "${package_fields[@]}"
+) | "$SYSTEM_PYTHON3" -c '
+import json, sys
+[event] = [json.loads(line) for line in sys.stdin]
+assert [event[k] for k in ("package", "from", "to")] == sys.argv[1:], event
+' "${package_fields[@]}"
+
+UPDATES_TEST_CASE
+
 run_test "a signal while a tool is starting leaves nothing running" <<'UPDATES_TEST_CASE'
 gap_dir="${tmp_dir}/gap"
 mkdir -p "${gap_dir}/bin"

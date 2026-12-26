@@ -266,6 +266,8 @@ json_timestamp() {
 	JSON_TIMESTAMP_SECONDS="$now"
 }
 
+# json_escape <value> [destination] prints by default. Use a caller-local
+# destination distinct from this function's locals to avoid a subshell.
 json_escape() {
 	local s="$1"
 	s="${s//\\/\\\\}"
@@ -284,7 +286,11 @@ json_escape() {
 			s="${s//$char/$code}"
 		done
 	fi
-	printf '%s' "$s"
+	if [ "$#" -eq 2 ]; then
+		printf -v "$2" '%s' "$s"
+	else
+		printf '%s' "$s"
+	fi
 }
 
 json_emit_message_event() {
@@ -381,8 +387,12 @@ json_emit_summary() {
 json_emit_package() {
 	json_enabled || return 0
 	json_timestamp
+	local escaped_package="" escaped_from="" escaped_to=""
+	json_escape "$3" escaped_package
+	json_escape "$4" escaped_from
+	json_escape "$5" escaped_to
 	printf '{"event":"%s","module":"%s","package":"%s","from":"%s","to":"%s","timestamp":"%s"}\n' \
-		"$1" "$2" "$(json_escape "$3")" "$(json_escape "$4")" "$(json_escape "$5")" "$JSON_TIMESTAMP"
+		"$1" "$2" "$escaped_package" "$escaped_from" "$escaped_to" "$JSON_TIMESTAMP"
 }
 
 json_emit_check_result() {

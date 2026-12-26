@@ -78,6 +78,12 @@
 
 ---
 
+# Performance: JSONL package events on Bash
+
+- [x] Escape the package name and both versions in the current shell, saving three subshells per `outdated` or `upgrade` event.
+
+---
+
 # Feature: v2.4.0 check, changes, new modules, and scheduled runs
 
 - [x] `--check` on Bash and native Windows, with exit `3`, a "can't tell" state, and JSONL events.
