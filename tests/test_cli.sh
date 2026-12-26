@@ -3437,18 +3437,14 @@ progress_run ps-malformed 3 STTY_STUB_ICANON=-icanon STTY_STUB_ECHO=-echo PS_STU
 progress_pids+=($!)
 progress_run ps-dash 3 STTY_STUB_ICANON=-icanon STTY_STUB_ECHO=-echo PS_STUB_GROUPS="     -  5151" &
 progress_pids+=($!)
-# Only the three hint cases need more than ten terminal checks. Keep the
-# first real wait so short commands can finish, then simulate ten timeouts.
-# Later reads use the real stop pipe again. The helper still checks the
-# terminal and decides whether to print on every tick.
+# Simulate ten timeouts only for the long brew update. The helper increments
+# ticks after each timeout, so the first wait and the final stop
+# still use the real pipe. Even a slow brew upgrade keeps its own clock.
 cat >"${progress_dir}/ticks" <<'EOF'
-timer_reads=0
 read() {
-    if [ "${FUNCNAME[1]:-}" = command_heartbeat ] && [ "${2:-}" = -t ]; then
-        timer_reads=$((timer_reads + 1))
-        if [ "$timer_reads" -gt 1 ] && [ "$timer_reads" -le 11 ]; then
-            return 142
-        fi
+    if [ "${FUNCNAME[1]:-}" = command_heartbeat ] && [ "${label:-}" = "brew: brew update" ] &&
+        [ "${ticks:-0}" -ge 1 ] && [ "$ticks" -le 10 ]; then
+        return 142
     fi
     builtin read "$@"
 }
