@@ -1523,6 +1523,8 @@ esac'
 run_index() { PIP_STUB_LOG="$1" PATH="${index_bin}:${BASE_PATH}" "$SCRIPT" --only python --no-emoji --no-color "${@:2}" 2>&1; }
 no_page='2026-01-01T00:00:00,000 Could not fetch URL https://pypi.org/simple'
 unreachable="${no_page}/idna/: connection error: no route - skipping\n"
+private_index='https://fixture:sample-index-marker@example.invalid/simple/idna/'
+unauthorized="Could not fetch URL ${private_index}: 401 Client Error: Unauthorized for url: ${private_index} - skipping\n"
 for args in '' --check; do
 	rc=0
 	# shellcheck disable=SC2086
@@ -1532,6 +1534,17 @@ for args in '' --check; do
 		exit 1
 	fi
 	grep -q 'python.*pip could not read its package index: connection error: no route' <<<"$out"
+	for format in '' --json; do
+		rc=0
+		# shellcheck disable=SC2086
+		out="$(run_index "$unauthorized" $args $format)" || rc=$?
+		[ "$rc" -eq 1 ]
+		grep -q 'pip could not read its package index: 401 Client Error: Unauthorized' <<<"$out"
+		if grep -q 'sample-index-marker' <<<"$out"; then
+			echo 'Expected index errors to omit credentials in URLs' >&2
+			exit 1
+		fi
+	done
 	# An index without this package, or no request.
 	for answered in "${no_page}/own/: 404 Client Error: Not Found for url: x - skipping\n" ''; do
 		# shellcheck disable=SC2086
@@ -2096,6 +2109,13 @@ out="$(run_ai A=1)"
 grep -q '^Skipping codex: installed by npm, which updates it\.$' <<<"$out"
 grep -q '^Skipping opencode: installed by Homebrew, which updates it\.$' <<<"$out"
 [ "$(grep -v -- ' --version$' "$CALL_LOG")" = "cursor-agent update" ]
+# A relative Bun link needs its containing directory to identify the manager.
+bun_dir="${ai_dir}/.bun"
+mkdir -p "${bun_dir}/bin" "${bun_dir}/install/global/node_modules/codex"
+cp "${ai_dir}/lib/node_modules/codex/codex" "${bun_dir}/install/global/node_modules/codex/codex"
+ln -s ../install/global/node_modules/codex/codex "${bun_dir}/bin/codex"
+out="$(PATH="${bun_dir}/bin:${ai_dir}/old-macos:${PATH}" "$SCRIPT" --only codex --no-emoji --no-color 2>&1)"
+grep -q '^Skipping codex: installed by Bun, which updates it\.$' <<<"$out"
 # Homebrew leaves casks alone unless the run upgrades them.
 mkdir -p "${ai_dir}/Caskroom/codex"
 mv "${ai_dir}/lib/node_modules/codex/codex" "${ai_dir}/Caskroom/codex/codex"

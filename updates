@@ -4076,8 +4076,11 @@ pip_index_problem() {
 	awk '
 		/Found link/ { found = 1 }
 		/Could not fetch URL/ && !/: 40[34] Client Error/ {
-			sub(/.*Could not fetch URL [^ ]*: /, "")
+			if (!sub(/.*Could not fetch URL [^[:space:]]+: /, "")) $0 = "index URL lookup failed"
 			sub(/ - skipping$/, "")
+			# pip can repeat the index URL, including credentials, in the reason.
+			sub(/ for url: .*/, "")
+			gsub(/[[:alpha:]][[:alnum:].+-]*:\/\/[^[:space:]]+/, "[index URL]")
 			reason = $0
 		}
 		END { if (reason != "") print "pip could not read " (found ? "one of its package indexes: " : "its package index: ") reason }
@@ -4567,10 +4570,17 @@ module_gh() {
 # Say which package manager owns a command, judged by its real path, or print
 # nothing. That manager updates it, so its own updater must not.
 command_manager_note() {
-	local path="" real="" manager=""
+	local path="" real="" dir="" manager=""
 	path="$(command -v "$1" 2>/dev/null)" || return 0
 	# readlink has no -f before macOS 12.3.
-	real="$(readlink -f "$path" 2>/dev/null || readlink "$path")" || real="$path"
+	if ! real="$(readlink -f "$path" 2>/dev/null)"; then
+		real="$(readlink "$path" 2>/dev/null)" || real="$path"
+		case "$real" in
+		/* | "$path") ;;
+		*) real="${path%/*}/$real" ;;
+		esac
+		dir="$(cd -- "${real%/*}" 2>/dev/null && pwd -P)" && real="$dir/${real##*/}"
+	fi
 	case "$real" in
 	*/.bun/*) manager=Bun ;;
 	*/pnpm/*) manager=pnpm ;;
