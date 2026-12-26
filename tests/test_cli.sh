@@ -4076,8 +4076,10 @@ grep -q '^  gh        failed (could not list extensions (gh auth status may expl
 out="$(run_check_cli --skip "shell,repos,brew,bun,python,uv,pipx,rustup,claude,codex,opencode,cursor,pi,skills,mise,go" 2>&1)"
 grep -q '^  node      skipped (Volta manages' <<<"$out"
 grep -q '^==> CHECK packages=0 outdated=0 current=0 unknown=0 skip=2 fail=0$' <<<"$out"
+: >"$CALL_LOG"
 out="$(HOME="$check_home" PATH="${check_bin}:${BASE_PATH}" "$SCRIPT" --only node --no-color 2>&1)" && exit 1
 grep -q '^ERROR: node: Volta manages global npm packages' <<<"$out"
+[ "$(grep -c '^npm ls ' "$CALL_LOG")" -eq 0 ]
 rm "${check_bin}/volta"
 unset VOLTA_HOME
 
