@@ -56,17 +56,17 @@
 
 ---
 
-# Performance: reuse Git's post-fetch behind count
-
-- [x] Reuse the validated status count for `--check` on Bash and keep both preflight inspections.
-- [x] Cover padded zero, an available update, and the command count in the local Git check fixture.
-
----
-
 # Change: `brew cleanup` is opt-in
 
 - [x] Turn `BREW_CLEANUP` off by default, also with `--full`; `--brew-cleanup` and `BREW_CLEANUP=1` still run it.
 - [x] Tests: no cleanup by default in formula and greedy mode; config and flag turn it on, and `--no-brew-cleanup` overrides config.
+
+---
+
+# Performance: reuse Git's post-fetch behind count
+
+- [x] Reuse the validated status count for `--check` on Bash and keep both preflight inspections.
+- [x] Cover padded zero, an available update, and the command count in the local Git check fixture.
 
 ---
 
