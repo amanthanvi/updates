@@ -1118,7 +1118,7 @@ JSON
 				;;
 			pyelftools)
 				cat >"$report" <<JSON
-{"install":[{"download_info":{"url":"https://example.invalid/pyelftools-0.32-py3-none-any.whl"},"metadata":{"name":"pyelftools","version":"0.32"}}]}
+{"install":[{"download_info":{"url":"https://example.invalid/pyelftools-0.32-py3-none-any.whl"},"metadata":{"name":"pyelftools","version":"0.32","requires_dist":["unicorn>=2"]}}]}
 JSON
 				exit 0
 				;;
@@ -1148,7 +1148,7 @@ JSON
 					exit 0
 				fi
 				cat >"$report" <<JSON
-{"install":[{"download_info":{"url":"https://example.invalid/idna-3.11-py3-none-any.whl"},"metadata":{"name":"idna","version":"3.11"}},{"download_info":{"url":"https://example.invalid/pyelftools-0.32-py3-none-any.whl"},"metadata":{"name":"pyelftools","version":"0.32"}}]}
+{"install":[{"download_info":{"url":"https://example.invalid/idna-3.11-py3-none-any.whl"},"metadata":{"name":"idna","version":"3.11"}},{"download_info":{"url":"https://example.invalid/pyelftools-0.32-py3-none-any.whl"},"metadata":{"name":"pyelftools","version":"0.32","requires_dist":["unicorn>=2"]}}]}
 JSON
 					exit 0
 					;;
@@ -1327,6 +1327,42 @@ grep -q '^ERROR: python: pip upgrade failed: guarded user-site package set: ERRO
 
 UPDATES_TEST_CASE
 
+run_test "python guard counts only the copy of a package that Python uses" <<'UPDATES_TEST_CASE'
+setup_python_guard_fixture
+python_copies_stderr="${tmp_dir}/python-copies-stderr.log"
+python_checkout="${tmp_dir}/python-checkout"
+# The user site has pyelftools 0.31, which accepts any idna, and a pwntools that
+# refuses the new unicorn. The checkout in the current directory does not count.
+mkdir -p "${python_system_site}/pyelftools-0.20.dist-info" "${python_checkout}/pwntools.egg-info"
+printf 'Metadata-Version: 2.1\nName: pwntools\nVersion: 5.0\n' >"${python_checkout}/pwntools.egg-info/PKG-INFO"
+printf 'Metadata-Version: 2.1\nName: pyelftools\nVersion: 0.20\nRequires-Dist: idna<3.11\n' >"${python_system_site}/pyelftools-0.20.dist-info/METADATA"
+: >"$CALL_LOG"
+(
+	cd "$python_checkout"
+	PYTHONUSERBASE="$python_user_base" PYTHONPATH="$python_path" "$SCRIPT" --only python --no-emoji >/dev/null 2>&1
+)
+grep -q '^python -m pip install -U --user --break-system-packages --only-binary=:all: idna pyelftools$' "$CALL_LOG"
+
+# With PYTHONPATH, another copy can come before the user site.
+: >"$CALL_LOG"
+PYTHONUSERBASE="$python_user_base" PYTHONPATH="${python_system_site}:${python_path}" "$SCRIPT" --only python --no-emoji >/dev/null 2>"$python_copies_stderr"
+rm -r "${python_system_site}/pyelftools-0.20.dist-info"
+grep -q '^WARN: python: skipping idna: pyelftools requires idna<3\.11, planned idna==3\.11$' "$python_copies_stderr"
+grep -q '^python -m pip install -U --user --break-system-packages --only-binary=:all: pyelftools$' "$CALL_LOG"
+
+UPDATES_TEST_CASE
+
+run_test "python guard accepts an installed prerelease that meets a requirement" <<'UPDATES_TEST_CASE'
+setup_python_guard_fixture
+# The new pyelftools requires unicorn>=2. packaging before 26 refuses prereleases
+# here unless it is asked for them.
+printf 'Metadata-Version: 2.1\nName: unicorn\nVersion: 2.1.0rc1\n' >"${python_site}/unicorn-2.1.2.dist-info/METADATA"
+: >"$CALL_LOG"
+PYTHONUSERBASE="$python_user_base" PYTHONPATH="$python_path" "$SCRIPT" --only python --no-emoji >/dev/null 2>&1
+grep -q '^python -m pip install -U --user --break-system-packages --only-binary=:all: idna pyelftools$' "$CALL_LOG"
+
+UPDATES_TEST_CASE
+
 run_test "python guarded user-site skips system-only dependency installs" <<'UPDATES_TEST_CASE'
 setup_python_guard_fixture
 : >"$CALL_LOG"
@@ -1457,6 +1493,98 @@ grep -q '^python -m pip list --outdated --format=json --exclude-editable$' "$CAL
 grep -q '^python -m pip install -U --break-system-packages --no-input idna$' "$CALL_LOG"
 grep -q '^python -m pip install -U --break-system-packages --no-input pyelftools$' "$CALL_LOG"
 grep -q '^python -m pip install -U --break-system-packages --no-input unicorn$' "$CALL_LOG"
+
+UPDATES_TEST_CASE
+
+run_test "python --pip-force omits the break-system flag when pip lacks it" <<'UPDATES_TEST_CASE'
+setup_python_guard_fixture
+: >"$CALL_LOG"
+PYTHON_GUARD_NO_BREAK_HELP=1 "$SCRIPT" --only python --pip-force --no-emoji >/dev/null
+grep -q '^python -m pip install -U --no-input idna$' "$CALL_LOG"
+
+UPDATES_TEST_CASE
+
+run_test "python fails when pip cannot read its package index" <<'UPDATES_TEST_CASE'
+index_bin="${tmp_dir}/python-index-bin"
+mkdir -p "$index_bin"
+write_stub_to_dir "$index_bin" uname 'echo Darwin'
+# pip prints an empty list and exits 0 all the same; only its log tells.
+# shellcheck disable=SC2016
+write_stub_to_dir "$index_bin" python '
+case "$*" in
+*sys.base_prefix* | *EXTERNALLY-MANAGED*) echo 0 ;;
+*"list --outdated"*)
+	[ -z "${PIP_LOG:-}" ] || printf "%b" "$PIP_STUB_LOG" >"$PIP_LOG"
+	echo "[]"
+	;;
+*"list --editable"*) echo "[]" ;;
+*json.load*) cat >/dev/null; printf "%b" "${PIP_STUB_ROWS:-}" ;;
+esac'
+run_index() { PIP_STUB_LOG="$1" PATH="${index_bin}:${BASE_PATH}" "$SCRIPT" --only python --no-emoji --no-color "${@:2}" 2>&1; }
+no_page='2026-01-01T00:00:00,000 Could not fetch URL https://pypi.org/simple'
+unreachable="${no_page}/idna/: connection error: no route - skipping\n"
+private_index='https://fixture:sample-index-marker@example.invalid/simple/idna/'
+unauthorized="Could not fetch URL ${private_index}: 401 Client Error: Unauthorized for url: ${private_index} - skipping\n"
+for args in '' --check; do
+	rc=0
+	# shellcheck disable=SC2086
+	out="$(run_index "$unreachable" $args)" || rc=$?
+	if [ "$rc" -ne 1 ]; then
+		echo "Expected an unreachable package index to fail python ${args}" >&2
+		exit 1
+	fi
+	grep -q 'python.*pip could not read its package index: connection error: no route' <<<"$out"
+	for format in '' --json; do
+		rc=0
+		# shellcheck disable=SC2086
+		out="$(run_index "$unauthorized" $args $format)" || rc=$?
+		[ "$rc" -eq 1 ]
+		grep -q 'pip could not read its package index: 401 Client Error: Unauthorized' <<<"$out"
+		if grep -q 'sample-index-marker' <<<"$out"; then
+			echo 'Expected index errors to omit credentials in URLs' >&2
+			exit 1
+		fi
+	done
+	# An index without this package, or no request.
+	for answered in "${no_page}/own/: 404 Client Error: Not Found for url: x - skipping\n" ''; do
+		# shellcheck disable=SC2086
+		run_index "$answered" $args >/dev/null
+	done
+	# Another index answered, but the list may lack packages from this one.
+	# shellcheck disable=SC2086
+	out="$(run_index "${unreachable}2026-01-01T00:00:00,000   Found link https://x.invalid/a.whl, version: 1\n" $args)"
+	grep -q 'pip could not read one of its package indexes: connection error: no route' <<<"$out"
+	[ -z "$args" ] || grep -q "python  *can't tell" <<<"$out"
+	# shellcheck disable=SC2086
+	out="$(PIP_STUB_ROWS='idna\t3.1\t3.2\n' run_index "${unreachable}2026-01-01T00:00:00,000   Found link https://x.invalid/a.whl, version: 1\n" $args)" || [ "$args" = --check ]
+	grep -q 'pip could not read one of its package indexes: connection error: no route' <<<"$out"
+	grep -q idna <<<"$out"
+done
+
+UPDATES_TEST_CASE
+
+run_test "python upgrades pip while no other pip runs" <<'UPDATES_TEST_CASE'
+alone_bin="${tmp_dir}/python-alone-bin"
+mkdir -p "$alone_bin"
+write_stub_to_dir "$alone_bin" uname 'echo Darwin'
+# shellcheck disable=SC2016
+write_stub_to_dir "$alone_bin" python '
+case "$*" in
+*sys.base_prefix* | *EXTERNALLY-MANAGED*) echo 0 ;;
+*"list --editable"*) echo "[]" ;;
+*json.load*) cat >/dev/null; printf "idna\npip\nsix\n" ;;
+*"install -U"*) echo "start ${*: -1}" >>"$CALL_LOG"; sleep 0.3; echo "end ${*: -1}" >>"$CALL_LOG" ;;
+esac'
+: >"$CALL_LOG"
+PATH="${alone_bin}:${BASE_PATH}" "$SCRIPT" --only python --no-emoji >/dev/null 2>&1
+diff - "$CALL_LOG" <<'EXPECTED'
+start idna
+end idna
+start pip
+end pip
+start six
+end six
+EXPECTED
 
 UPDATES_TEST_CASE
 
@@ -1970,11 +2098,24 @@ mv "${ai_dir}/bin/codex" "${ai_dir}/lib/node_modules/codex/codex"
 mv "${ai_dir}/bin/opencode" "${ai_dir}/Cellar/opencode/opencode"
 ln -s "${ai_dir}/lib/node_modules/codex/codex" "${ai_dir}/bin/codex"
 ln -s "${ai_dir}/Cellar/opencode/opencode" "${ai_dir}/bin/opencode"
+# readlink has no -f before macOS 12.3.
+mkdir "${ai_dir}/old-macos"
+write_stub_to_dir "${ai_dir}/old-macos" readlink '[ "$1" != -f ] || { echo "readlink: illegal option -- f" >&2; exit 1; }
+exec /usr/bin/readlink "$@"'
+out="$(PATH="${ai_dir}/old-macos:${PATH}" run_ai A=1)"
+[ "$(grep -c '^Skipping .*, which updates it\.$' <<<"$out")" -eq 2 ]
 : >"$CALL_LOG"
 out="$(run_ai A=1)"
 grep -q '^Skipping codex: installed by npm, which updates it\.$' <<<"$out"
 grep -q '^Skipping opencode: installed by Homebrew, which updates it\.$' <<<"$out"
 [ "$(grep -v -- ' --version$' "$CALL_LOG")" = "cursor-agent update" ]
+# A relative Bun link needs its containing directory to identify the manager.
+bun_dir="${ai_dir}/.bun"
+mkdir -p "${bun_dir}/bin" "${bun_dir}/install/global/node_modules/codex"
+cp "${ai_dir}/lib/node_modules/codex/codex" "${bun_dir}/install/global/node_modules/codex/codex"
+ln -s ../install/global/node_modules/codex/codex "${bun_dir}/bin/codex"
+out="$(PATH="${bun_dir}/bin:${ai_dir}/old-macos:${PATH}" "$SCRIPT" --only codex --no-emoji --no-color 2>&1)"
+grep -q '^Skipping codex: installed by Bun, which updates it\.$' <<<"$out"
 # Homebrew leaves casks alone unless the run upgrades them.
 mkdir -p "${ai_dir}/Caskroom/codex"
 mv "${ai_dir}/lib/node_modules/codex/codex" "${ai_dir}/Caskroom/codex/codex"
@@ -2614,6 +2755,60 @@ grep -q '^ncu -g --enginesNode --jsonUpgraded --packageManager npm$' "$CALL_LOG"
 
 UPDATES_TEST_CASE
 
+run_test "node leaves packages alone that npm link ties to a checkout" <<'UPDATES_TEST_CASE'
+npm_link_root="${tmp_dir}/npm-link-root"
+mkdir -p "${npm_link_root}/@scope" "${npm_link_root}/plain" "${tmp_dir}/checkout"
+ln -s "${tmp_dir}/checkout" "${npm_link_root}/@scope/linked"
+write_ncu_stub '{"@scope/linked":"2.0.0","plain":"1.1.0"}'
+# shellcheck disable=SC2016
+write_stub npm '
+echo "npm $*" >>"$CALL_LOG"
+[ "$*" != "root -g" ] || echo "$NPM_LINK_ROOT"
+'
+export NPM_LINK_ROOT="$npm_link_root"
+: >"$CALL_LOG"
+out="$("$SCRIPT" --only node --no-emoji --no-color 2>/dev/null)"
+grep -q '^npm install -g -- plain@1.1.0$' "$CALL_LOG"
+if grep -q '^npm install .*linked' "$CALL_LOG"; then
+	echo "Expected the linked package not to be replaced" >&2
+	exit 1
+fi
+grep -q '^node: leaving @scope/linked alone, because npm link ties it to a local folder\.$' <<<"$out"
+rc=0
+out="$("$SCRIPT" --check --only node --no-color 2>/dev/null)" || rc=$?
+unset NPM_LINK_ROOT
+[ "$rc" -eq 3 ]
+grep -q '^  node      1 outdated$' <<<"$out"
+grep -q '^              plain 1.1.0$' <<<"$out"
+
+UPDATES_TEST_CASE
+
+run_test "node leaves the npm of Windows alone in WSL" <<'UPDATES_TEST_CASE'
+write_ncu_stub '{"plain":"1.1.0"}'
+# shellcheck disable=SC2016
+write_stub npm '
+echo "npm $*" >>"$CALL_LOG"
+[ "$*" != "root -g" ] || printf "%s\n" "${NPM_STUB_ROOT:-C:\\Users\\me\\AppData\\Roaming\\npm\\node_modules}"
+'
+: >"$CALL_LOG"
+rc=0
+out="$(WSL_DISTRO_NAME=Debian "$SCRIPT" --only node --no-emoji --no-color 2>&1)" || rc=$?
+if grep -q '^npm install' "$CALL_LOG"; then
+	echo "Expected no install into the npm of Windows" >&2
+	exit 1
+fi
+[ "$rc" -eq 1 ]
+grep -q '^ERROR: node: this npm belongs to Windows' <<<"$out"
+rc=0
+out="$(WSL_DISTRO_NAME=Debian "$SCRIPT" --check --only node --no-color 2>&1)" || rc=$?
+[ "$rc" -eq 1 ]
+grep -q '^  node      failed (this npm belongs to Windows' <<<"$out"
+# Linux's own npm in WSL works as anywhere else.
+WSL_DISTRO_NAME=Debian NPM_STUB_ROOT=/usr/lib/node_modules "$SCRIPT" --only node --no-emoji --no-color >/dev/null 2>&1
+grep -q '^npm install -g -- plain@1.1.0$' "$CALL_LOG"
+
+UPDATES_TEST_CASE
+
 run_test "node rejects an engine-incompatible candidate returned by ncu" <<'UPDATES_TEST_CASE'
 write_ncu_stub '{"npm":"12.0.1","example-cli":"2.0.0"}'
 # shellcheck disable=SC2016
@@ -2891,7 +3086,7 @@ EOF
 write_stub npm '
 echo "npm $*" >>"$CALL_LOG"
 case " $* " in
-*" --dry-run "* | *" ls "*) exit 0 ;;
+*" --dry-run "* | *" ls "* | *" root "*) exit 0 ;;
 esac
 count=0
 if [ -s "$NPM_RETRY_COUNT_FILE" ]; then

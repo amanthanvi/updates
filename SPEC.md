@@ -210,7 +210,7 @@ When `--json` is active, `--log-level` controls the verbosity of human output on
 
 ### 3.6 --pip-force details
 
-Replaces `--python-break-system-packages`. In PEP 668 externally-managed environments, this bypasses the guarded user-site fallback and passes `--break-system-packages` to system-scope `pip install` calls. This is dangerous and should only be used when the user explicitly wants to override system Python protections.
+Replaces `--python-break-system-packages`. In PEP 668 externally-managed environments, this bypasses the guarded user-site fallback and passes `--break-system-packages` to system-scope `pip install` calls. This is dangerous and should only be used when the user explicitly wants to override system Python protections. On Unix, the option is left out when pip does not have it (before 23.0.1).
 
 ### 3.7 Module lists (--only, --skip)
 
@@ -551,7 +551,7 @@ Purpose: upgrade installed Windows packages and applications via Windows Package
 
 Purpose: upgrade global npm packages using `npm-check-updates`.
 
-- Requires: `npm` plus an npm-check-updates adapter that supports `--enginesNode`.
+- Requires: `npm` plus an npm-check-updates adapter that supports `--enginesNode`. In WSL, an npm that belongs to Windows (`npm root -g` prints a Windows path) does not count: the module skips, or fails under `--only`.
 - On macOS/Linux, initializes fnm first when available from `PATH`, `$FNM_DIR`, or `~/.local/share/fnm`, then falls back to sourcing `$NVM_DIR/nvm.sh` or `~/.nvm/nvm.sh` before resolving `npm`, `ncu`, or `npx`.
 - Adapter resolution order is `ncu`, `ncu.cmd`, then `npx npm-check-updates` on Bash and `ncu.cmd`, `ncu`, then `npx npm-check-updates` on native Windows.
   - Direct `ncu` adapters must advertise `--enginesNode`; incapable direct adapters are bypassed in favor of the next candidate.
@@ -592,12 +592,13 @@ Purpose: upgrade global Python packages with `pip`.
 - PEP 668 detection: if externally-managed, Bash defaults to guarded `--user` scope; native Windows defaults to `--user` scope, with `--break-system-packages` when pip supports it, because pip otherwise refuses even that scope. The constraints file then also pins every package outside the user site to its version, because a newer copy in the user site would hide it from every program that uses this Python. A dependency that is not installed yet goes into the user site.
 - `--pip-force`: skips the guarded user-site fallback and passes `--break-system-packages` to system-scope pip installs.
 - Non-dry-run:
-  - Bash implementation, normal or `--pip-force`: `<launcher> -m pip list --outdated --format=json --exclude-editable [--user]`, then `<launcher> -m pip install -U <pkg>` in parallel batches of `--parallel <N>`.
+  - Bash implementation, normal or `--pip-force`: `<launcher> -m pip list --outdated --format=json --exclude-editable [--user]`, then `<launcher> -m pip install -U <pkg>` in parallel batches of `--parallel <N>`; pip itself is upgraded while no other pip runs.
   - Bash implementation, externally-managed default: `<launcher> -m pip list --outdated --format=json --exclude-editable --user`, then per-package `pip install -U --user [--break-system-packages if supported] --only-binary=:all: --dry-run --report <report> <pkg>` guard checks. If pip lacks `--dry-run --report`, this path errors under `--only` and skips otherwise. Packages are skipped if the report would install packages absent from the user site, use source distributions, or violate installed/planned dependency requirements. The safe subset is checked again in one combined dry-run, installed in one wheel-only user-site transaction only if that combined plan is safe, then `pip check` runs. If post-install `pip check` failures were already present before install, the guarded path warns instead of failing on the pre-existing environment issue; a problem that the earlier check did not list is new and fails.
   - Native Windows PowerShell implementation: same discovery/install flow as the normal path, but upgrades run sequentially, continue after one package fails, and `--parallel <N>` is rejected.
 - pip prints an empty list and succeeds when it cannot read its package index. On native Windows, an empty list therefore counts as up to date only if the index also answers for `pip` itself (`pip index versions pip`, pip 21.2 or later; 403 and 404 are answers). Otherwise the module, or its check, fails. When one of several indexes cannot be read and another answers, the module warns, and its check says so next to the updates it found, or is "can't tell" without any. With `-n` and in `--check`, pip does not use a login from keyring unless `PIP_KEYRING_PROVIDER` (pip 23.1 or later) is set, so an index that needs one cannot be read.
 - With `-n`: disables pip input, including Unix discovery and planning calls. Unix background pip installations always disable input, even without `-n`; foreground interactive commands retain input otherwise.
 - On Unix, guarded pip installation output streams live. Parallel workers retain separate package logs, identify active packages, and replay each package log when that worker completes, preserving its exit status.
+- pip prints an empty list and succeeds when it cannot read its package index. On Unix, `updates` therefore reads pip's log of that call (`PIP_LOG`, a temporary file): if a page could not be fetched and no release was found, the module, or its check, fails. If another index did have releases, the module warns, and its check says so next to the updates it found, or is "can't tell" without any. An index that answers 403 or 404 only does not have the package.
 - Side effects: upgrades Python packages; does not upgrade the Python interpreter itself.
 
 ### 8.9 `uv`
