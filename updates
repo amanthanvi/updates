@@ -999,7 +999,7 @@ command_capture() {
 	shift 2
 	command_temp_dir capture_dir || return 1
 	command_execute "$label" "$@" >"$capture_dir/stdout" || status=$?
-	captured="$(cat "$capture_dir/stdout")"
+	captured="$(<"$capture_dir/stdout")"
 	command_remove_temp "$capture_dir"
 	printf -v "$destination" '%s' "$captured"
 	return "$status"
@@ -1136,7 +1136,7 @@ run_keeping_stderr() {
 		command_logged "$CURRENT_MODULE: $*" "$log_dir/stderr" stderr "$@" || status=$?
 	fi
 	if [ "$status" -ne 0 ]; then
-		COMMAND_STDERR="$(cat "$log_dir/stderr")"
+		COMMAND_STDERR="$(<"$log_dir/stderr")"
 		COMMAND_REASON="$(failure_reason "$log_dir/stderr")"
 		MODULE_LAST_FAILED_COMMAND="$* exited ${status}${COMMAND_REASON:+: ${COMMAND_REASON}}"
 	fi
@@ -4817,7 +4817,7 @@ query() {
 	command_temp_dir query_dir || return 1
 	local COMMAND_QUIET=1
 	command_capture "$query_result" "$CURRENT_MODULE: $*" "$@" </dev/null 2>"$query_dir/stderr" || query_status=$?
-	COMMAND_STDERR="$(cat "$query_dir/stderr")"
+	COMMAND_STDERR="$(<"$query_dir/stderr")"
 	command_remove_temp "$query_dir"
 	# Some tools explain a failure on stdout.
 	[ "$query_status" -eq 0 ] || [ -n "$COMMAND_STDERR" ] || COMMAND_STDERR="${!query_result}"
