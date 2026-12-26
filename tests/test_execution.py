@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Subprocess regressions using isolated, marker-controlled command stubs."""
 import fcntl
+import io
 import json
 import os
 from pathlib import Path
@@ -146,6 +147,8 @@ class ExecutionTests(unittest.TestCase):
         self.script.write_bytes((ROOT / 'updates').read_bytes())
         self.script.chmod(0o755)
         self.processes = []
+        self.launching = False
+        self.stop_now = None
         self.handles = []
         self.env = {key: value for key, value in os.environ.items()
                     if key not in ('BASH_ENV', 'ENV', 'ZSH', 'ZSH_CUSTOM', 'NVM_DIR',
@@ -229,9 +232,27 @@ class ExecutionTests(unittest.TestCase):
         self.fail('Timed out waiting for stub condition; stdout=' + self.output('stdout') +
                   '; stderr=' + self.output('stderr'))
 
+    def until_ready(self):
+        # How soon a stub starts depends on how busy the machine is, and is not
+        # what any test here checks. This only ends a test that hangs. Limits on
+        # what updates does after that belong to the tests, and stay short.
+        self.until(lambda: (self.root / 'ready').exists(), timeout=60)
+
     def output(self, name):
         path = self.root / name
         return path.read_text() if path.exists() else ''
+
+    def launch(self, command, **options):
+        """Start a command in a session of its own, for tearDown to stop."""
+        self.launching = True
+        try:
+            process = subprocess.Popen(command, start_new_session=True, **options)
+            self.processes.append(process)
+        finally:
+            self.launching = False
+        if self.stop_now:
+            self.stop_now()
+        return process
 
     def start(self, mode, module, extra=(), tty=None, color=False, tty_streams=('stdout', 'stderr'),
               controlling=False):
@@ -259,13 +280,9 @@ class ExecutionTests(unittest.TestCase):
             # Otherwise the kernel would end leftover workers with the session.
             command = ['/bin/sh', '-c', 'trap : INT; "$@"; echo $? >"$PROBE_DIR/status"; read -r line',
                        'sh'] + command
-        process = subprocess.Popen(command, env=env,
-                                   stdin=tty if tty is not None else subprocess.DEVNULL,
-                                   stdout=streams['stdout'], stderr=streams['stderr'],
-                                   start_new_session=True,
-                                   preexec_fn=control if tty is not None and controlling else None)
-        self.processes.append(process)
-        return process
+        return self.launch(command, env=env, stdin=tty if tty is not None else subprocess.DEVNULL,
+                           stdout=streams['stdout'], stderr=streams['stderr'],
+                           preexec_fn=control if tty is not None and controlling else None)
 
     def test_parent_signals_stop_active_commands(self):
         for mode, module in (('brew', 'brew'), ('ncu', 'node'),
@@ -276,7 +293,7 @@ class ExecutionTests(unittest.TestCase):
                     for name in ('ready', 'release', 'child.pid', 'calls', 'timer.pids'):
                         (self.root / name).unlink(missing_ok=True)
                     process = self.start(mode, module)
-                    self.until(lambda: (self.root / 'ready').exists())
+                    self.until_ready()
                     pid = int((self.root / 'child.pid').read_text())
                     calls = self.module_calls()
                     process.send_signal(sig)
@@ -294,7 +311,7 @@ class ExecutionTests(unittest.TestCase):
             process = self.start('pty', 'brew', tty=slave)
             os.close(slave)
             slave = None
-            self.until(lambda: (self.root / 'ready').exists())
+            self.until_ready()
             os.write(master, b'confirmed\n')
             self.assertEqual(self.wait_reading(process, master, 5), 0)
             self.assertTrue((self.root / 'answered').exists())
@@ -343,7 +360,7 @@ class ExecutionTests(unittest.TestCase):
 
     def test_terminal_group_interrupt_stops_runner(self):
         process = self.start('brew', 'brew,node')
-        self.until(lambda: (self.root / 'ready').exists())
+        self.until_ready()
         pid = int((self.root / 'child.pid').read_text())
         # The fixture owns this newly created session and its process group.
         os.killpg(process.pid, signal.SIGINT)
@@ -373,7 +390,7 @@ class ExecutionTests(unittest.TestCase):
         process = self.start(mode, module, extra, tty=slave, controlling=True)
         os.close(slave)
         try:
-            self.until(lambda: (self.root / 'ready').exists())
+            self.until_ready()
             started = time.monotonic()
             os.write(master, key)
             # Drain the terminal: an unread pseudo-terminal can block its writer.
@@ -405,13 +422,12 @@ class ExecutionTests(unittest.TestCase):
         self.assertLess(self.press_ctrl_c('pip-nested', 'python', ('--parallel', '2'), key=b' '), 2.5)
 
     def test_a_run_started_ignoring_ctrl_c_is_not_interrupted(self):
-        process = subprocess.Popen(
+        process = self.launch(
             ['/bin/bash', str(self.script), '--no-config', '--no-self-update', '--only', 'brew'],
             env=dict(self.env, PROBE_MODE='brew'), stdin=subprocess.DEVNULL,
-            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True,
+            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
             preexec_fn=lambda: signal.signal(signal.SIGINT, signal.SIG_IGN))
-        self.processes.append(process)
-        self.until(lambda: (self.root / 'ready').exists())
+        self.until_ready()
         os.killpg(process.pid, signal.SIGINT)
         time.sleep(.3)
         self.assertIsNone(process.poll())
@@ -428,7 +444,7 @@ class ExecutionTests(unittest.TestCase):
                 for name in ('ready', 'worker.ready', 'child.pid'):
                     (self.root / name).unlink(missing_ok=True)
                 process = self.start(mode, 'brew')
-                self.until(lambda: (self.root / 'ready').exists())
+                self.until_ready()
                 process.send_signal(signal.SIGTERM)
                 self.assertEqual(process.wait(timeout=10), 143)
                 self.until(lambda: not self.alive(int(self.output('child.pid'))), timeout=1)
@@ -446,14 +462,14 @@ class ExecutionTests(unittest.TestCase):
                 for name in ('ready', 'release'):
                     (self.root / name).unlink(missing_ok=True)
                 process = self.start('brew', 'brew', extra)
-                self.until(lambda: (self.root / 'ready').exists())
+                self.until_ready()
                 self.assertEqual(self.output('brew-no-ask'), expected)
                 (self.root / 'release').touch()
                 self.assertEqual(process.wait(timeout=5), 0)
 
     def test_heartbeat_is_live_and_quiet_mode_has_no_helper(self):
         process = self.start('brew', 'brew')
-        self.until(lambda: (self.root / 'ready').exists())
+        self.until_ready()
         self.until(lambda: 'still running (' in self.output('stdout'), timeout=35)
         self.assertIsNone(process.poll(), 'Heartbeat only appeared after completion')
         self.assertIn('Ctrl+C to cancel', self.output('stdout'))
@@ -467,7 +483,7 @@ class ExecutionTests(unittest.TestCase):
         for name in ('ready', 'release'):
             (self.root / name).unlink(missing_ok=True)
         quiet = self.start('brew', 'brew', ('--log-level', 'warn'))
-        self.until(lambda: (self.root / 'ready').exists())
+        self.until_ready()
         time.sleep(.15)
         self.assertEqual(self.children(quiet), [int(self.output('child.pid'))],
                          'Quiet command started a heartbeat helper')
@@ -579,7 +595,7 @@ class ExecutionTests(unittest.TestCase):
     def test_live_npm_stderr_and_json_log_file(self):
         logfile = self.root / 'updates.log'
         process = self.start('npm-fail', 'node', ('--json', '--log-file', str(logfile)))
-        self.until(lambda: (self.root / 'ready').exists())
+        self.until_ready()
         self.until(lambda: 'stub diagnostic before completion' in self.output('stderr'))
         self.assertIsNone(process.poll(), 'Diagnostic only became visible after completion')
         (self.root / 'release').touch()
@@ -599,7 +615,7 @@ class ExecutionTests(unittest.TestCase):
 
     def test_inherited_npm_stderr_does_not_block_completion(self):
         process = self.start('npm-descendant', 'node')
-        self.until(lambda: (self.root / 'ready').exists())
+        self.until_ready()
         descendant = int((self.root / 'descendant.pid').read_text())
         self.assertEqual(process.wait(timeout=5), 0, self.output('stderr'))
         self.assertTrue(self.alive(descendant), 'Fixture descendant did not retain its descriptor')
@@ -617,12 +633,11 @@ class ExecutionTests(unittest.TestCase):
         (self.bin / 'sleep').unlink()
         for name, extra in (('plain', ()), ('json', ('--json',))):
             with self.subTest(name):
-                process = subprocess.Popen(
+                process = self.launch(
                     ['/bin/bash', str(self.script), '--no-config', '--no-self-update', '--only', 'claude',
                      '--log-file', str(self.root / (name + '.log'))] + list(extra),
                     env=dict(self.env, PROBE_MODE='log-file'), stdin=subprocess.DEVNULL,
-                    stdout=subprocess.PIPE, stderr=subprocess.STDOUT, start_new_session=True)
-                self.processes.append(process)
+                    stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
                 # Reads until every process holding the output pipe closes it.
                 process.communicate(timeout=10)
                 self.assertEqual(process.returncode, 0)
@@ -634,7 +649,7 @@ class ExecutionTests(unittest.TestCase):
 
     def test_parallel_pip_reuses_finished_worker_before_first_completes(self):
         process = self.start('pip-scheduler', 'python', ('--parallel', '2'))
-        self.until(lambda: (self.root / 'ready').exists())
+        self.until_ready()
         first_pid = int((self.root / 'child.pid').read_text())
         self.until(lambda: (self.root / 'second.started').exists())
         self.until(lambda: 'scheduler second complete' in self.output('stdout'))
@@ -653,7 +668,7 @@ class ExecutionTests(unittest.TestCase):
                 for name in ('ready', 'release', 'calls'):
                     (self.root / name).unlink(missing_ok=True)
                 process = self.start('pip', 'python', extra)
-                self.until(lambda: (self.root / 'ready').exists())
+                self.until_ready()
                 calls = [json.loads(line) for line in self.output('calls').splitlines()]
                 installs = [call for call in calls if 'install' in call]
                 self.assertTrue(installs)
@@ -666,5 +681,37 @@ class ExecutionTests(unittest.TestCase):
                 self.assertEqual(process.wait(timeout=5), 0)
 
 
-if __name__ == '__main__':
+def main(args):
+    """Serve tests/run_cases.py, or run as an ordinary unittest script."""
+    if args == ['--list']:
+        print('\n'.join(unittest.defaultTestLoader.getTestCaseNames(ExecutionTests)))
+        return 0
+    if args[:1] == ['--case'] and len(args) == 3:
+        name, done_file = args[1:]
+        test = ExecutionTests(name)
+
+        def stop(number=None, frame=None):
+            if number and getattr(test, 'launching', False):
+                # tearDown does not know the new process yet.
+                test.stop_now = stop
+                return
+            # The commands under test have sessions of their own, and a stub
+            # that waits for its test would otherwise wait forever.
+            try:
+                test.tearDown()
+            finally:
+                os._exit(1)
+
+        signal.signal(signal.SIGTERM, stop)
+        report = io.StringIO()
+        result = unittest.TextTestRunner(stream=report, verbosity=0).run(test)
+        if not result.wasSuccessful() or result.skipped or result.testsRun != 1:
+            print(report.getvalue())
+            return 1
+        Path(done_file).write_text(name)
+        return 0
     unittest.main(verbosity=2)
+
+
+if __name__ == '__main__':
+    sys.exit(main(sys.argv[1:]))
