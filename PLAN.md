@@ -367,3 +367,9 @@ Ship a safer, diagnosable `updates` release while preserving the v2 CLI contract
 - Bash remains a Bash 3.2-compatible single-file distribution.
 - PowerShell 7 remains the native Windows runtime and GitHub Releases remain the sole official channel.
 - Existing v2 flags, config keys, module names, exit codes, and layout paths remain compatible.
+
+---
+
+# Fix: skip RPM inventory for empty Linux checks
+
+- [x] Skip `rpm -qa` when `dnf` or `yum` returns status `0` with empty or whitespace-only output. Cover both managers in the check fixture, including installed versions on populated success and parse failure on blank status `100`.
