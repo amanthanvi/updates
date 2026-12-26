@@ -6036,8 +6036,9 @@ acquire_run_lock() {
 # SIGTERM to the whole process group reach tee too, but it still has to copy
 # what this run says about them.
 tee_log() {
-	trap '' INT TERM
-	exec tee -a -- "$LOG_FILE"
+	trap '' TERM
+	# Bash 5.3 can reset SIGINT before exec in a process substitution.
+	exec tee -i -a -- "$LOG_FILE"
 }
 
 exit_cleanup() {
