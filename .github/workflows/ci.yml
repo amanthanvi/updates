@@ -42,10 +42,20 @@ jobs:
       - name: Install ShellCheck + shfmt (macOS)
         if: runner.os == 'macOS'
         run: brew install shellcheck shfmt
-      - name: Lint
-        run: ./scripts/lint.sh
-      - name: Tests
-        run: ./scripts/test.sh
+      - name: Lint and tests
+        shell: bash
+        run: |
+          # Keep signal-sensitive tests in the foreground. Collect both results
+          # even when the tests fail before lint finishes.
+          ./scripts/lint.sh &
+          lint_pid=$!
+          test_status=0
+          ./scripts/test.sh || test_status=$?
+          if ! wait "$lint_pid"; then
+            echo "::error::Lint failed"
+            exit 1
+          fi
+          exit "$test_status"
       - name: Release artifact guard
         if: runner.os == 'Linux'
         shell: bash

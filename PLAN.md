@@ -1,3 +1,9 @@
+# CI: run Unix lint and tests together
+
+- [x] Start lint alongside the tests on each existing Linux and macOS runner. Wait for both and require both to pass before continuing.
+
+---
+
 # Feature: an ending that says what happened
 
 - [x] Recap: versions changed per module, missing tools on one line, `not run` after `--strict` and Ctrl+C, and `macos` as a list only.
