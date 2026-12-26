@@ -3295,6 +3295,7 @@ if (Should-RunTest 'native check reads what each tool prints') {
             function Get-CommandManager { return '' }
             function Invoke-CapturedProcess {
                 param([string]$FilePath, [string[]]$ArgumentList)
+                if ($FilePath -eq 'npm') { $script:NpmCalled = $true }
                 $command = (@($FilePath) + $ArgumentList) -join ' '
                 if (-not $script:Replies.ContainsKey($command)) { throw "unexpected command: $command" }
                 $reply = $script:Replies[$command]
@@ -3419,10 +3420,17 @@ if (Should-RunTest 'native check reads what each tool prints') {
                 $env:VOLTA_HOME = 'C:\volta'
                 $script:VoltaFound = $true
                 Assert-Equal -Expected 2 -Actual (Invoke-ModuleCheck -ModuleName 'node') -Message 'packages that Volta manages are skipped'
+                $script:LogLevelNum = 2
+                $script:NpmCalled = $false
+                Assert-True -Condition ($null -eq (Get-ModuleInventory -ModuleName 'node')) -Message 'Volta has no npm inventory'
+                Assert-True -Condition (-not $script:NpmCalled) -Message 'inventory should skip npm when Volta manages packages'
                 $script:VoltaFound = $false
+                Assert-Equal -Expected '1.0.0' -Actual (Get-ModuleInventory -ModuleName 'node')['plain'] -Message 'a leftover VOLTA_HOME still allows npm inventory'
+                Assert-True -Condition $script:NpmCalled -Message 'inventory should query npm when Volta is gone'
                 Assert-True -Condition (Invoke-WithoutVolta { -not $env:VOLTA_HOME }) -Message 'npm-check-updates should not see what an uninstalled Volta left'
                 Assert-Equal -Expected 'C:\volta' -Actual $env:VOLTA_HOME -Message 'the setting should come back'
             } finally {
+                $script:LogLevelNum = 0
                 $env:VOLTA_HOME = $savedVoltaHome
             }
             $script:Replies['gh extension list'] = @(4, '', "To get started with GitHub CLI, please run:  gh auth login`n")

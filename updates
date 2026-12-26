@@ -3882,9 +3882,13 @@ module_winget() {
 	return 2
 }
 
+node_volta_in_use() {
+	[ -n "${VOLTA_HOME:-}" ] && cmd_exists volta
+}
+
 node_require_ncu() {
 	# npm-check-updates exits without a word when it finds Volta's setting.
-	if [ -n "${VOLTA_HOME:-}" ] && cmd_exists volta; then
+	if node_volta_in_use; then
 		module_unavailable node "Volta manages global npm packages; update them with volta install"
 		return $?
 	fi
@@ -5353,6 +5357,8 @@ inventory_node() {
 	local raw=""
 	# Select the runtime first, or the lists before and after could differ.
 	init_node_tools
+	node_volta_in_use && return 1
+	cmd_exists npm || return 1
 	# npm exits 1 after a complete list when a package has a problem, such as a
 	# missing peer dependency.
 	query raw npm ls -g --depth=0 --parseable --long || [ -n "$raw" ] || return 1
