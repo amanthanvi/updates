@@ -255,7 +255,7 @@ Control characters in strings are escaped, so every line is valid JSON. `timesta
 
 Lists what a run with the same options would update. It installs nothing, never uses `sudo`, never asks a question, and never self-updates. It may refresh a tool's own index: `brew outdated` updates Homebrew's on Homebrew's schedule, and repos are fetched, not merged. Without a usable `ncu`, `node` runs npm-check-updates through `npx`, which downloads it to npm's cache, as a run does.
 
-- Each selected module ends in one state: outdated, up to date, can't tell, skipped, or failed. "Can't tell" means the tool has no read-only query; it is never reported as up to date.
+- Each selected module ends in one state: outdated, up to date, can't tell, skipped, or failed. "Can't tell" means the tool has no read-only query for all or part of what a run would update, such as a standalone Bun itself; it is never reported as up to date.
 - A check that failed partway still lists what it found, and counts it in `packages`.
 - Exit code: `1` if any query failed, otherwise `3` if anything is outdated, otherwise `0`. "Can't tell" does not affect it.
 - Human output is one line per module, up to 20 packages each (all at `debug`), and a closing `==> CHECK packages=<N> outdated=<N> current=<N> unknown=<N> skip=<N> fail=<N>`. `--json` emits the `outdated`, `check_result`, and `check_summary` events instead of module events.
@@ -577,7 +577,7 @@ Purpose: upgrade Bun global packages and, when safe, the Bun CLI itself.
 - Requires: `bun`
 - Non-dry-run:
   - `bun update -g`; Bun's "No package.json, so nothing to update" failure (no global packages installed) is reported as up to date
-  - `bun upgrade` only when Bun appears standalone-installed; if Bun appears package-managed or ownership is unclear, CLI self-update is skipped on native Windows
+  - `bun upgrade` only when Bun appears standalone-installed, in `~/.bun/bin` or `$BUN_INSTALL/bin`; if Bun appears package-managed or ownership is unclear, CLI self-update is skipped
 - Side effects: upgrades Bun global packages; may upgrade the Bun CLI when ownership is clearly standalone.
 
 ### 8.8 `python`
@@ -685,8 +685,8 @@ Purpose: update binaries installed with `go install`.
 - Detection, when `GO_BINARIES` is unset: `go version -m` on `$GOBIN`, or `bin` in the first `$GOPATH` entry. It includes binaries that `go install <package>@<version>` built, which carry a module checksum. It leaves out ones built from local source, and ones at a commit or prerelease, because `@latest` could downgrade them.
   - Looks up each module with `go list -m <module>@latest` and runs `go install <package>@latest` only when that is newer, keeping the binary's `-tags`.
   - A module whose newest version cannot be found fails the module; the others are still updated.
-- `GO_BINARIES`: CSV of `package` or `package@version`, `@latest` when omitted. Each entry is installed on every run, and detection is off.
-- With nothing to update, default runs skip and `--only go` fails.
+- `GO_BINARIES`: CSV of `package` or `package@version`, `@latest` when omitted. Each entry is installed on every run, and detection is off. On macOS and Linux, `--check` names the entries it cannot compare, such as ones that are not installed or pinned to another version, and says "can't tell" unless something else is outdated.
+- With nothing to update, or when `go env` fails, default runs skip and `--only go` fails. On macOS and Linux, a failure of `go env` is shown in go's own words.
 - Side effects: rebuilds and installs Go binaries to `$GOBIN` or `$GOPATH/bin`.
 
 ### 8.18 `macos`
