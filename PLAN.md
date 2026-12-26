@@ -144,6 +144,12 @@
 
 ---
 
+# Change: read captured output directly in Bash
+
+- [x] Read command stdout and saved stderr from temporary files without starting `cat` for each read.
+
+---
+
 # Fix: arguments after `--` and the Windows self-update relaunch
 
 - [x] Bash rejects any argument after `--` (exit `2`) instead of ignoring it.
