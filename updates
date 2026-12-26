@@ -11,6 +11,14 @@ unset CDPATH
 
 UPDATES_VERSION="2.6.0"
 
+# Names below that a user may export for other programs. Assigning them changes
+# what our children see, so every tool gets the user's values back.
+USER_ENV=()
+for USER_ENV_NAME in CHECK DOCTOR DRY_RUN GO_BINARIES IS_LINUX IS_MACOS IS_WSL JSON LOG_FILE LOG_LEVEL NON_INTERACTIVE \
+	NO_CONFIG NO_EMOJI OS_NAME PARALLEL PYTHON_CMD REPOS_DIR SCRIPT_NAME STRICT; do
+	[ -z "${!USER_ENV_NAME+set}" ] || USER_ENV+=("${USER_ENV_NAME}=${!USER_ENV_NAME}")
+done
+
 SCRIPT_NAME="$(basename "$0")"
 
 DRY_RUN=0
@@ -113,6 +121,8 @@ C_BLUE=""
 
 # Our lock directory while this run holds it.
 RUN_LOCK=""
+# PIDs of the tee processes that copy our output to --log-file.
+LOG_TEES=""
 
 MODULE_REGISTRY='brew|module_brew|macos,linux|0|Update Homebrew formulae (+ optional casks)
 shell|module_shell|macos,linux|0|Update Oh My Zsh and custom git plugins/themes
@@ -209,22 +219,25 @@ stdout_print() {
 	printf '%s\n' "$*"
 }
 
+# Read the registry without a here-string: before 5.1, Bash writes those to a
+# temporary file, and with a full disk no module would be found.
 module_lookup() {
-	local needle="$1"
-	local name handler platform opt_in description
+	local row rest="$MODULE_REGISTRY"$'\n'
 
-	while IFS='|' read -r -u3 name handler platform opt_in description; do
-		[ -n "$name" ] || continue
-		if [ "$name" != "$needle" ]; then
-			continue
-		fi
+	while [ -n "$rest" ]; do
+		row="${rest%%$'\n'*}"
+		rest="${rest#*$'\n'}"
+		[ "${row%%|*}" = "$1" ] || continue
 
-		MODULE_LOOKUP_HANDLER="$handler"
-		MODULE_LOOKUP_PLATFORM="$platform"
-		MODULE_LOOKUP_OPT_IN="$opt_in"
-		MODULE_LOOKUP_DESCRIPTION="$description"
+		row="${row#*|}"
+		MODULE_LOOKUP_HANDLER="${row%%|*}"
+		row="${row#*|}"
+		MODULE_LOOKUP_PLATFORM="${row%%|*}"
+		row="${row#*|}"
+		MODULE_LOOKUP_OPT_IN="${row%%|*}"
+		MODULE_LOOKUP_DESCRIPTION="${row#*|}"
 		return 0
-	done 3<<<"$MODULE_REGISTRY"
+	done
 
 	return 1
 }
@@ -266,8 +279,11 @@ json_timestamp() {
 	JSON_TIMESTAMP_SECONDS="$now"
 }
 
+# Call it in $(...): it switches to byte semantics.
 json_escape() {
 	local s="$1"
+	LC_ALL=C
+	case "$s" in *[$'\x80'-$'\xff']*) s="$(utf8_head_bytes "${#s}" "$s")" ;; esac
 	s="${s//\\/\\\\}"
 	s="${s//\"/\\\"}"
 	s="${s//$'\n'/\\n}"
@@ -948,10 +964,7 @@ command_wait() {
 	fi
 	# Some tools consume Ctrl+C and return its status instead of leaving a
 	# pending signal for Bash. Do not mistake that for an ordinary failure.
-	case "$status" in
-	130) on_interrupt 130 SIGINT ;;
-	143) on_interrupt 143 SIGTERM ;;
-	esac
+	[ "$status" -ne 130 ] || on_interrupt 130 SIGINT
 	return "$status"
 }
 
@@ -959,6 +972,7 @@ command_wait() {
 # with SIGINT ignored, and every process that command starts inherits this, so
 # Ctrl+C would stop updates while a tool's own workers kept going.
 exec_interruptible() {
+	[ "${#USER_ENV[@]}" -eq 0 ] || export "${USER_ENV[@]}"
 	trap - EXIT INT TERM
 	# Python imports modules from the current directory, and npx prefers a
 	# project's own copy of a package, so a checkout could run its own code here.
@@ -1051,7 +1065,12 @@ command_logged() {
 	else
 		command_execute "$label" "$@" >"$log_path" 2>&1 || status=$?
 	fi
-	: >"$stream_dir/done"
+	# The tool can have deleted the directory, or the disk can be full. Give the
+	# reader time for the last lines, then stop it.
+	{ : >"$stream_dir/done"; } 2>/dev/null || {
+		sleep 0.3
+		kill "$reader" 2>/dev/null
+	}
 	wait "$reader" || { [ "$status" -ne 0 ] || status=1; }
 	command_forget_pid "$reader"
 	command_remove_temp "$stream_dir"
@@ -2428,8 +2447,7 @@ maybe_self_update() {
 	if semver_is_valid "$installed_version" && ! semver_lt "$installed_version" "$latest"; then
 		command_remove_temp "$tmp_dir"
 		warn "updates: another run already updated to ${installed_version}; restarting"
-		export UPDATES_SELF_UPDATED=1
-		exec "$self_path" "${ORIGINAL_ARGS[@]}"
+		self_update_restart "$self_path"
 	fi
 
 	if [ "${#elevate[@]}" -gt 0 ] && [ "$NON_INTERACTIVE" -eq 0 ]; then
@@ -2457,8 +2475,13 @@ maybe_self_update() {
 	command_remove_temp "$tmp_dir"
 
 	warn "updates: updated to ${latest}; restarting"
-	export UPDATES_SELF_UPDATED=1
-	exec "$self_path" "${ORIGINAL_ARGS[@]}"
+	self_update_restart "$self_path"
+}
+
+self_update_restart() {
+	[ "${#USER_ENV[@]}" -eq 0 ] || export "${USER_ENV[@]}"
+	export UPDATES_SELF_UPDATED=1 UPDATES_LOG_REDIRECTED="$LOG_TEES"
+	exec "$1" "${ORIGINAL_ARGS[@]}"
 }
 
 ###############################################################################
@@ -2593,11 +2616,11 @@ module_description() {
 }
 
 list_modules() {
-	local name handler platform opt_in description
-	while IFS='|' read -r -u3 name handler platform opt_in description; do
+	local name description
+	while IFS='|' read -r -u3 name _ _ _ description; do
 		[ -n "$name" ] || continue
 		printf '%-8s %s\n' "$name" "$description"
-	done 3<<<"$MODULE_REGISTRY"
+	done 3< <(printf '%s\n' "$MODULE_REGISTRY")
 }
 
 usage() {
@@ -4333,7 +4356,7 @@ for p in json.loads(text[end:]):
 			status=0
 			wait "$child" || status=$?
 			command_forget_pid "$child"
-			case "$status" in 130) on_interrupt 130 SIGINT ;; 143) on_interrupt 143 SIGTERM ;; esac
+			[ "$status" -ne 130 ] || on_interrupt 130 SIGINT
 			if [ "$status" -ne 0 ]; then
 				COMMAND_REASON="$(failure_reason "${pip_log_dir}/${pkg}.log")"
 				err "python: pip upgrade failed: ${pkg}${COMMAND_REASON:+: ${COMMAND_REASON}}"
@@ -5245,11 +5268,11 @@ print_check_result() {
 
 # --check: say what a run would update. Returns 3 when something is outdated.
 run_check() {
-	local m handler platform opt_in description rc status note row rest from
+	local m rc status note row rest from
 	local total=0 outdated=0 current=0 unknown=0 skipped_modules=0 failed=0
 	COMMAND_QUIET=1
 	log "Checking for updates. Nothing will be installed."
-	while IFS='|' read -r -u3 m handler platform opt_in description; do
+	while IFS='|' read -r -u3 m _; do
 		module_selected "$m" || continue
 		CURRENT_MODULE="$m"
 		MODULE_SKIP_REASON=""
@@ -5304,7 +5327,7 @@ run_check() {
 		done
 		json_emit_check_result "$m" "$status" "${#CHECK_ROWS[@]}" "$note"
 		[ "$LOG_LEVEL_NUM" -lt 1 ] || print_check_result "$m" "${rest}${note:+ (${note})}"
-	done 3<<<"$MODULE_REGISTRY"
+	done 3< <(printf '%s\n' "$MODULE_REGISTRY")
 	CURRENT_MODULE="main"
 
 	if json_enabled; then
@@ -5539,7 +5562,7 @@ modules_after() {
 			after+=("$m")
 		fi
 		[ "$m" != "$1" ] || found=1
-	done 3<<<"$MODULE_REGISTRY"
+	done 3< <(printf '%s\n' "$MODULE_REGISTRY")
 	[ "${#after[@]}" -eq 0 ] || list_join "${after[@]}"
 }
 
@@ -5565,14 +5588,24 @@ recap_trim_note() {
 	local module="$1" note="$2"
 	note="${note#"${module}: "}"
 	note="${note%"; skipping"}"
-	# Show home-relative paths as ~/... (unquoted patterns stay Bash 3.2 safe).
-	# shellcheck disable=SC2088 # a literal ~/ is the intended display text
-	local home_prefix="${HOME:-}/" home_short="~/"
-	case "$home_prefix" in
+	# Show home-relative paths as ~/..., but not a longer path or a URL that has
+	# the home directory in it.
+	local home="${HOME:-}" before rest out=""
+	home="${home%/}/"
+	case "$home" in
 	/ | *[*?[\\]*) ;;
-	*) note="${note//$home_prefix/$home_short}" ;;
+	*)
+		while rest="${note#*"$home"}" && [ "$rest" != "$note" ]; do
+			before="${note%%"$home"*}"
+			case "$before" in
+			*[[:alnum:]._~/-]) out="${out}${before}${home}" ;;
+			*) out="${out}${before}~/" ;;
+			esac
+			note="$rest"
+		done
+		;;
 	esac
-	stdout_print "$note"
+	stdout_print "${out}${note}"
 }
 
 record_module_result() {
@@ -5747,8 +5780,13 @@ print_retry_hint() {
 	[ "$LOG_LEVEL_NUM" -ge 1 ] || return 0
 	[ "$STRICT_STOPPED" -eq 0 ] || print "Stopped at the first failure (--strict)."
 	[ -n "$retry_csv" ] || return 0
+	# --require cannot name a module that --only leaves out.
+	local m without=""
+	for m in ${required_modules[@]+"${required_modules[@]}"}; do
+		contains_word "$m" "${retryable[@]}" || without=" and without --require"
+	done
 	# Plain instruction; exact replay of the invocation isn't reliable.
-	print "Retry just the failures: re-run the same command with --only ${retry_csv}"
+	print "Retry just the failures: re-run the same command with --only ${retry_csv}${without}"
 }
 
 run_selected_modules() {
@@ -5760,8 +5798,8 @@ run_selected_modules() {
 	skipped_count=0
 	failures_count=0
 
-	local m handler platform opt_in description
-	while IFS='|' read -r -u3 m handler platform opt_in description; do
+	local m
+	while IFS='|' read -r -u3 m _; do
 		[ -n "$m" ] || continue
 
 		if ! module_selected "$m"; then
@@ -5842,7 +5880,7 @@ run_selected_modules() {
 			STOPPED_AT="$m"
 			return 1
 		fi
-	done 3<<<"$MODULE_REGISTRY"
+	done 3< <(printf '%s\n' "$MODULE_REGISTRY")
 
 	if [ "$failures_count" -gt 0 ]; then
 		return 1
@@ -5854,7 +5892,8 @@ run_selected_modules() {
 # no ps, but it has /proc.
 process_parents() {
 	if [ -r /proc/self/stat ]; then
-		cat /proc/[0-9]*/stat 2>/dev/null | sed -nE 's/^([0-9]+) .*\) [A-Za-z] ([0-9]+) .*$/\1 \2/p'
+		# A name cut to 15 bytes can end in half a character.
+		cat /proc/[0-9]*/stat 2>/dev/null | LC_ALL=C sed -nE 's/^([0-9]+) .*\) [A-Za-z] ([0-9]+) .*$/\1 \2/p'
 	else
 		ps -A -o pid= -o ppid= 2>/dev/null
 	fi
@@ -5993,11 +6032,31 @@ acquire_run_lock() {
 	fi
 }
 
+# Copy a stream to the log file and to where it went before. Ctrl+C and a
+# SIGTERM to the whole process group reach tee too, but it still has to copy
+# what this run says about them.
+tee_log() {
+	trap '' TERM
+	# Bash 5.3 can reset SIGINT before exec in a process substitution.
+	exec tee -i -a -- "$LOG_FILE"
+}
+
 exit_cleanup() {
+	local pid
+	local -a STOPPING=()
 	command_cleanup
 	# Only this run's own lock, in case someone deleted it meanwhile.
 	[ -z "$RUN_LOCK" ] || [ "$(cut -d ' ' -f 1 "$RUN_LOCK" 2>/dev/null)" != "$$" ] || rm -f "$RUN_LOCK"
 	RUN_LOCK=""
+	[ -n "$LOG_TEES" ] || return 0
+	# Whoever reads the log next must find the last lines. Not for longer than
+	# two seconds: a process that a tool left running can keep tee alive. When a
+	# signal ends a redirected function, Bash still holds the streams it had
+	# replaced, from descriptor 10 up.
+	exec >/dev/null 2>&1 4>&- 5>&- 6>&- \
+		10>&- 11>&- 12>&- 13>&- 14>&- 15>&- 16>&- 17>&- 18>&- 19>&-
+	for pid in $LOG_TEES; do STOPPING+=("$pid"); done
+	wait_for_exit 20
 }
 
 # command_cleanup [terminal]: "terminal" after a signal that Ctrl+C may have
@@ -6040,7 +6099,10 @@ command_cleanup() {
 		fi
 	fi
 	for pid in ${COMMAND_PIDS[@]+"${COMMAND_PIDS[@]}"}; do
-		wait "$pid" 2>/dev/null || true
+		# A signal at the moment a process exits can make Bash forget that it
+		# exited. Bash would then wait for any other child, such as our tee, so
+		# ask the system whether it is still there.
+		[ -z "$(process_tree "$pid")" ] || wait "$pid" 2>/dev/null || true
 	done
 	COMMAND_PIDS=()
 	COMMAND_TOOL_PIDS=()
@@ -6089,13 +6151,29 @@ main() {
 		return $?
 	fi
 
-	if [ -n "$LOG_FILE" ] && [ "${UPDATES_LOG_REDIRECTED:-0}" != "1" ]; then
+	# Set only by a run that updated itself and restarted: its tee still runs.
+	# Version 2.5.0 and older pass 1 instead of the PIDs.
+	LOG_TEES="${UPDATES_LOG_REDIRECTED:-}"
+	unset UPDATES_LOG_REDIRECTED
+	if [ -n "$LOG_FILE" ] && [ -z "$LOG_TEES" ]; then
 		mkdir -p -- "$(dirname -- "$LOG_FILE")" || die "Failed to create log dir"
-		export UPDATES_LOG_REDIRECTED=1
-		if [ "$JSON" -eq 1 ]; then
-			exec 2> >(tee -a -- "$LOG_FILE" >&2)
+		# Closing a named pipe again would end the program that reads it.
+		[ -p "$LOG_FILE" ] || { : >>"$LOG_FILE"; } 2>/dev/null || die "Cannot write to the log file: $LOG_FILE"
+		# A pipe to tee could otherwise take the number of a stream that the
+		# caller closed, and tee would then read its own output.
+		[ -e /dev/fd/1 ] || exec >/dev/null
+		[ -e /dev/fd/2 ] || exec 2>/dev/null
+		if [ "$JSON" -eq 0 ] && [ /dev/fd/1 -ef /dev/fd/2 ]; then
+			# One pipe keeps the lines of both streams in order.
+			exec > >(tee_log) 2>&1
+			LOG_TEES="$!"
 		else
-			exec > >(tee -a -- "$LOG_FILE") 2>&1
+			exec 2> >(tee_log >&2)
+			LOG_TEES="$!"
+			if [ "$JSON" -eq 0 ]; then
+				exec > >(tee_log)
+				LOG_TEES="${LOG_TEES} $!"
+			fi
 		fi
 		# Bash 3.2 keeps its own end of the tee pipe open until it runs an
 		# external command, and that command inherits it. Spend that on one that
@@ -6103,6 +6181,7 @@ main() {
 		# and a pipeline reading our output, open.
 		env true
 	fi
+	trap exit_cleanup EXIT
 
 	exec 4>&"$HUMAN_FD" 5>&1 6>&2
 	init_platform_cache
@@ -6117,7 +6196,6 @@ main() {
 	# that runs "updates &". Commands should then ignore it too.
 	[ -n "$(trap -p INT)" ] || SIGINT_IGNORED=1
 	trap 'on_interrupt 143 SIGTERM' TERM
-	trap exit_cleanup EXIT
 	command_open_stop_pipe
 
 	if [ "$CHECK" -eq 1 ]; then

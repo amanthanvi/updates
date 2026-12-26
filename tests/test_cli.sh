@@ -1638,6 +1638,11 @@ summary_line="$(grep -n '^==> SUMMARY ' "$recap_out" | cut -d: -f1)"
 [ "$results_line" -lt "$summary_line" ]
 # The hint names the failed modules.
 [ "$(tail -n 1 "$recap_out")" = "Retry just the failures: re-run the same command with --only bun" ]
+# With --only bun, the same --require would be a usage error.
+rc=0
+BUN_STUB_UPDATE_ERROR="error: boom" "$SCRIPT" "${recap_skip[@]}" --require go --no-color >"$recap_out" 2>&1 || rc=$?
+[ "$rc" -eq 1 ]
+[ "$(tail -n 1 "$recap_out")" = "Retry just the failures: re-run the same command with --only bun and without --require" ]
 
 "$SCRIPT" "${recap_skip[@]}" --no-color --no-emoji --dry-run >"$recap_out" 2>&1
 grep -q '^Results (dry run)$' "$recap_out"
@@ -1737,6 +1742,15 @@ reason() { printf "$1" >"${tmp_dir}/reason.log"; "$SYSTEM_BASH" -c '. "$1"; fail
 [ "$(reason 'error: r\351seau \300\257\355\240\200caf\303\251 \342\234\227 \360\237\220\215\n')" = "error: rseau café ✗ 🐍" ]
 long="$(printf 'error: %0192d' 0)"
 [ "$(reason "${long}é")" = "$long" ]
+
+UPDATES_TEST_CASE
+
+run_test "the recap shortens only paths under the home directory" <<'UPDATES_TEST_CASE'
+recap_home="${tmp_dir}/recap-home"
+mkdir -p "$recap_home"
+echo "CLAUDE_CHANNEL=/mnt${recap_home}/a:${recap_home}/b" >"${recap_home}/.updatesrc"
+out="$(HOME="$recap_home" "$SCRIPT" --only bun --dry-run --no-color 2>/dev/null)"
+grep -Fq "(got: /mnt${recap_home}/a:~/b)" <<<"$out"
 
 UPDATES_TEST_CASE
 
@@ -3642,6 +3656,70 @@ echo "$logfile_out" | grep -q 'brew START'
 
 UPDATES_TEST_CASE
 
+run_test "--log-file is complete on return" <<'UPDATES_TEST_CASE'
+log_dir="${tmp_dir}/log-complete"
+mkdir -p "${log_dir}/bin"
+write_stub_to_dir "${log_dir}/bin" tee "sleep 1; exec $(command -v tee) \"\$@\""
+PATH="${log_dir}/bin:${PATH}" "$SCRIPT" --only bun --log-file "${log_dir}/log" --no-color >"${log_dir}/out"
+grep -q '^==> SUMMARY ' "${log_dir}/log"
+grep -q '^==> SUMMARY ' "${log_dir}/out"
+
+UPDATES_TEST_CASE
+
+run_test "--log-file keeps stdout and stderr apart" <<'UPDATES_TEST_CASE'
+log_dir="${tmp_dir}/log-streams"
+mkdir -p "$log_dir"
+rc=0
+BUN_STUB_UPDATE_ERROR="error: boom" "$SCRIPT" --only bun --log-file "${log_dir}/log" --no-color >"${log_dir}/out" 2>"${log_dir}/err" || rc=$?
+[ "$rc" -eq 1 ]
+for stream in out err; do
+	case "$stream" in
+	out) here='^==> SUMMARY ' elsewhere='^ERROR: Completed ' ;;
+	err) here='^ERROR: Completed ' elsewhere='^==> SUMMARY ' ;;
+	esac
+	grep -q "$here" "${log_dir}/${stream}"
+	[ "$(grep -c "$elsewhere" "${log_dir}/${stream}" || true)" -eq 0 ]
+	grep -q "$here" "${log_dir}/log"
+done
+
+UPDATES_TEST_CASE
+
+run_test "--log-file works when the caller closed the streams" <<'UPDATES_TEST_CASE'
+log_dir="${tmp_dir}/log-closed"
+mkdir -p "$log_dir"
+for args in '>&- 2>&-' '<&- >&- 2>&-' '--json >&- 2>&-'; do
+	rm -f "${log_dir}/log"
+	(
+		# If tee reads its own output, this keeps it from filling the disk.
+		ulimit -f 200
+		eval 'exec "$SCRIPT" --only bun --log-file "${log_dir}/log" --no-color '"$args"
+	)
+	[ "$(grep -c '^==> SUMMARY ' "${log_dir}/log")" -eq 1 ]
+done
+
+UPDATES_TEST_CASE
+
+run_test "a log file that cannot be written stops the run" <<'UPDATES_TEST_CASE'
+: >"$CALL_LOG"
+rc=0
+out="$("$SCRIPT" --only bun --log-file "$tmp_dir" --no-color 2>&1)" || rc=$?
+[ "$rc" -eq 2 ]
+[ "$out" = "ERROR: Cannot write to the log file: ${tmp_dir}" ]
+[ ! -s "$CALL_LOG" ]
+
+UPDATES_TEST_CASE
+
+run_test "a nested run writes its own log file" <<'UPDATES_TEST_CASE'
+nested_dir="${tmp_dir}/nested-log"
+mkdir -p "${nested_dir}/bin"
+# shellcheck disable=SC2016
+write_stub_to_dir "${nested_dir}/bin" brew '[ "$1" != update ] || "$NESTED_SCRIPT" --only bun --log-file "$NESTED_DIR/inner.log" --no-color'
+NESTED_SCRIPT="$SCRIPT" NESTED_DIR="$nested_dir" PATH="${nested_dir}/bin:${PATH}" "$SCRIPT" --only brew --log-file "${nested_dir}/outer.log" --no-color >/dev/null 2>&1
+grep -q '^==> bun END (OK)' "${nested_dir}/inner.log"
+grep -q '^==> brew END (OK)' "${nested_dir}/outer.log"
+
+UPDATES_TEST_CASE
+
 run_test "--log-file + --json interaction" <<'UPDATES_TEST_CASE'
 log_file_json="${tmp_dir}/test-log-file-json.log"
 json_log_stderr="${tmp_dir}/json-log-stderr.log"
@@ -3770,6 +3848,37 @@ for step in 'exec_interruptible "$@" <&0' 'COMMAND_PIDS+=("$child")' 'COMMAND_TO
 		exit 1
 	fi
 done
+
+UPDATES_TEST_CASE
+
+run_test "JSONL leaves out bytes that are not UTF-8" <<'UPDATES_TEST_CASE'
+{ "$SCRIPT" --json --only $'caf\351-\303\251' 2>/dev/null || true; } | "$SYSTEM_PYTHON3" -c '
+import json, sys
+event = json.loads(sys.stdin.buffer.read().decode("utf-8"))
+assert event["message"] == "Unknown module in --only: caf-\u00e9", event
+'
+
+UPDATES_TEST_CASE
+
+run_test "tools see the values the user exported" <<'UPDATES_TEST_CASE'
+exported_bin="${tmp_dir}/exported-bin"
+mkdir -p "$exported_bin"
+# shellcheck disable=SC2016
+write_stub_to_dir "$exported_bin" bun 'echo "bun saw [$DRY_RUN] [$LOG_LEVEL]" >>"$CALL_LOG"'
+: >"$CALL_LOG"
+DRY_RUN=1 LOG_LEVEL='my trace' PATH="${exported_bin}:${PATH}" "$SCRIPT" --only bun --no-color >/dev/null
+grep -Fxq 'bun saw [1] [my trace]' "$CALL_LOG"
+
+UPDATES_TEST_CASE
+
+run_test "a full disk does not hide the modules" <<'UPDATES_TEST_CASE'
+# Bash 5.1 and later need the older behavior to write here-strings to a file.
+out="$(
+	trap '' XFSZ
+	ulimit -f 0
+	BASH_COMPAT=5.0 "$SCRIPT" --only brew --dry-run --no-color 2>&1
+)"
+grep -q '^==> SUMMARY ok=1 ' <<<"$out"
 
 UPDATES_TEST_CASE
 
@@ -4617,10 +4726,12 @@ setup_self_update_case lock
 # shellcheck disable=SC2016
 write_stub_to_dir "${su_dir}/bin" brew 'cat "$XDG_CACHE_HOME/updates/run.lock" >>"$CALL_LOG"'
 : >"$CALL_LOG"
-"${su_env[@]}" "$su_script" --only brew --no-color >/dev/null 2>&1
+"${su_env[@]}" "$su_script" --only brew --log-file "${su_dir}/log" --no-color >/dev/null 2>&1
 [ "$("$su_script" --version)" = "$SELF_UPDATE_NEXT_TEST_VERSION" ]
 [ -s "$CALL_LOG" ]
 [ ! -e "${su_dir}/xdg/updates/run.lock" ]
+# The restarted run does not log its output a second time.
+[ "$(grep -c '^==> brew START' "${su_dir}/log")" -eq 1 ]
 
 UPDATES_TEST_CASE
 

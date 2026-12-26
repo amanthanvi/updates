@@ -120,7 +120,7 @@ Execution control:
 - `--dry-run`: **MUST NOT** execute mutating commands; prints what would run.
 - `--only <list>`: run only the named modules (CSV or quoted space-separated); the last `--only` wins.
 - `--skip <list>`: skip the named modules.
-- `--require <list>`: fail a module in this list if it is skipped. Naming a module that the platform does not support or the run does not select **MUST** exit `2`. Repeated `--require` flags accumulate.
+- `--require <list>`: fail a module in this list if it is skipped. Naming a module that the platform does not support or the run does not select **MUST** exit `2`. Repeated `--require` flags accumulate. The retry hint (§5.1) ends in `and without --require` when the list names a module that the hint's `--only` leaves out.
 - `--strict`: stop on the first module failure.
 - `-n`, `--non-interactive`: avoid interactive prompts when possible.
 
@@ -360,7 +360,9 @@ See [Section 3.8](#38---json-jsonl-streaming-output) for the full event type tab
 
 ### 5.3 --log-file behavior
 
-`--log-file <path>` duplicates output to the given file by teeing **both stdout and stderr** and appending (`tee -a`). The log directory is created if missing (`mkdir -p`). Colors are stripped from the log file.
+`--log-file <path>` copies **both stdout and stderr** to the given file and appends (`tee -a`). Each stream also goes where it went without the flag. The log directory is created if missing (`mkdir -p`). Colors are stripped from the log file.
+
+On macOS and Linux, a file that cannot be written exits `2` before any module runs. The file is complete when `updates` returns, also after Ctrl+C or SIGTERM. The only exception is a process that a tool left running and that still holds the output: `updates` waits for it no longer than 2 seconds.
 
 When `--json` is active, the log file receives the human-readable stderr output, not the JSONL stream.
 
