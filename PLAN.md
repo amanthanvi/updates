@@ -63,6 +63,13 @@
 
 ---
 
+# Performance: reuse Git's post-fetch behind count
+
+- [x] Reuse the validated status count for `--check` on Bash and keep both preflight inspections.
+- [x] Cover padded zero, an available update, and the command count in the local Git check fixture.
+
+---
+
 # Fix: progress helper that misses its stop signal
 
 - [x] Stop the `still running` helper by writing to a private pipe it waits on, instead of with a signal it can lose while starting. The wait is also its timer, so it no longer starts a `sleep` process for every command.
