@@ -3437,11 +3437,23 @@ progress_run ps-malformed 3 STTY_STUB_ICANON=-icanon STTY_STUB_ECHO=-echo PS_STU
 progress_pids+=($!)
 progress_run ps-dash 3 STTY_STUB_ICANON=-icanon STTY_STUB_ECHO=-echo PS_STUB_GROUPS="     -  5151" &
 progress_pids+=($!)
-progress_run long 12 &
+# Simulate ten timeouts only for the long brew update. The helper increments
+# ticks after each timeout, so the first wait and the final stop
+# still use the real pipe. Even a slow brew upgrade keeps its own clock.
+cat >"${progress_dir}/ticks" <<'EOF'
+read() {
+    if [ "${FUNCNAME[1]:-}" = command_heartbeat ] && [ "${label:-}" = "brew: brew update" ] &&
+        [ "${ticks:-0}" -ge 1 ] && [ "$ticks" -le 10 ]; then
+        return 142
+    fi
+    builtin read "$@"
+}
+EOF
+progress_run long 12 BASH_ENV="${progress_dir}/ticks" &
 progress_pids+=($!)
-progress_run long-prompt-at-five-minutes 13 STTY_STUB_RAW_AT=10 &
+progress_run long-prompt-at-five-minutes 13 STTY_STUB_RAW_AT=10 BASH_ENV="${progress_dir}/ticks" &
 progress_pids+=($!)
-progress_run long-no-terminal 12 STTY_STUB_NO_TERMINAL=1 &
+progress_run long-no-terminal 12 STTY_STUB_NO_TERMINAL=1 BASH_ENV="${progress_dir}/ticks" &
 progress_pids+=($!)
 for pid in "${progress_pids[@]}"; do
 	wait "$pid"
