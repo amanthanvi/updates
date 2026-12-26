@@ -1242,7 +1242,7 @@ if (Should-RunTest 'native payload uses --user for externally managed Python env
             }
 
             Assert-Equal -Expected 0 -Actual $result.ExitCode -Message 'externally managed Python dry-run should still succeed'
-            Assert-Match -Text $result.Output -Pattern '(?i)externally-managed environment detected; upgrading user-site packages\.' -Message 'PEP 668 detection should be explicit'
+            Assert-Match -Text $result.Output -Pattern 'python: another package manager controls this Python, so only packages installed with pip install --user are upgraded\.' -Message 'PEP 668 detection should be explicit'
             Assert-Match -Text $result.Output -Pattern '(?i)DRY RUN: .*py(\.cmd)? -3 -m pip --disable-pip-version-check list --outdated --format=json --exclude-editable --user' -Message 'externally managed Python should query user-site packages'
             Assert-Match -Text $result.Output -Pattern '(?i)DRY RUN: .*py(\.cmd)? -3 -m pip --disable-pip-version-check install -U --user --break-system-packages <package>' -Message 'externally managed Python should install into the user site, which pip refuses without the second flag'
         }
@@ -1322,7 +1322,7 @@ if (Should-RunTest 'native payload treats empty Bun globals as up to date') {
             $environment.BUN_STUB_ERROR = 'error: registry unreachable'
             $result = Invoke-Bootstrap -InstallRoot $installRoot -ArgumentList @('--no-self-update', '--only', 'bun', '--no-color', '--no-emoji') -Environment $environment
             Assert-Equal -Expected 1 -Actual $result.ExitCode -Message 'other bun update errors should still fail'
-            Assert-Match -Text $result.Stderr -Pattern '(?m)^ERROR: bun: global upgrade failed\r?$' -Message 'other bun update errors should be explicit, on stderr'
+            Assert-Match -Text $result.Stderr -Pattern '(?m)^ERROR: bun: global upgrade failed: error: registry unreachable\r?$' -Message 'other bun update errors should give the reason, on stderr'
         }
     }
 }
@@ -1368,21 +1368,23 @@ if (Should-RunTest 'native payload closing recap explains failures and skips and
             Assert-Match -Text $result.Stdout -Pattern '(?m)^Results\r?$' -Message 'the recap heading should be shown'
             Assert-Match -Text $result.Stdout -Pattern '(?m)^  FAIL winget +\d+s  upgrade failed \(exit code 0x[0-9A-F]{8}\)\r?$' -Message 'the recap should explain the failure'
             Assert-Match -Text $result.Stdout -Pattern '(?m)^  skip node +npm-check-updates not available \(need ncu or npx\)\r?$' -Message 'a warning skip should carry its reason'
-            Assert-Match -Text $result.Stdout -Pattern '(?m)^  skip bun +bun not found\r?$' -Message 'a missing dependency skip should carry its reason'
+            Assert-Match -Text $result.Stdout -Pattern '(?m)^  skip not installed: bun, uv, pipx, rustup, gh, claude, codex, opencode, cursor, pi, skills, go\r?$' -Message 'missing tools should share one line'
             Assert-NotMatch -Text $result.Stdout -Pattern '(?m)^Warnings \(' -Message 'a skip warning shown on its recap line should not be repeated'
             Assert-Match -Text $result.Stdout -Pattern '(?s)^.*\r?\nResults\r?\n.*\r?\n==> SUMMARY ' -Message 'the recap should come before the stable summary'
             $lastLine = @($result.Stdout -split "`r?`n" | Where-Object { $_ })[-1]
             Assert-Equal -Expected 'Retry just the failures: re-run the same command with --only winget' -Actual $lastLine -Message 'the retry hint should be the last line'
 
             $result = Invoke-Bootstrap -InstallRoot $installRoot -ArgumentList @('--no-self-update', '--strict', '--no-color', '--no-emoji') -Environment $environment
-            Assert-Match -Text $result.Stdout -Pattern '(?m)^Stopped at the first failure \(--strict\)\.\r?$' -Message '--strict should say later modules never ran'
+            Assert-Match -Text $result.Stdout -Pattern '(?m)^Stopped at the first failure \(--strict\)\.\r?$' -Message '--strict should say that it stopped'
+            Assert-Match -Text $result.Stdout -Pattern '(?m)^  skip not run: node, bun, .*, go\r?$' -Message '--strict should list the modules that never ran'
 
             $result = Invoke-Bootstrap -InstallRoot $installRoot -ArgumentList @('--no-self-update', '--json', '--no-color', '--no-emoji') -Environment $environment
             Assert-NotMatch -Text $result.Stdout -Pattern 'Results|Retry just' -Message 'the recap and retry hint should stay out of JSONL'
             Assert-Match -Text $result.Stderr -Pattern 'Retry just the failures' -Message 'JSON mode should keep the retry hint on stderr'
 
             $result = Invoke-Bootstrap -InstallRoot $installRoot -ArgumentList @('--no-self-update', '--log-level', 'warn', '--no-color', '--no-emoji') -Environment $environment
-            Assert-NotMatch -Text $result.Output -Pattern '(?m)^(Results|Retry just)' -Message '--log-level warn should hide the recap and retry hint'
+            Assert-Match -Text $result.Stdout -Pattern '(?m)^  FAIL winget .*\r?\n\r?\n==> SUMMARY ' -Message '--log-level warn should list only failures'
+            Assert-Match -Text $result.Stdout -Pattern '(?m)^Retry just the failures: ' -Message '--log-level warn should keep the retry hint'
 
             $result = Invoke-Bootstrap -InstallRoot $installRoot -ArgumentList @('--no-self-update', '--dry-run', '--only', 'winget,bun', '--only', 'winget', '--no-color', '--no-emoji') -Environment $environment
             Assert-Equal -Expected 0 -Actual $result.ExitCode -Message 'the dry-run winget plan should succeed'
