@@ -687,8 +687,8 @@ Purpose: update binaries installed with `go install`.
 - Detection, when `GO_BINARIES` is unset: `go version -m` on `$GOBIN`, or `bin` in the first `$GOPATH` entry. It includes binaries that `go install <package>@<version>` built, which carry a module checksum. It leaves out ones built from local source, and ones at a commit or prerelease, because `@latest` could downgrade them.
   - Looks up each module with `go list -m <module>@latest` and runs `go install <package>@latest` only when that is newer, keeping the binary's `-tags`.
   - A module whose newest version cannot be found fails the module; the others are still updated.
-- `GO_BINARIES`: CSV of `package` or `package@version`, `@latest` when omitted. Each entry is installed on every run, and detection is off. On macOS and Linux, `--check` names the entries it cannot compare, such as ones that are not installed or pinned to another version, and says "can't tell" unless something else is outdated.
-- With nothing to update, or when `go env` fails, default runs skip and `--only go` fails. On macOS and Linux, a failure of `go env` is shown in go's own words.
+- `GO_BINARIES`: CSV of `package` or `package@version`, `@latest` when omitted. Each entry is installed on every run, and detection is off. `--check` names the entries it cannot compare, such as ones that are not installed or pinned to another version, and says "can't tell" unless something else is outdated.
+- With nothing to update, or when `go env` fails, default runs skip and `--only go` fails. A `go env` failure includes Go's error message.
 - Side effects: rebuilds and installs Go binaries to `$GOBIN` or `$GOPATH/bin`.
 
 ### 8.18 `macos`
