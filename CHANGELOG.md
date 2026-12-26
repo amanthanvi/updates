@@ -7,8 +7,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Changed
+
+- The closing recap says how many versions each module changed, puts tools that are not installed on one line, and names the modules that never ran after `--strict`.
+- On macOS and Linux, Ctrl+C prints the recap too: what finished, what was interrupted, and what never ran.
+- A module that fails always prints an `ERROR:` line and emits a JSONL `error` event. For npm, Bun, pip, `git pull`, `go install`, and most tools on native Windows, it includes the tool's own reason, such as `bun update -g exited 1: error: ConnectionRefused`.
+- `--log-level warn` keeps the failed modules and the retry hint at the end of a run. It used to drop both.
+- `macos` says in the recap that it only listed updates. `python` no longer suggests the dangerous `--pip-force` on every run with a system-managed Python.
+
 ### Fixed
 
+- On macOS and Linux, stopping a run at the moment it starts a tool no longer leaves that tool or a progress helper running. The helper could go on printing `still running` and keep a pipeline open.
 - On macOS and Linux, a run could keep printing `still running` until Ctrl+C after its command had finished, if the command ended just as one of these messages was due.
 
 ## [2.6.0] - 2026-12-25

@@ -1,3 +1,13 @@
+# Feature: an ending that says what happened
+
+- [x] Recap: versions changed per module, missing tools on one line, `not run` after `--strict` and Ctrl+C, and `macos` as a list only.
+- [x] Every failed module prints an `ERROR:` line and emits an `error` event, with the tool's own reason where its stderr is kept. Long or interactive tools keep the terminal, so their reason stays in their own output.
+- [x] `--log-level warn` keeps failed modules and the retry hint.
+- [x] Native Windows parity, except the recap after Ctrl+C, which ends `updates` at once there.
+- [x] Checked on a real pseudo-terminal: colors, a failure, and Ctrl+C during a module.
+
+---
+
 # Fix: a stop line lost to the timer
 
 - [x] When the `still running` helper's timer fires just as the line that stops it arrives, Bash can take the line and still report a timeout. The helper now also ends when its command is gone, and still sees commands that `sudo` runs as root.
