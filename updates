@@ -4014,7 +4014,8 @@ python_prepare() {
 	# Captured only to discard version output while retaining the exit status.
 	# shellcheck disable=SC2034
 	local pip_version=""
-	if ! python_capture pip_version "python: checking pip version" -m pip --version 2>/dev/null; then
+	if [ "${1:-}" != "--skip-pip-version" ] &&
+		! python_capture pip_version "python: checking pip version" -m pip --version 2>/dev/null; then
 		if missing_dependency_is_error; then
 			err "python: required module not found: pip (${PYTHON_CMD_LABEL} -m pip)"
 			return 1
@@ -5377,7 +5378,8 @@ inventory_bun() {
 }
 
 inventory_python() {
-	python_prepare >/dev/null 2>&1 || return 1
+	# The inventory's pip list already fails if pip is unavailable.
+	python_prepare --skip-pip-version >/dev/null 2>&1 || return 1
 	local raw=""
 	local -a args=(-m pip --disable-pip-version-check list --format=freeze --no-input)
 	[ "$PYTHON_USE_USER" -eq 0 ] || args+=(--user)

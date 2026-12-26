@@ -3814,6 +3814,13 @@ echo "python $*" >>"$CALL_LOG"
 case "$*" in
 *sys.base_prefix*) echo "venv:/work/project/.venv" ;;
 *EXTERNALLY-MANAGED*) echo 1 ;;
+*"list --format=freeze"*)
+	if grep -q " install " "$CALL_LOG"; then
+		echo "django==5.1"
+	else
+		echo "django==5.0"
+	fi
+	;;
 *"list --editable"*) echo "[]" ;;
 *json.load*) cat >/dev/null; echo django ;;
 esac'
@@ -3835,6 +3842,13 @@ out="$(run_venv --only python)"
 [ "$(grep -c '^WARN: python: using the active virtual environment (/work/project/.venv), not global packages$' <<<"$out")" -eq 1 ]
 grep -q '^Warnings (1)$' <<<"$out"
 grep -q '^python -m pip --disable-pip-version-check install -U --no-input django$' "$CALL_LOG"
+[ "$(grep -c '^python -m pip --disable-pip-version-check list --format=freeze --no-input$' "$CALL_LOG")" -eq 2 ]
+grep -q '^  python: django 5\.0 -> 5\.1$' <<<"$out"
+pip_version_calls="$(grep -c '^python -m pip --version$' "$CALL_LOG" || true)"
+if [ "$pip_version_calls" -ne 1 ]; then
+	echo "Expected one pip version probe for the update, got $pip_version_calls" >&2
+	exit 1
+fi
 if grep -q -- '--user' "$CALL_LOG"; then
 	echo "Expected no user-site commands in a virtual environment" >&2
 	exit 1
