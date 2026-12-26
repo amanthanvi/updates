@@ -3437,11 +3437,27 @@ progress_run ps-malformed 3 STTY_STUB_ICANON=-icanon STTY_STUB_ECHO=-echo PS_STU
 progress_pids+=($!)
 progress_run ps-dash 3 STTY_STUB_ICANON=-icanon STTY_STUB_ECHO=-echo PS_STUB_GROUPS="     -  5151" &
 progress_pids+=($!)
-progress_run long 12 &
+# Only the three hint cases need more than ten terminal checks. Keep the
+# first real wait so short commands can finish, then simulate ten timeouts.
+# Later reads use the real stop pipe again. The helper still checks the
+# terminal and decides whether to print on every tick.
+cat >"${progress_dir}/ticks" <<'EOF'
+timer_reads=0
+read() {
+    if [ "${FUNCNAME[1]:-}" = command_heartbeat ] && [ "${2:-}" = -t ]; then
+        timer_reads=$((timer_reads + 1))
+        if [ "$timer_reads" -gt 1 ] && [ "$timer_reads" -le 11 ]; then
+            return 142
+        fi
+    fi
+    builtin read "$@"
+}
+EOF
+progress_run long 12 BASH_ENV="${progress_dir}/ticks" &
 progress_pids+=($!)
-progress_run long-prompt-at-five-minutes 13 STTY_STUB_RAW_AT=10 &
+progress_run long-prompt-at-five-minutes 13 STTY_STUB_RAW_AT=10 BASH_ENV="${progress_dir}/ticks" &
 progress_pids+=($!)
-progress_run long-no-terminal 12 STTY_STUB_NO_TERMINAL=1 &
+progress_run long-no-terminal 12 STTY_STUB_NO_TERMINAL=1 BASH_ENV="${progress_dir}/ticks" &
 progress_pids+=($!)
 for pid in "${progress_pids[@]}"; do
 	wait "$pid"
