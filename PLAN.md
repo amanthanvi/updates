@@ -89,6 +89,12 @@
 
 ---
 
+# Performance: Go binary detection
+
+- [x] Read `GOBIN` and `GOPATH` together on each scan. On Unix, query `GOBIN` separately if either path contains a newline.
+
+---
+
 # Release preparation: v2.3.2
 
 - [x] Include the cancellation and pipeline fixes from #32.
