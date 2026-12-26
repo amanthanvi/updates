@@ -3169,6 +3169,8 @@ if (Should-RunTest 'native go module detects and updates installed binaries') {
             . (Resolve-RepoWindowsPayloadSource -RepoRoot $repoRoot)
             $script:LogLevelNum = 0
             $script:Calls = New-Object System.Collections.Generic.List[string]
+            $script:ScanCalls = New-Object System.Collections.Generic.List[string]
+            $script:GoEnv = @{ ExitCode = 0; Stdout = "`r`nC:\go path;C:\second`r`n" }
             $script:Latest = "example.com/tools v1.10.0`r`nexample.com/current v2.0.0`r`nexample.com/tagged v0.2.0`r`nexample.com/ahead v2.9.0`r`nexample.com/major/v2 v2.0.0`r`n"
             function New-GoInfo {
                 param([string]$File, [string]$Package, [string]$Module, [string]$Version, [string]$Sum, [string]$Extra = '', [string]$Go = 'go1.25.7')
@@ -3178,8 +3180,9 @@ if (Should-RunTest 'native go module detects and updates installed binaries') {
             function Test-Path { return $true }
             function Invoke-CapturedProcess {
                 param([string]$FilePath, [string[]]$ArgumentList)
+                if ($ArgumentList[0] -in @('env', 'version')) { $script:ScanCalls.Add($ArgumentList -join ' ') }
+                if ($ArgumentList[0] -eq 'env') { return $script:GoEnv }
                 $stdout = switch ($ArgumentList[0]) {
-                    'env' { if ($ArgumentList[1] -eq 'GOPATH') { 'C:\go' } else { '' } }
                     'version' {
                         (New-GoInfo 'C:\go\bin\old.exe' 'example.com/tools/old' 'example.com/tools' 'v1.9.0' 'h1:x=') +
                         (New-GoInfo 'C:\go\bin\current.exe' 'example.com/current' 'example.com/current' 'v2.0.0' 'h1:x=' -Go 'go1.25.7 X:nodwarf5') +
@@ -3202,11 +3205,15 @@ if (Should-RunTest 'native go module detects and updates installed binaries') {
             }
 
             Assert-Equal -Expected 0 -Actual (Invoke-ModuleGo) -Message 'go should succeed'
+            Assert-Equal -Expected 'env GOBIN GOPATH|version -m C:\go path\bin' -Actual ($script:ScanCalls -join '|') -Message 'one go env call should select the first GOPATH entry'
             Assert-Equal -Expected 'go install example.com/tools/old@latest|go install -tags=extended,fast example.com/tagged@latest' -Actual ($script:Calls -join '|') -Message 'only outdated binaries from go install should be updated'
 
             $script:Calls.Clear()
+            $script:ScanCalls.Clear()
+            $script:GoEnv.Stdout = "C:\my tools`nC:\go`n"
             $script:DryRun = $true
             Assert-Equal -Expected 0 -Actual (Invoke-ModuleGo) -Message 'a go dry run should succeed'
+            Assert-Equal -Expected 'env GOBIN GOPATH|version -m C:\my tools' -Actual ($script:ScanCalls -join '|') -Message 'the next scan should prefer GOBIN'
             Assert-Equal -Expected 0 -Actual $script:Calls.Count -Message 'a go dry run should install nothing'
             $script:DryRun = $false
 
@@ -3219,6 +3226,17 @@ if (Should-RunTest 'native go module detects and updates installed binaries') {
             Assert-Equal -Expected 1 -Actual (Invoke-ModuleCheck -ModuleName 'go') -Message 'an unknown newest version should fail the check'
             Assert-Equal -Expected 'old tagged major' -Actual (($script:CheckRows | ForEach-Object { $_.Package }) -join ' ') -Message 'updates of the other binaries should still be listed'
             Assert-Equal -Expected 'could not find the newest version of ahead' -Actual $script:CheckNote -Message 'the check should name the binary'
+
+            foreach ($result in @(
+                @{ ExitCode = 0; Stdout = "`r`n`r`n" }
+                @{ ExitCode = 0; Stdout = "`n;C:\second`n" }
+                @{ ExitCode = 1; Stdout = "C:\failed`nC:\go`n" }
+            )) {
+                $script:ScanCalls.Clear()
+                $script:GoEnv = $result
+                $null = Get-GoInstalledBinaries -Go 'go'
+                Assert-Equal -Expected 'env GOBIN GOPATH' -Actual ($script:ScanCalls -join '|') -Message 'empty paths or a failed go env should skip the scan'
+            }
         }
     }
 }

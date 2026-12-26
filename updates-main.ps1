@@ -1839,11 +1839,14 @@ function Invoke-ModuleRustup {
 function Get-GoInstalledBinaries {
     param([string]$Go)
 
-    $binDir = (Invoke-CapturedProcess -FilePath $Go -ArgumentList @('env', 'GOBIN')).Stdout.Trim()
+    $result = Invoke-CapturedProcess -FilePath $Go -ArgumentList @('env', 'GOBIN', 'GOPATH')
+    if ($result.ExitCode -ne 0) { return }
+    $binDir, $goPath, $extra = $result.Stdout -split "`r?`n", 3
+    if ($null -eq $goPath -or $extra) { return }
     if (-not $binDir) {
-        $goPath = (Invoke-CapturedProcess -FilePath $Go -ArgumentList @('env', 'GOPATH')).Stdout.Trim()
+        $goPath = $goPath.Split([System.IO.Path]::PathSeparator)[0]
         if (-not $goPath) { return }
-        $binDir = Join-Path $goPath.Split([System.IO.Path]::PathSeparator)[0] 'bin'
+        $binDir = Join-Path $goPath 'bin'
     }
     if (-not (Test-Path -LiteralPath $binDir -PathType Container)) { return }
 

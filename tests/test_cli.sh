@@ -1797,8 +1797,8 @@ grep -q '^go install github.com/go-delve/delve/cmd/dlv@v1.2.3$' "$CALL_LOG"
 UPDATES_TEST_CASE
 
 run_test "go module detects and updates installed binaries" <<'UPDATES_TEST_CASE'
-go_detect_bin="${tmp_dir}/go-detect-bin"
-go_detect_path="${tmp_dir}/go-detect-path"
+go_detect_bin="${tmp_dir}/go detect bin"
+go_detect_path="${tmp_dir}/go detect path "
 mkdir -p "$go_detect_bin" "${go_detect_path}/bin"
 touch "${go_detect_path}/bin/one"
 # shellcheck disable=SC2016
@@ -1807,8 +1807,11 @@ write_stub_to_dir "$go_detect_bin" go 'echo "go $*" >>"$CALL_LOG"
 case "$1" in env | version) [ "${GOTOOLCHAIN:-}" = local ] || exit 1 ;; esac
 [ -z "${GO_STUB_ERROR:-}" ] || { echo "$GO_STUB_ERROR" >&2; exit 2; }
 case "$1 $2" in
-"env GOBIN") ;;
-"env GOPATH") echo "${GO_STUB_PATH:+$GO_STUB_PATH:/second}" ;;
+"env GOBIN")
+	printf "%s\n" "${GO_STUB_BIN:-}"
+	if [ "${3:-}" = GOPATH ]; then printf "%s\n" "$GO_STUB_PATH"; fi
+	;;
+"env GOPATH") printf "%s\n" "$GO_STUB_PATH" ;;
 "version -m")
 	bin() { printf "%s: go1.25.7 X:nodwarf5\n\tpath\t%s\n\tmod\t%s\t%s\t%s\n\tbuild\t-compiler=gc\n%b" "$@"; }
 	bin /b/old example.com/tools/old example.com/tools v1.9.0 h1:x= ""
@@ -1829,32 +1832,44 @@ case "$1 $2" in
 esac'
 go_detect_home="${tmp_dir}/home-go-detect"
 mkdir -p "$go_detect_home"
-go_detect() { GO_STUB_PATH="$go_detect_path" HOME="$go_detect_home" PATH="${go_detect_bin}:${PATH}" "$SCRIPT" --only go --no-emoji --no-color "$@" 2>&1; }
+go_detect() { GO_STUB_PATH="${GO_STUB_PATH-${go_detect_path}:/second}" HOME="$go_detect_home" PATH="${go_detect_bin}:${PATH}" "$SCRIPT" --only go --no-emoji --no-color "$@" 2>&1; }
 : >"$CALL_LOG"
 go_detect >/dev/null
 printf 'go install %s\n' example.com/tools/old@latest "-tags=extended,fast example.com/tagged@latest" example.com/major/v2@latest | diff - <(grep '^go install' "$CALL_LOG")
 : >"$CALL_LOG"
 out="$(go_detect --dry-run)"
+[ "$(grep '^go env' "$CALL_LOG")" = 'go env GOBIN GOPATH' ]
+grep -Fxq "go version -m ${go_detect_path}/bin/one" "$CALL_LOG"
 grep -q '^DRY RUN: go install example.com/tools/old@latest (if newer than v1.9.0)$' <<<"$out"
 if grep -Eq '^go (install|list)' "$CALL_LOG"; then
 	echo "Expected a dry run not to install or look up versions" >&2
 	exit 1
 fi
 # --check names binaries by file, not by the last part of the package path.
-rc=0
-out="$(go_detect --check)" || rc=$?
-[ "$rc" -eq 3 ]
-[ "$(grep -c '^              ' <<<"$out")" -eq 3 ]
-grep -q '^              major v2.0.0 -> v2.1.0$' <<<"$out"
-# Without a GOPATH there is nothing to look at, least of all /bin.
 : >"$CALL_LOG"
 rc=0
-GO_STUB_PATH="" HOME="$go_detect_home" PATH="${go_detect_bin}:${PATH}" "$SCRIPT" --only go --check >/dev/null 2>&1 || rc=$?
-[ "$rc" -eq 1 ]
-if grep -q '^go version' "$CALL_LOG"; then
-	echo "Expected no search without a GOPATH" >&2
-	exit 1
-fi
+out="$(GO_STUB_BIN="$go_detect_bin" go_detect --check)" || rc=$?
+[ "$rc" -eq 3 ]
+[ "$(grep '^go env' "$CALL_LOG")" = 'go env GOBIN GOPATH' ]
+grep -Fxq "go version -m ${go_detect_bin}/go" "$CALL_LOG"
+[ "$(grep -c '^              ' <<<"$out")" -eq 3 ]
+grep -q '^              major v2.0.0 -> v2.1.0$' <<<"$out"
+# A newline in GOBIN and an empty GOPATH must not split the directory in two.
+multiline_bin="${tmp_dir}/go"$'\n'"tools"
+mkdir -p "$multiline_bin"
+touch "$multiline_bin/one"
+GO_STUB_BIN="$multiline_bin" GO_STUB_PATH="" go_detect --dry-run >/dev/null
+# An empty first GOPATH entry must never lead to a search in /bin.
+for go_path in "" ":/second"; do
+	: >"$CALL_LOG"
+	rc=0
+	GO_STUB_PATH="$go_path" go_detect --check >/dev/null || rc=$?
+	[ "$rc" -eq 1 ]
+	if grep -q '^go version' "$CALL_LOG"; then
+		echo "Expected no search without a first GOPATH entry" >&2
+		exit 1
+	fi
+done
 # A run would install these, which a check cannot foresee.
 unchecked='(cannot compare example.com/new, example.com/current@v1.0.0)'
 for case in "example.com/new,example.com/current@v1.0.0|can't tell ${unchecked}|0" \
