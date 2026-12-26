@@ -590,8 +590,9 @@ if (Should-RunTest 'updates.cmd forwards --version through bootstrap to the real
 if (Should-RunTest 'updates.ps1 exits 130 on Ctrl+C') {
     Invoke-TestCase 'updates.ps1 exits 130 on Ctrl+C' {
         Invoke-WithTempInstall {
-            param($installRoot)
+            param($testRoot)
 
+            $installRoot = Join-Path $testRoot 'with a space'
             Copy-RepoWindowsBootstrap -RepoRoot $repoRoot -InstallRoot $installRoot
 
             $readyPath = Join-Path $installRoot 'ctrl-c-ready.txt'
@@ -2067,6 +2068,7 @@ if (Should-RunTest 'native payload self-update refuses a new version that cannot
                 }
 
                 Assert-Equal -Expected $previousReleaseVersion -Actual ((Get-Content -LiteralPath (Join-Path $installRoot 'current.txt') -Raw).Trim()) -Message ("current pointer must remain old after {0} failure" -f $failureStep)
+                Assert-True -Condition (-not (Test-Path -LiteralPath (Join-Path $installRoot (Join-Path 'versions' $currentReleaseVersion)))) -Message 'a version that cannot start must not be installed'
                 Assert-True -Condition (-not (Test-Path Env:UPDATES_SELF_UPDATED)) -Message 'the restart guard should be cleared'
                 Assert-Equal -Expected 'foreign-staging-must-survive' -Actual ([System.IO.File]::ReadAllText($foreignSentinel)) -Message ("self-update must preserve foreign staging after {0} failure" -f $failureStep)
                 $ownedLeftovers = @(Get-ChildItem -LiteralPath (Join-Path $installRoot 'versions') -Directory -Filter ("{0}.*.staging" -f $currentReleaseVersion) -ErrorAction SilentlyContinue | Where-Object { $_.FullName -ne $foreignStagingRoot })
@@ -2192,6 +2194,7 @@ if (Should-RunTest 'native payload self-update skips live metadata fetch when ca
             Install-RepoWindowsRuntime -RepoRoot $repoRoot -InstallRoot $installRoot -Version $previousReleaseVersion -WithReceipt
             $payloadSource = Resolve-RepoWindowsPayloadSource -RepoRoot $repoRoot
             $localAppData = Join-Path $installRoot 'localappdata'
+            $markerPath = Join-Path $installRoot 'live-metadata-marker.txt'
             $null = New-Item -ItemType Directory -Path $localAppData -Force
 
             & {
@@ -2209,13 +2212,18 @@ if (Should-RunTest 'native payload self-update skips live metadata fetch when ca
                 function Test-InstallRootWritable { return $true }
                 function Test-GitCheckout { return $false }
                 function Test-SymlinkedInstall { return $false }
-                function Get-LatestReleaseMetadata { throw 'Get-LatestReleaseMetadata should not run with a fresh cache' }
+                function Get-LatestReleaseMetadata {
+                    [System.IO.File]::WriteAllText($markerPath, 'fetched')
+                    throw 'Get-LatestReleaseMetadata should not run with a fresh cache'
+                }
 
                 $cachePath = Get-SelfUpdateCachePath
                 $null = Write-SelfUpdateCache -Path $cachePath -CheckedAt (Get-SelfUpdateEpoch) -LatestTag 'v2.0.0'
                 $result = Invoke-WindowsSelfUpdate -OriginalArgs @()
                 Assert-True -Condition ($null -eq $result) -Message 'fresh current-version cache should skip self-update work'
             }
+
+            Assert-True -Condition (-not (Test-Path -LiteralPath $markerPath)) -Message 'fresh current-version cache should not fetch live metadata'
         }
     }
 }
@@ -2566,6 +2574,7 @@ if (Should-RunTest 'native payload self-update skips on release digest mismatch'
                         default { throw "Unexpected download URI: $Uri" }
                     }
                 }
+                function Invoke-SelfUpdatedRelaunch { throw 'a release with the wrong digest must not be relaunched' }
 
                 Ensure-LogFileReady
                 $null = Invoke-WindowsSelfUpdate -OriginalArgs @('--self-update')
@@ -2667,6 +2676,7 @@ if (Should-RunTest 'native payload self-update skips when extracted payload mani
                         default { throw "Unexpected download URI: $Uri" }
                     }
                 }
+                function Invoke-SelfUpdatedRelaunch { throw 'a release with an invalid manifest must not be relaunched' }
 
                 Ensure-LogFileReady
                 $null = Invoke-WindowsSelfUpdate -OriginalArgs @('--self-update')
