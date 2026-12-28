@@ -7,25 +7,33 @@ cd "$(dirname "${BASH_SOURCE[0]}")/.."
 # Runs the cases side by side. --jobs 1 runs them one at a time, and FILTER runs
 # only the cases with that text in their name.
 usage() {
-	echo "usage: scripts/test.sh [--jobs N] [FILTER]" >&2
+	echo "usage: scripts/test.sh [--jobs N] [--] [FILTER]" >&2
 	exit 2
 }
 
 filter=""
+have_filter=false
 while [ "$#" -gt 0 ]; do
 	case "$1" in
 	--jobs)
 		[ "$#" -ge 2 ] || usage
 		# Both runners read this.
 		export UPDATES_TEST_JOBS="$2"
+		shift 2
+		continue
+		;;
+	--)
 		shift
+		[ "$#" -gt 0 ] || break
+		[ "$#" -eq 1 ] || usage
 		;;
+	# --json starts several case names. Use -- for any other leading dash.
+	--json) ;;
 	-*) usage ;;
-	*)
-		[ -z "$filter" ] || usage
-		filter="$1"
-		;;
 	esac
+	[ "$have_filter" = false ] || usage
+	filter="$1"
+	have_filter=true
 	shift
 done
 
@@ -34,7 +42,7 @@ trap 'exit 130' INT
 
 # The Windows cases run even if Unix ones fail. The result covers both.
 unix_status=0
-python3 ./tests/run_cases.py "$filter" || unix_status=$?
+python3 ./tests/run_cases.py -- "$filter" || unix_status=$?
 no_match=5
 # Ended by a signal, which may not have reached this script.
 [ "$unix_status" -lt 128 ] || exit "$unix_status"
@@ -45,7 +53,7 @@ if command -v pwsh >/dev/null 2>&1; then
 		# The filter of this suite is a regular expression.
 		# shellcheck disable=SC2016
 		pattern="$(printf '%s' "$filter" | sed 's/[][\.*^$+?(){}|]/\\&/g')"
-		native_suite=(pwsh -NoLogo -NoProfile -File ./tests/test_windows_native.ps1 -Filter "${pattern:-.*}")
+		native_suite=(pwsh -NoLogo -NoProfile -File ./tests/test_windows_native.ps1 -Filter "(?:${pattern:-.*})")
 		# The filter may match cases of only one of the two.
 		native_cases="$("${native_suite[@]}" -List)"
 		if [ -n "$native_cases" ]; then

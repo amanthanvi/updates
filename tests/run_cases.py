@@ -42,14 +42,9 @@ if ON_WINDOWS:
     KERNEL32.CreateJobObjectW.restype = wintypes.HANDLE
     KERNEL32.AssignProcessToJobObject.argtypes = [wintypes.HANDLE, wintypes.HANDLE]
     KERNEL32.TerminateJobObject.argtypes = [wintypes.HANDLE, wintypes.UINT]
-    KERNEL32.QueryInformationJobObject.argtypes = [
-        wintypes.HANDLE, ctypes.c_int, wintypes.LPVOID, wintypes.DWORD, wintypes.LPVOID]
-
-    class JobCounts(ctypes.Structure):
-        """JOBOBJECT_BASIC_ACCOUNTING_INFORMATION, which is information class 1."""
-        _fields_ = [('times', ctypes.c_int64 * 4), ('page_faults', ctypes.c_uint32),
-                    ('processes', ctypes.c_uint32), ('active', ctypes.c_uint32),
-                    ('terminated', ctypes.c_uint32)]
+    KERNEL32.WaitForSingleObject.argtypes = [wintypes.HANDLE, wintypes.DWORD]
+    KERNEL32.WaitForSingleObject.restype = wintypes.DWORD
+    KERNEL32.CloseHandle.argtypes = [wintypes.HANDLE]
 # The exit status when no case matches the filter, as unittest and pytest use.
 NO_MATCH = 5
 # This one waits 30 seconds for the default progress interval and does almost no
@@ -74,6 +69,7 @@ class Case:
         self.suite = suite
         self.name = name
         self.process = None
+        self.job = None
         self.problem = ''
 
     def start(self, folder):
@@ -90,6 +86,8 @@ class Case:
         options = {}
         if ON_WINDOWS:
             self.job = KERNEL32.CreateJobObjectW(None, None)
+            if not self.job:
+                sys.exit(f'tests: Windows could not create a job for the case "{self.name}"')
             # It must not start anything before it is in its job.
             options['creationflags'] = CREATE_SUSPENDED
         with (folder / 'output').open('wb') as output:
@@ -101,7 +99,8 @@ class Case:
             handle = int(self.process._handle)
             if not KERNEL32.AssignProcessToJobObject(self.job, handle):
                 sys.exit(f'tests: Windows did not let this script control the case "{self.name}"')
-            NTDLL.NtResumeProcess(handle)
+            if NTDLL.NtResumeProcess(handle) != 0:
+                sys.exit(f'tests: Windows could not resume the case "{self.name}"')
 
     def finished(self):
         status = self.process.poll()
@@ -119,19 +118,22 @@ class Case:
             done = self.folder / 'done'
             if not done.exists() or done.read_text() != self.name:
                 self.problem = 'exit 0, but it stopped before its end'
+        # A failed leader may have skipped cleanup and left children running.
+        # The timeout branch above already stopped its group.
+        if status is not None and self.problem:
+            self.stop()
         return True
 
     def stop(self):
         if ON_WINDOWS:
-            KERNEL32.TerminateJobObject(self.job, 1)
+            terminated = KERNEL32.TerminateJobObject(self.job, 1)
+            # Assignment may have failed while the process was still suspended.
             self.process.kill()
             self.process.wait()
-            # The job is told to end, and its processes are gone a little later.
-            counts = JobCounts()
-            limit = time.monotonic() + 30
-            while (KERNEL32.QueryInformationJobObject(self.job, 1, ctypes.byref(counts), ctypes.sizeof(counts), None)
-                   and counts.active and time.monotonic() < limit):
-                time.sleep(.05)
+            # The active count can reach zero before the last child has exited.
+            # Wait for the job itself before giving this slot to the next case.
+            if not terminated or KERNEL32.WaitForSingleObject(self.job, 30000) != 0:
+                sys.exit(f'tests: Windows did not finish stopping the case "{self.name}"')
             return
         # A case ends what it started before it ends itself.
         for sig in (signal.SIGTERM, signal.SIGKILL):
@@ -141,6 +143,11 @@ class Case:
             except (OSError, subprocess.TimeoutExpired):
                 # Already gone. macOS says "not permitted" for that.
                 pass
+
+    def close_job(self):
+        if self.job:
+            KERNEL32.CloseHandle(self.job)
+            self.job = None
 
     def report(self):
         output = (self.folder / 'output').read_text(encoding='utf-8', errors='replace').rstrip('\n')
@@ -204,14 +211,18 @@ def run(cases, jobs, root):
                 case.report()
     finally:
         started = [case for case in running if case.process]
-        if ON_WINDOWS:
-            # All at once, because each stop below waits for its processes to end.
-            for case in started:
-                KERNEL32.TerminateJobObject(case.job, 1)
-        for case in started:
-            case.stop()
-        for number, handler in handlers.items():
-            signal.signal(number, handler)
+        # A failed wait must not skip the other cases or signal restoration.
+        with contextlib.ExitStack() as cleanup:
+            for number, handler in handlers.items():
+                cleanup.callback(signal.signal, number, handler)
+            if ON_WINDOWS:
+                for case in ended + running:
+                    cleanup.callback(case.close_job)
+                # Start stopping all jobs before waiting for any one of them.
+                for case in started:
+                    KERNEL32.TerminateJobObject(case.job, 1)
+            for case in reversed(started):
+                cleanup.callback(case.stop)
     if caught:
         raise KeyboardInterrupt if caught[0] == signal.SIGINT else SystemExit(128 + caught[0])
     return ended

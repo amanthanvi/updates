@@ -1041,7 +1041,7 @@ function Get-TestJobCount {
 # A job holds all that a worker and its cases start, even what has lost its
 # parent, and can end it together.
 function New-WorkerJob {
-    param([System.Diagnostics.Process]$Process)
+    param([Parameter(Mandatory)]$Worker)
 
     if (-not ('UpdatesTests.Job' -as [type])) {
         Add-Type -Namespace UpdatesTests -Name Job -MemberDefinition @'
@@ -1051,30 +1051,50 @@ public static extern IntPtr CreateJobObject(IntPtr attributes, IntPtr name);
 public static extern bool AssignProcessToJobObject(IntPtr job, IntPtr process);
 [DllImport("kernel32.dll")]
 public static extern bool TerminateJobObject(IntPtr job, uint exitCode);
+[DllImport("kernel32.dll")]
+public static extern uint WaitForSingleObject(IntPtr handle, uint milliseconds);
+[DllImport("kernel32.dll")]
+public static extern bool CloseHandle(IntPtr handle);
 '@
     }
-    $job = [UpdatesTests.Job]::CreateJobObject([IntPtr]::Zero, [IntPtr]::Zero)
-    if (-not [UpdatesTests.Job]::AssignProcessToJobObject($job, $Process.Handle) -and -not $Process.HasExited) {
-        $Process.Kill($true)
+    # The caller's finally owns the handle even if assignment is interrupted.
+    $Worker.Job = [UpdatesTests.Job]::CreateJobObject([IntPtr]::Zero, [IntPtr]::Zero)
+    if ($Worker.Job -eq [IntPtr]::Zero) { throw 'Windows could not create a worker job.' }
+    if (-not [UpdatesTests.Job]::AssignProcessToJobObject($Worker.Job, $Worker.Process.Handle)) {
         throw 'Windows did not let this script control its worker.'
     }
-    return $job
 }
 
 # Ends a worker, and whatever its cases left running.
 function Stop-TestWorker {
     param([Parameter(Mandatory = $true)]$Worker)
 
-    if ($Worker.Job) {
-        $null = [UpdatesTests.Job]::TerminateJobObject($Worker.Job, 1)
-    } elseif (-not $Worker.Process.HasExited) {
-        $Worker.Process.Kill($true)
+    $jobStopped = $true
+    if ($Worker.Job -and $Worker.Job -ne [IntPtr]::Zero) {
+        try {
+            # The worker may have exited while its children still hold resources.
+            $jobStopped = [UpdatesTests.Job]::TerminateJobObject($Worker.Job, 1) -and
+                [UpdatesTests.Job]::WaitForSingleObject($Worker.Job, 10000) -eq 0
+        } finally {
+            $null = [UpdatesTests.Job]::CloseHandle($Worker.Job)
+            $Worker.Job = $null
+        }
     }
-    $null = $Worker.Process.WaitForExit(10000)
+    # Cancellation or assignment failure can leave the process outside its job.
+    try {
+        if (-not $Worker.Process.HasExited) { $Worker.Process.Kill($true) }
+        if (-not $Worker.Process.WaitForExit(10000)) { throw 'A test worker did not stop.' }
+    } catch [System.InvalidOperationException] {
+        # The pipeline stopped before the process started.
+    }
+    if (-not $jobStopped) { throw 'Windows did not finish stopping a worker job.' }
 }
 
 function Start-TestWorker {
-    param([string]$ScriptPath, [string]$RunRoot, [switch]$KeepTemp)
+    param(
+        [Parameter(Mandatory)][AllowEmptyCollection()][System.Collections.Generic.List[object]]$Workers,
+        [string]$ScriptPath, [string]$RunRoot, [switch]$KeepTemp
+    )
 
     $psi = [System.Diagnostics.ProcessStartInfo]::new((Get-PwshPath))
     foreach ($argument in @('-NoLogo', '-NoProfile', '-File', (Join-Path $script:WindowsTestHelpersRoot 'run_windows_worker.ps1'), '-ScriptPath', $ScriptPath, '-RunRoot', $RunRoot)) {
@@ -1089,11 +1109,19 @@ function Start-TestWorker {
     # With the few hundred modules of a hosted runner, one run without any tools
     # took 8 seconds instead of 2. The tests need only PowerShell's own modules.
     $psi.Environment['PSModulePath'] = Join-Path $PSHOME 'Modules'
-    $process = [System.Diagnostics.Process]::Start($psi)
-    return [pscustomobject]@{
-        Process = $process
-        Job     = $(if ($IsWindows) { New-WorkerJob -Process $process })
-        Output  = @($process.StandardOutput.ReadToEndAsync(), $process.StandardError.ReadToEndAsync())
+    $psi.RedirectStandardInput = $IsWindows
+    # PowerShell cancellation can bypass catch. The caller's finally must
+    # own the process even if the pipeline stops inside this function.
+    $process = [System.Diagnostics.Process]::new()
+    $process.StartInfo = $psi
+    $worker = [pscustomobject]@{ Process = $process; Job = $null; Output = $null }
+    $Workers.Add($worker)
+    if (-not $process.Start()) { throw 'Could not start test worker.' }
+    $worker.Output = @($process.StandardOutput.ReadToEndAsync(), $process.StandardError.ReadToEndAsync())
+    if ($IsWindows) {
+        New-WorkerJob -Worker $worker
+        $process.StandardInput.WriteLine('start')
+        $process.StandardInput.Close()
     }
 }
 
@@ -1155,7 +1183,7 @@ function Invoke-RegisteredCases {
         }
         Write-JsonFile -Path (Join-Path $runRoot 'cases.json') -Data @($units | Select-Object Name, Part, Parts)
         for ($count = [Math]::Min($Jobs, $units.Count); $count -gt 0; $count--) {
-            $workers.Add((Start-TestWorker -ScriptPath $ScriptPath -RunRoot $runRoot -KeepTemp:$KeepTemp))
+            Start-TestWorker -Workers $workers -ScriptPath $ScriptPath -RunRoot $runRoot -KeepTemp:$KeepTemp
         }
 
         $waiting = [System.Collections.Generic.List[object]]::new()
@@ -1202,14 +1230,21 @@ function Invoke-RegisteredCases {
                     $unit.Seconds = $age
                     $quiet.Restart()
                     if ($hasCrashed -or -not $unit.Worker) {
-                        $unit.Problem = 'its worker ended before the case did'
+                        # Without an end marker, seconds may be only partly written.
+                        # Use the claim's age, even if the file already exists.
+                        if ([System.IO.File]::Exists((Join-Path $unit.Root 'seconds'))) {
+                            $unit.Problem = 'failed'
+                        } else {
+                            $unit.Problem = 'its worker ended before the case did'
+                        }
                     } else {
                         $unit.Problem = 'still running after {0} seconds' -f $CaseLimitSeconds
-                        # Until it is gone, Windows keeps the output of the case locked.
-                        Stop-TestWorker -Worker $unit.Worker
                     }
-                    # Another worker takes over the cases that are left.
-                    $workers.Add((Start-TestWorker -ScriptPath $ScriptPath -RunRoot $runRoot -KeepTemp:$KeepTemp))
+                    # An exited worker can still have live children in its job.
+                    if ($unit.Worker) { Stop-TestWorker -Worker $unit.Worker }
+                    if ($units.Where({ -not [System.IO.File]::Exists((Join-Path $_.Root 'claimed')) }, 'First').Count) {
+                        Start-TestWorker -Workers $workers -ScriptPath $ScriptPath -RunRoot $runRoot -KeepTemp:$KeepTemp
+                    }
                 } elseif ($isOver) {
                     $unit.Problem = 'never started'
                 }
@@ -1250,13 +1285,15 @@ function Invoke-RegisteredCases {
             throw $summary
         }
     } finally {
+        $stopError = $null
         foreach ($worker in $workers) {
-            Stop-TestWorker -Worker $worker
+            try { Stop-TestWorker -Worker $worker } catch { $stopError = $_ }
         }
         if ($KeepTemp) {
             Write-Host ('Kept {0}' -f $runRoot)
         } else {
             try { Remove-TestRoot -Path $runRoot } catch { Write-Host ('Could not remove {0}: {1}' -f $runRoot, $_.Exception.Message) }
         }
+        if ($stopError) { throw $stopError }
     }
 }

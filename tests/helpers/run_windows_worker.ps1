@@ -12,6 +12,12 @@ param(
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
 
+# The parent releases this worker only after Windows has accepted its job.
+# A refusal or a parent that exits during startup closes the pipe instead.
+if ($IsWindows -and [Console]::In.ReadLine() -cne 'start') {
+    throw 'Worker started without a job assignment.'
+}
+
 function Restore-Environment {
     param([System.Collections.IDictionary]$Saved)
 
@@ -56,6 +62,7 @@ for ($index = 0; $index -lt $cases.Count; $index++) {
     $output = [System.IO.StreamWriter]::new((Join-Path $caseRoot 'output'), $false, [System.Text.UTF8Encoding]::new($false))
     $output.AutoFlush = $true
     $stopwatch = [System.Diagnostics.Stopwatch]::StartNew()
+    $passed = $false
     try {
         [Console]::SetOut($output)
         [Console]::SetError($output)
@@ -64,6 +71,8 @@ for ($index = 0; $index -lt $cases.Count; $index++) {
             ForEach-Object { $output.WriteLine([string]$_) }
         if (-not [System.IO.File]::Exists($donePath)) {
             $output.WriteLine('The script stopped before the end of the case.')
+        } else {
+            $passed = [System.IO.File]::ReadAllText($donePath) -ceq $case.Name
         }
     } catch {
         $output.WriteLine($_.Exception.Message)
@@ -77,6 +86,9 @@ for ($index = 0; $index -lt $cases.Count; $index++) {
     }
 
     [System.IO.File]::WriteAllText((Join-Path $caseRoot 'seconds'), $stopwatch.Elapsed.TotalSeconds.ToString([cultureinfo]::InvariantCulture))
+    # Leave a failed claim for the parent. It ends this worker's job, including
+    # children left by the case, before giving the rest to a new worker.
+    if (-not $passed) { break }
     try {
         [System.IO.FileStream]::new((Join-Path $caseRoot 'ended'), 'CreateNew', 'Write').Dispose()
     } catch [System.IO.IOException] {
