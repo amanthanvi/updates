@@ -4118,6 +4118,26 @@ grep -q '^              bash 5.2.15-2+b2 -> 5.2.15-2+b13$' <<<"$out"
 
 UPDATES_TEST_CASE
 
+run_test "a failed query preserves multiline stdout and the last diagnostic" <<'UPDATES_TEST_CASE'
+sed '/^ORIGINAL_ARGS=(/,$d' "$SCRIPT" >"${tmp_dir}/updates-functions"
+(
+	. "${tmp_dir}/updates-functions"
+	local output="" rc=0
+	cat() {
+		case "${1:-}" in */updates-command.*/stdout | */updates-command.*/stderr) echo cat >>"${tmp_dir}/capture-calls" ;; esac
+		command cat "$@"
+	}
+	query output bash -c 'printf "%s\n\n" "first line" "-n last %s\\path"; exit 7' || rc=$?
+	[ "$rc" -eq 7 ]
+	[ "$output" = $'first line\n\n-n last %s\\path' ]
+	[ "$COMMAND_STDERR" = "$output" ]
+	check_failed || :
+	[ "$CHECK_NOTE" = '-n last %s\path' ]
+	[ ! -s "${tmp_dir}/capture-calls" ]
+)
+
+UPDATES_TEST_CASE
+
 run_test "--check lists what dnf, yum, and zypper report" <<'UPDATES_TEST_CASE'
 ensure_linux_pm_path
 pm_bin="${tmp_dir}/pm-bin"
