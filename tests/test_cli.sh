@@ -4159,11 +4159,26 @@ check_pm 3 <<'EXPECTED'
 EXPECTED
 write_stub_to_dir "$pm_bin" dnf 'exit 100'
 check_pm 1 <<<'  linux     failed (could not parse the dnf output)'
+check_pm_json() {
+	local rc=0
+	: >"$rpm_calls"
+	RPM_CALLS="$rpm_calls" PATH="${pm_bin}:${LINUX_PM_PATH#*:}" "$SCRIPT" --only linux --check --json --no-color >"${pm_bin}.json" 2>/dev/null || rc=$?
+	[ "$rc" -eq "$1" ]
+	[ ! -s "$rpm_calls" ]
+	"$SYSTEM_PYTHON3" -c '
+import json, sys
+events = [json.loads(line) for line in sys.stdin]
+[check] = [e for e in events if e["event"] == "check_result"]
+assert (check["status"], check["count"], check["message"]) == (sys.argv[1], 0, sys.argv[2])
+assert events[-1]["event"] == "check_summary" and events[-1]["packages"] == 0
+' "$2" "$3" <"${pm_bin}.json"
+}
 for pm in dnf yum; do
 	write_stub_to_dir "$pm_bin" "$pm" ':'
+	check_pm_json 0 current ""
 	check_pm 0 <<<'  linux     up to date'
 	[ ! -s "$rpm_calls" ]
-	write_stub_to_dir "$pm_bin" "$pm" 'printf " \t\n\t \n"'
+	write_stub_to_dir "$pm_bin" "$pm" 'printf " \t\n\v\f\r\n"'
 	check_pm 0 <<<'  linux     up to date'
 	[ ! -s "$rpm_calls" ]
 	write_stub_to_dir "$pm_bin" "$pm" 'echo "short.noarch 2-1 updates"'
@@ -4172,8 +4187,11 @@ for pm in dnf yum; do
               short.noarch 1-1 -> 2-1
 EXPECTED
 	[ -s "$rpm_calls" ]
-	write_stub_to_dir "$pm_bin" "$pm" 'printf " \t\n\t \n"; exit 100'
+	write_stub_to_dir "$pm_bin" "$pm" 'printf " \t\n\v\f\r\n"; exit 100'
 	check_pm 1 <<<"  linux     failed (could not parse the $pm output)"
+	check_pm_json 1 fail "could not parse the $pm output"
+	write_stub_to_dir "$pm_bin" "$pm" 'echo "index unavailable" >&2; exit 1'
+	check_pm_json 1 fail "index unavailable"
 	rm "${pm_bin}/${pm}"
 done
 

@@ -4942,8 +4942,10 @@ check_linux() {
 	dnf | yum)
 		query raw env LC_ALL=C "$pm" -q check-update || status=$?
 		[ "$status" -eq 0 ] || [ "$status" -eq 100 ] || check_failed || return 1
-		if [ "$status" -eq 0 ] && [[ $raw != *[!$' \t\n']* ]]; then
-			return 0
+		if [[ $raw != *[!$' \t\n\r\v\f']* ]]; then
+			[ "$status" -eq 0 ] && return 0
+			CHECK_NOTE="could not parse the ${pm} output"
+			return 1
 		fi
 		local installed=""
 		query installed rpm -qa --qf '%{NAME}.%{ARCH}\t%{VERSION}-%{RELEASE}\n' || installed=""
