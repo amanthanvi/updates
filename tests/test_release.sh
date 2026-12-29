@@ -8,6 +8,18 @@ export GIT_CONFIG_GLOBAL=/dev/null
 export GIT_CONFIG_SYSTEM=/dev/null
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+
+# These checks take well under a second and build on each other, so
+# tests/run_cases.py treats them as one case.
+SUITE_NAME="release guards"
+DONE_FILE=""
+case "${1:-}" in
+--list)
+	printf '%s\n' "$SUITE_NAME"
+	exit 0
+	;;
+--case) DONE_FILE="$3" ;;
+esac
 PASS=0
 FAIL=0
 pass() {
@@ -189,3 +201,4 @@ fi
 
 printf 'release tests: %s passed, %s failed\n' "$PASS" "$FAIL"
 [ "$FAIL" -eq 0 ]
+[ -z "$DONE_FILE" ] || printf '%s' "$SUITE_NAME" >"$DONE_FILE"

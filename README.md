@@ -262,8 +262,12 @@ Tests require `python3` with either public `packaging` or pip's vendored packagi
 
 ```bash
 ./scripts/lint.sh
-./scripts/test.sh
+./scripts/test.sh            # every case, several at once
+./scripts/test.sh node       # only cases with "node" in their name
+./scripts/test.sh --jobs 1   # one at a time, for debugging
 ```
+
+On Windows, the suite that counts is `pwsh ./tests/test_windows_native.ps1` (`-Filter REGEX`, `-Jobs 1`). `scripts/test.sh` runs it too, but first runs the Unix cases under Git Bash, and many of those are not expected to pass there.
 
 ## Notes / Safety
 

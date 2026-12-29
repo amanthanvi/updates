@@ -56,6 +56,18 @@
 
 ---
 
+# Change: test cases run side by side
+
+- [x] Run each Unix case in a process of its own, with its own temp folder, `HOME`, cache, and lock (`tests/run_cases.py`); Windows cases go to a pool of workers with the same separation.
+- [x] Remove avoidable costs: two programs started for each file in `/usr/bin`, and a search of every installed PowerShell module for each missing tool.
+- [x] Fail a run when a case fails, crashes, stops early, hangs, or does not run, and state how many cases ran and how many are registered.
+- [x] Compare case names with the previous runner: the same 164 on Unix and 90 on Windows.
+- [x] Keep results independent of how busy the machine is: a wait for a stub to start only ends a hang, and limits on what `updates` does afterwards are unchanged.
+- [x] `scripts/test.sh` on Windows: start Git Bash rather than WSL's Bash, and run the Windows cases whatever the Unix ones did.
+- One case still waits for the default 30-second progress interval, so a Unix run cannot take less than about 31 seconds.
+
+---
+
 # Change: `brew cleanup` is opt-in
 
 - [x] Turn `BREW_CLEANUP` off by default, also with `--full`; `--brew-cleanup` and `BREW_CLEANUP=1` still run it.
