@@ -4188,6 +4188,9 @@ mkdir -p "${check_repo_root}/bin"
 # Exercise a zero count with leading zeros while recording any extra rev-list call.
 # shellcheck disable=SC2016
 write_stub_to_dir "${check_repo_root}/bin" git '
+if [ "$1" = -C ] && [ "${2##*/}" = aman-behind-setup ]; then
+	case "${3:-}" in status | fetch) echo "$3" >>"$CHECK_REPOS_OPS" ;; esac
+fi
 case "${3:-}" in
 status)
 	"$CHECK_REPOS_GIT" "$@" | sed "s/^# branch[.]ab +0 -0$/# branch.ab +0 -00/"
@@ -4199,11 +4202,13 @@ rev-list)
 *) exec "$CHECK_REPOS_GIT" "$@" ;;
 esac'
 run_check_repos() {
+	CHECK_REPOS_OPS="${check_repo_root}/ops.log" \
 	CHECK_REPOS_GIT="$SYSTEM_GIT" CHECK_REPOS_REV_LIST="${check_repo_root}/rev-list.log" \
 		HOME="$check_repo_home" PATH="${check_repo_root}/bin:$(dirname "$SYSTEM_GIT"):${PATH}" \
 		"$SCRIPT" --only repos --no-color "$@" 2>&1
 }
 out="$(run_check_repos --check)"
+printf '%s\n' status fetch status | diff - "${check_repo_root}/ops.log"
 grep -q '^  repos     up to date (1 of 2 repos cannot be pulled' <<<"$out"
 printf 'more\n' >>"${check_repo_root}/behind-seed/tracked.txt"
 git_test_commit "${check_repo_root}/behind-seed" "more"
