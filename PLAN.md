@@ -1,3 +1,10 @@
+# Fix: skip npm inventory for an empty Node check
+
+- [x] `--check --only node` reports an empty npm-check-updates plan as up to date without running `npm ls` on Bash or native Windows.
+- [x] Cover inventory call counts for empty, failed, and populated plans, including linked filtering on Windows.
+
+---
+
 # Feature: an ending that says what happened
 
 - [x] Recap: versions changed per module, missing tools on one line, `not run` after `--strict` and Ctrl+C, and `macos` as a list only.

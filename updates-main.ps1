@@ -2218,13 +2218,18 @@ function Get-CheckNode {
     $result = Invoke-WithoutVolta { Invoke-Query -FilePath $runner.FilePath -ArgumentList $runner.Prefix }
     if ($result.ExitCode -ne 0) { return (Set-CheckFailure -Result $result) }
     try {
-        $latest = $result.Stdout | ConvertFrom-Json -AsHashtable
+        $latest = $result.Stdout | ConvertFrom-Json -AsHashtable -NoEnumerate
     } catch {
+        $latest = $null
+    }
+    if ($latest -isnot [System.Collections.IDictionary]) {
         $script:CheckNote = 'could not parse the npm-check-updates output'
         return 1
     }
+    # A package named count shadows the dictionary property.
+    if ($latest.PSBase.Count -eq 0) { return 0 }
     $installed = Get-InventoryNode
-    $linked = if ($latest.Count -gt 0) { Get-InventoryNode -Options '--link' }
+    $linked = Get-InventoryNode -Options '--link'
     foreach ($name in $latest.Keys) {
         if ($linked -and $linked.Contains($name)) { continue }
         Add-CheckRow -Package $name -From $(if ($installed -and $installed.Contains($name)) { $installed[$name] } else { '' }) -To ([string]$latest[$name])
