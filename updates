@@ -4656,12 +4656,23 @@ module_mise() {
 go_installed_binaries() {
 	# Else a go.mod in the current directory can make go download a toolchain.
 	local -x GOTOOLCHAIN=local
-	local bin_dir="" info=""
-	bin_dir="$(go env GOBIN)" || return 1
+	local paths="" bin_dir="" go_path="" info=""
+	# Keep both line endings, even when GOPATH is empty.
+	paths="$(go env GOBIN GOPATH && printf .)" || return 1
+	[[ "$paths" = *$'\n'*$'\n.' ]] || return 0
+	paths="${paths%$'\n.'}"
+	bin_dir="${paths%%$'\n'*}"
+	go_path="${paths#*$'\n'}"
+	if [[ "$go_path" = *$'\n'* ]]; then
+		# Either path can contain a newline. If GOBIN is empty, the rest is GOPATH.
+		bin_dir="$(go env GOBIN && printf .)" || return 1
+		[[ "$bin_dir" = *$'\n.' ]] || return 0
+		bin_dir="${bin_dir%$'\n.'}"
+	fi
 	if [ -z "$bin_dir" ]; then
-		bin_dir="$(go env GOPATH)" || return 1
-		[ -n "$bin_dir" ] || return 0
-		bin_dir="${bin_dir%%:*}/bin"
+		go_path="${go_path%%:*}"
+		[ -n "$go_path" ] || return 0
+		bin_dir="$go_path/bin"
 	fi
 	[ -d "$bin_dir" ] || return 0
 	info="$(go version -m "$bin_dir"/* 2>/dev/null)" || :
