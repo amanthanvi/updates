@@ -2518,7 +2518,10 @@ function Get-ModuleInventory {
     if ($script:DryRun -or (-not $script:JsonMode -and $script:LogLevelNum -lt 2)) { return $null }
     $inventory = $null
     switch ($ModuleName) {
-        'node' { return (Get-InventoryNode) }
+        'node' {
+            if (Test-VoltaInUse) { return $null }
+            return (Get-InventoryNode)
+        }
         'python' {
             $python = Resolve-PythonLauncher
             if (-not $python) { return $null }

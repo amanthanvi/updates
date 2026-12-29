@@ -3977,6 +3977,32 @@ done
 
 UPDATES_TEST_CASE
 
+run_test "node inventory distinguishes stale Volta settings from an active installation" <<'UPDATES_TEST_CASE'
+sed '/^ORIGINAL_ARGS=(/,$d' "$SCRIPT" >"${tmp_dir}/updates-functions"
+(
+	. "${tmp_dir}/updates-functions"
+	JSON=1
+	DRY_RUN=0
+	# Isolate discovery even on hosts where Volta is installed.
+	export VOLTA_HOME="${tmp_dir}/volta"
+	mkdir -p "${tmp_dir}/stale-bin"
+	ln -s "$(command -v awk)" "${tmp_dir}/stale-bin/awk"
+	PATH="${tmp_dir}/stale-bin"
+	npm() { return 1; }
+	local seen=0
+	query() {
+		[ "$2" = npm ] || return 1
+		seen=$((seen + 1))
+		printf -v "$1" '%s' '/lib/node_modules/plain:plain@1.0.0'
+	}
+	take_inventory node
+	[ "$INVENTORY" = $'plain\t1.0.0' ] && [ "$seen" -eq 1 ] || exit 1
+	volta() { return 1; }
+	if take_inventory node || [ "$seen" -ne 1 ]; then exit 1; fi
+)
+
+UPDATES_TEST_CASE
+
 run_test "--check lists updates without running any updater" <<'UPDATES_TEST_CASE'
 check_bin="${tmp_dir}/check-bin"
 check_home="${tmp_dir}/home-check"
@@ -4145,8 +4171,10 @@ grep -q '^  gh        failed (could not list extensions (gh auth status may expl
 out="$(run_check_cli --skip "shell,repos,brew,bun,python,uv,pipx,rustup,claude,codex,opencode,cursor,pi,skills,mise,go" 2>&1)"
 grep -q '^  node      skipped (Volta manages' <<<"$out"
 grep -q '^==> CHECK packages=0 outdated=0 current=0 unknown=0 skip=2 fail=0$' <<<"$out"
+: >"$CALL_LOG"
 out="$(HOME="$check_home" PATH="${check_bin}:${BASE_PATH}" "$SCRIPT" --only node --no-color 2>&1)" && exit 1
 grep -q '^ERROR: node: Volta manages global npm packages' <<<"$out"
+[ "$(grep -c '^npm ls ' "$CALL_LOG")" -eq 0 ]
 rm "${check_bin}/volta"
 unset VOLTA_HOME
 

@@ -43,6 +43,7 @@
 - [x] `python`: `--only python` upgrades an active virtual environment after naming it; other runs still skip it. Editable installs are never upgraded, also not as a dependency of another package.
 - [x] `skills` gets no input instead of `--yes` under `-n`, and always on native Windows.
 - [x] `node` passes `--packageManager npm`, so an npm-check-updates from Bun or pnpm plans npm's packages.
+- [x] Bash and native Windows skip `npm ls` when Volta manages global packages and still list them when only a stale `VOLTA_HOME` remains.
 - [x] The retry hint leaves out required modules that were skipped.
 - [x] Checked against real tools: `pip list --exclude-editable` and a constraints file with an editable install, and npm-check-updates 23.1.1 installed under Bun.
 
