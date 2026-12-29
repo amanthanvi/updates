@@ -3445,6 +3445,7 @@ shell_detect_omz_custom_dir() {
 
 git_repo_preflight() {
 	local repo="$1"
+	GIT_PREFLIGHT_BEHIND=""
 	# One porcelain v2 status call reports branch, upstream, divergence, and
 	# tracked changes; untracked files never block a fast-forward pull.
 	local status_out=""
@@ -3503,6 +3504,7 @@ git_repo_preflight() {
 		return 0
 	fi
 
+	GIT_PREFLIGHT_BEHIND="$behind"
 	command_outcome_set ok eligible ""
 }
 
@@ -4898,8 +4900,8 @@ check_git_repos() {
 			;;
 		esac
 		eligible=$((eligible + 1))
-		query behind git -C "$repo" rev-list --count 'HEAD..@{upstream}' || check_failed || return 1
-		[ "$behind" != 0 ] || continue
+		behind="$GIT_PREFLIGHT_BEHIND"
+		[ "$behind" -eq 0 ] && continue
 		query from git -C "$repo" rev-parse --short HEAD || check_failed || return 1
 		query to git -C "$repo" rev-parse --short '@{upstream}' || check_failed || return 1
 		check_add "${repo##*/}"$'\t'"$from"$'\t'"$to"

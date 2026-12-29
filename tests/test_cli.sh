@@ -4290,8 +4290,30 @@ printf 'local\n' >>"${check_repo_home}/GitRepos/aman-dirty-setup/tracked.txt"
 # A run skips a repo with local changes, so its broken remote does not matter.
 "$SYSTEM_GIT" -C "${check_repo_home}/GitRepos/aman-dirty-setup" remote set-url origin "${check_repo_root}/gone.git"
 mkdir -p "${check_repo_root}/bin"
-run_check_repos() { HOME="$check_repo_home" PATH="${check_repo_root}/bin:$(dirname "$SYSTEM_GIT"):${PATH}" "$SCRIPT" --only repos --no-color "$@" 2>&1; }
+# Exercise a zero count with leading zeros while recording any extra rev-list call.
+# shellcheck disable=SC2016
+write_stub_to_dir "${check_repo_root}/bin" git '
+if [ "$1" = -C ] && [ "${2##*/}" = aman-behind-setup ]; then
+	case "${3:-}" in status | fetch) echo "$3" >>"$CHECK_REPOS_OPS" ;; esac
+fi
+case "${3:-}" in
+status)
+	"$CHECK_REPOS_GIT" "$@" | sed "s/^# branch[.]ab +0 -0$/# branch.ab +0 -00/"
+	;;
+rev-list)
+	echo rev-list >>"$CHECK_REPOS_REV_LIST"
+	exec "$CHECK_REPOS_GIT" "$@"
+	;;
+*) exec "$CHECK_REPOS_GIT" "$@" ;;
+esac'
+run_check_repos() {
+	CHECK_REPOS_OPS="${check_repo_root}/ops.log" \
+	CHECK_REPOS_GIT="$SYSTEM_GIT" CHECK_REPOS_REV_LIST="${check_repo_root}/rev-list.log" \
+		HOME="$check_repo_home" PATH="${check_repo_root}/bin:$(dirname "$SYSTEM_GIT"):${PATH}" \
+		"$SCRIPT" --only repos --no-color "$@" 2>&1
+}
 out="$(run_check_repos --check)"
+printf '%s\n' status fetch status | diff - "${check_repo_root}/ops.log"
 grep -q '^  repos     up to date (1 of 2 repos cannot be pulled' <<<"$out"
 printf 'more\n' >>"${check_repo_root}/behind-seed/tracked.txt"
 git_test_commit "${check_repo_root}/behind-seed" "more"
@@ -4341,6 +4363,10 @@ grep -q "^ERROR: git: .*/${unreadable}$" <<<"$out"
 rm -rf "${check_repo_home}/GitRepos/aman-behind-setup"
 out="$(run_check_repos --check)"
 grep -q '^  repos     skipped (Git repo not eligible)$' <<<"$out"
+if [ -s "${check_repo_root}/rev-list.log" ]; then
+	echo 'Unexpected git rev-list while checking repos' >&2
+	exit 1
+fi
 
 UPDATES_TEST_CASE
 
