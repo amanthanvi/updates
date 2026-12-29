@@ -15,6 +15,12 @@
 
 ---
 
+# Performance: fewer pip calls during inventory
+
+- [x] Bash Python inventories use `pip list --format=freeze` to detect unavailable pip. The virtual environment regression checks both lists, the version change, and the update's single version probe.
+
+---
+
 # Release preparation: v2.6.0
 
 - [x] Include the safer defaults from #40, the flag and dry-run fixes from #45, the faster runs from #41 and #42, the helper process fix from #47, and the release gate from #37.
